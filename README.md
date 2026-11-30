@@ -386,6 +386,7 @@ table below and reports any path that differs.
 | `/etc/systemd/system/telcoin-p2p-allow.service`, `telcoin-p2p-allow-sync.service`, `telcoin-p2p-allow-sync.timer` | root | 0644 | The allowlist's boot unit, sync service and timer, only while committee mode is on |
 | `/etc/systemd/system/telcoin-p2p-committee.service`, `telcoin-p2p-committee.timer` | root | 0644 | The service and timer of `--p2p-committee auto`, only while auto is installed |
 | `/usr/local/libexec/telcoin/tn-p2p-committee-auto`, `/var/lib/telcoin-p2p-committee/` | root | 0755 | The runner of `--p2p-committee auto` and the directory of its last-run record (`last`, 0644) |
+| `/usr/local/libexec/telcoin/tn-p2p-committee-engine/` | root | 0755 | The engine copy the timer runs: `firewall-setup.sh` (0755), `lib/*.sh`, `lib/*.env` and `lib/release-keys/*.asc` (0644), refreshed by every `auto` |
 | `/var/lib/telcoin/` | service user | 0700 | The data directory: `node-keys/` (P2P and BLS keys; keep them backed up), `node-info.yaml`, `genesis/`, `parameters.yaml`, `network-config` (the node's network settings; see [Node admission settings](#node-admission-settings)), `db/`, `consensus-db/` (in `epochs/`, the consensus packs of finished epochs and the pack of the epoch in progress, `epoch-N`, open for append; the epoch database of the epoch in progress, peer records and batch caches in the MDBX databases `epoch/`, `kad/` and `cache/` on `v0.16.0-adiri` and in `tndb/` from the next release; `state_exports/epoch-N/` when state export is on) |
 | `/var/log/telcoin/` | root:telcoin-log | 0750 | `telcoin.log` and `telcoin-error.log` (root:telcoin-log, 0640), which systemd writes for the node with `--log-target file` |
 | `/var/log/telcoin/node/` | service user:telcoin-log | 2750 (setgid) | Logs the node writes itself, only with observability on (`NODE_LOG_DIR`); new files take group `telcoin-log` |
@@ -909,9 +910,10 @@ sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee status  # wha
 sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee sync    # bring it in step now
 sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee off     # the kill switch
 sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee auto    # follow the ConsensusRegistry, with a timer
+sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee tick    # what the timer runs: one reconcile from the engine copy
 ```
 
-`--p2p-committee` goes alone: with `--json`, `--status`, `--enable`, `--reset` or `--port` it exits 1, and so does any verb but `on`, `off`, `auto`, `sync` and `status`.
+`--p2p-committee` goes alone: with `--json`, `--status`, `--enable`, `--reset` or `--port` it exits 1, and so does any verb but `on`, `off`, `auto`, `tick`, `sync` and `status`.
 It is a server task: the Node Manager UI shows the allowlist but cannot turn it on or off.
 
 **How it works.**
@@ -931,7 +933,7 @@ It is a server task: the Node Manager UI shows the allowlist but cannot turn it 
   Nothing flushes the sets on an error path.
   A key the snapshot lists without addresses keeps its last-known ones for 3 epochs, and a key an authoritative snapshot no longer lists goes on the second run in a row that omits it.
 - The timer (`telcoin-p2p-allow-sync.timer`) runs one sync two minutes after boot and five minutes after each run; the boot unit loads the last-good program before the node starts.
-- `--p2p-committee auto` reads the validator's status from the ConsensusRegistry through the local node (`getValidator` on the `VALIDATOR_ADDRESS` of `.node-meta`) and runs `on` (PendingActivation, Active, PendingExit) or `off` (every other status, and no ConsensusNFT) to match, then installs `telcoin-p2p-committee.timer`, which runs it five minutes after boot and every thirty minutes; a status that cannot be read changes nothing (exit 1), and the next run tries again. The timer runs the checkout as root, so `auto` installs it only while `firewall-setup.sh`, `lib/common.sh` and `lib/fallback.sh` are root-owned with no group or world write bit, in a root-owned directory (`sudo chown -R root:root <tree> && sudo chmod -R go-w <tree>`), and the runner `/usr/local/libexec/telcoin/tn-p2p-committee-auto` repeats that check before every run. `off` removes the timer; `auto`, not `on`, resumes the following. `status` ends with an `Auto:` line, from the record in `/var/lib/telcoin-p2p-committee/last` (OPERATOR.md section 2.10).
+- `--p2p-committee auto` reads the validator's status from the ConsensusRegistry through the local node (`getValidator` on the `VALIDATOR_ADDRESS` of `.node-meta`) and runs `on` (PendingActivation, Active, PendingExit) or `off` (every other status, and no ConsensusNFT) to match, then installs `telcoin-p2p-committee.timer`, which runs it five minutes after boot and every thirty minutes; a status that cannot be read changes nothing (exit 1), and the next run tries again. The timer never runs the checkout: `auto` installs a root-owned copy of `firewall-setup.sh`, `lib/*.sh`, `lib/*.env` and the release keys under `/usr/local/libexec/telcoin/tn-p2p-committee-engine`, and the runner `/usr/local/libexec/telcoin/tn-p2p-committee-auto` checks one rule over that copy (root-owned, no group or world write bit, no symlink, up to `/`) and then runs its `firewall-setup.sh --p2p-committee tick`, which reconciles and records but never touches the copy, the runner or the units. A tick that finds `tn-p2p-allow-sync` at a version other than the one the copy pins changes nothing (exit 1); run `auto` again from the checkout. Every `auto` refreshes the copy, and `status` and `update-scripts.sh` say when the copy is behind the checkout. `off` removes the timer; `auto`, not `on`, resumes the following. `status` ends with an `Auto:` line, from the record in `/var/lib/telcoin-p2p-committee/last` (OPERATOR.md section 2.10).
 
 **The verbs.**
 
@@ -980,7 +982,7 @@ No version file is written: the installed binary's own `--version` is what `on` 
 | `telcoin-p2p-allow.service` | Enabled oneshot, `After=ufw.service network-pre.target` and before the node unit: loads `/var/lib/telcoin-p2p-allow/current.nft` with `/usr/sbin/nft -f` (the nft the tool runs, written into the unit literally), and does nothing without that file (`ConditionPathExists=`). Stopping it deletes `table inet tn_p2p_allow`. `ProtectKernelModules=` stays off, because the first load after boot may need the kernel to load its nftables modules |
 | `telcoin-p2p-allow-sync.service` | One `tn-p2p-allow-sync sync`, after the node and the boot unit; no `[Install]`. `SuccessExitStatus=3 4`, so a stale or busy run is not a failed unit. It keeps `CAP_NET_ADMIN` alone, reaches `localhost` only (`IPAddressAllow=localhost`), writes its state dir only, reads `config` and `floor` read-only and cannot see `/etc/telcoin`, `/var/lib/telcoin` or a data dir elsewhere (`InaccessiblePaths=`). Its journal tag is `tn-p2p-allow` |
 | `telcoin-p2p-allow-sync.timer` | `OnBootSec=2min`, `OnUnitActiveSec=5min`, `RandomizedDelaySec=30s` |
-| `telcoin-p2p-committee.service` | One run of `/usr/local/libexec/telcoin/tn-p2p-committee-auto` as root, which checks the checkout's ownership and then runs `firewall-setup.sh --p2p-committee auto` from it; no `[Install]`. Written by `auto`, removed by `off` |
+| `telcoin-p2p-committee.service` | One run of `/usr/local/libexec/telcoin/tn-p2p-committee-auto` as root, which checks the engine copy's ownership and then runs its `firewall-setup.sh --p2p-committee tick`; no `[Install]`. Written by `auto`, removed by `off` |
 | `telcoin-p2p-committee.timer` | `OnBootSec=5min`, `OnUnitActiveSec=30min`, `RandomizedDelaySec=2min` |
 
 **The state dir.**
@@ -1962,7 +1964,7 @@ sudo bash ~/telcoin-node-scripts/firewall-setup.sh
 # Private alerts: a heartbeat to a monitor you own (every network)
 sudo bash ~/telcoin-node-scripts/setup-alerts.sh
 
-# P2P committee allowlist (validators): on, off, auto, sync or status
+# P2P committee allowlist (validators): on, off, auto, tick, sync or status
 sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee status
 ```
 
@@ -2156,9 +2158,10 @@ prints the exact fix command.
 ### firewall-setup v2.3.0 -- --p2p-committee auto follows the ConsensusRegistry
 
 - New `--p2p-committee auto`: reads the validator's status from the ConsensusRegistry (`getValidator` on the `VALIDATOR_ADDRESS` of `.node-meta`, through the local RPC) and runs `on` (PendingActivation, Active, PendingExit) or `off` (Undefined, Staked, Exited, retired, no ConsensusNFT) to match; a status that cannot be read changes nothing and exits 1, so the next run tries again. It records each run in `/var/lib/telcoin-p2p-committee/last` and installs `telcoin-p2p-committee.timer` and `.service`, which run it as root five minutes after boot and every thirty minutes through `/usr/local/libexec/telcoin/tn-p2p-committee-auto`. Without `VALIDATOR_ADDRESS` it refuses with exit 1 and changes nothing ([#85](https://github.com/Telcoin-Association/tn-node-deployment/issues/85)).
-- The timer runs the scripts checkout as root, so `auto` installs it only while `firewall-setup.sh`, `lib/common.sh` and `lib/fallback.sh` are root-owned, with no group or world write bit, in a root-owned directory, and the runner makes the same check before every run; the message names the `chown` and `chmod` to run.
+- The timer runs a root-owned engine copy, never the checkout: `auto` copies `firewall-setup.sh`, `lib/*.sh`, `lib/*.env` and `lib/release-keys/*.asc` to `/usr/local/libexec/telcoin/tn-p2p-committee-engine` (an unchanged copy is left as it is) and the runner checks one rule over that copy (root-owned, no group or world write bit, no symlink, up to `/`) before it runs the copy's `firewall-setup.sh --p2p-committee tick`. `tick` reconciles and records as `auto` does, never installs the copy, the runner or the units, and changes nothing (exit 1) when the installed `tn-p2p-allow-sync` is not the version the copy pins. `status` adds an `Engine:` line that says when the copy differs from the checkout.
 - `--p2p-committee off` also removes the timer, so an `off` run by hand holds until `auto` is run again; `--p2p-committee status` ends with an `Auto:` line (the timer, and the last run's status, action and exit code).
-- remove-node v2.2.1: the last node's removal stops and removes the two units, the runner and `/var/lib/telcoin-p2p-committee`, and the leftovers menu lists them.
+- remove-node v2.2.1: the last node's removal stops and removes the two units, the runner, the engine copy and `/var/lib/telcoin-p2p-committee`, and the leftovers menu lists them.
+- update-scripts v2.2.1: when `firewall-setup.sh` or a `lib/` file changed and the auto timer is installed, the update prints the `--p2p-committee auto` line that refreshes the engine copy.
 
 ### install-caddy v2.2.2 — on mainnet the public RPC site and a worker gateway never front one node
 On mainnet `rpc-enable` refuses a node that runs admission closed, as a validator does (`This mainnet node runs admission closed, as a validator does. A mainnet validator's RPC is served by its worker gateway, never by a Caddy site on the validator. ...`), and a node with `GATEWAY_UPSTREAM` (`... Run edit-config.sh --set gateway_upstream=off first.`), both before the stake is read; the closed-admission refusal comes before the one over a gateway advertisement, whose advice would only strip the validator's URL.
