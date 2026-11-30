@@ -173,7 +173,7 @@ make_fake() {
 make_fake "$T/engine/update-node.sh"    update-node
 make_fake "$T/engine/edit-config.sh"    edit-config
 # The engine scripts know the stdin flags (the helper greps for them).
-make_fake "$T/engine/setup-node.sh"     setup-node    '# --passphrase-stdin --release-tag --log-target'
+make_fake "$T/engine/setup-node.sh"     setup-node    '# --passphrase-stdin --release-tag --log-target --genesis-dir'
 make_fake "$T/engine/install-caddy.sh"  install-caddy '# --password-stdin'
 make_fake "$T/engine/firewall-setup.sh" firewall-setup
 # systemctl also records whether the update lock is held while it runs.
@@ -264,7 +264,7 @@ unset TN_SETUP_NETWORK TN_SETUP_INSTALL_METHOD TN_SETUP_PASSPHRASE_METHOD TN_SET
       TN_SETUP_LIS_PRIMARY TN_SETUP_LIS_WORKER TN_SETUP_PUBLIC_IP TN_SETUP_RPC_DOMAIN \
       TN_SETUP_RPC_PUBLIC TN_SETUP_INSTANCE TN_SETUP_SERVICE_USER TN_SETUP_SERVICE_GROUP \
       TN_SETUP_ADVERTISED_NAME TN_SETUP_DATA_DIR TN_CADDY_PASSWORD TN_BLS_PASSPHRASE \
-      TN_SETUP_LOG_TARGET TN_SETUP_ALLOW_NO_TPM
+      TN_SETUP_LOG_TARGET TN_SETUP_ALLOW_NO_TPM TN_SETUP_GENESIS_DIR
 
 # add_unit <unit> [traced] -- a unit file, the wrapper its ExecStart names (with
 # tracing flags when "traced"), and the log its StandardOutput appends to.
@@ -751,8 +751,22 @@ check_has "an invalid TN_SETUP_RPC_DOMAIN is refused" "invalid rpc domain: local
 t="$(export TN_SETUP_DATA_DIR=/var/lib/telcoin/node-1; printf 'a good passphrase\n' | trace setup-keygen)"
 check_has "a data dir under /var/lib/telcoin is accepted" \
     "setup-node [--json] [--phase=keygen] [--network] [testnet] [--data-dir] [/var/lib/telcoin/node-1] [--passphrase-stdin]" "$t"
+t="$(export TN_SETUP_GENESIS_DIR=/opt/tn/chain-configs TN_SETUP_LIS_PRIMARY=/ip4/10.0.0.5/udp/49590/quic-v1 TN_SETUP_LIS_WORKER=/ip4/10.0.0.5/udp/49594/quic-v1; trace setup-finalize </dev/null)"
+check_has "TN_SETUP_GENESIS_DIR becomes --genesis-dir on finalize" \
+    "setup-node [--json] [--phase=finalize] [--network] [testnet] ${FIN_ARGS} [--genesis-dir] [/opt/tn/chain-configs]" "$t"
+t="$(export TN_SETUP_GENESIS_DIR=/opt/tn/chain-configs; printf 'a good passphrase\n' | trace setup-keygen)"
+check_has "keygen leaves TN_SETUP_GENESIS_DIR out" \
+    "setup-node [--json] [--phase=keygen] [--network] [testnet] [--passphrase-stdin]" "$t"
+check_lacks "keygen never sends --genesis-dir" "--genesis-dir" "$t"
+t="$(SETUP_SCRIPT="$T/engine/setup-node-old.sh"; export TN_SETUP_GENESIS_DIR=/opt/tn/chain-configs TN_SETUP_LIS_PRIMARY=/ip4/10.0.0.5/udp/49590/quic-v1 TN_SETUP_LIS_WORKER=/ip4/10.0.0.5/udp/49594/quic-v1; trace setup-finalize </dev/null)"
+check_has "setup-finalize refuses --genesis-dir to an engine without it" \
+    "setup-node-old.sh in the engine copy has no --genesis-dir (it is older than this helper): run update-scripts.sh, then try again" "$t"
+check_lacks "that old engine is never run" "setup-node-old [" "$t"
+t="$(export TN_SETUP_GENESIS_DIR=chain-configs TN_SETUP_LIS_PRIMARY=/ip4/10.0.0.5/udp/49590/quic-v1 TN_SETUP_LIS_WORKER=/ip4/10.0.0.5/udp/49594/quic-v1; trace setup-finalize </dev/null)"
+check_has "a relative TN_SETUP_GENESIS_DIR is refused" \
+    "invalid genesis directory (an absolute path of letters, digits and . _ / - only, without ..): chain-configs" "$t"
 setup_calls="$(grep '^setup-node' "$T/all-calls.log")"
-check "setup-node.sh ran for every accepted setup call" "8" "$(printf '%s\n' "$setup_calls" | grep -c .)"
+check "setup-node.sh ran for every accepted setup call" "10" "$(printf '%s\n' "$setup_calls" | grep -c .)"
 check_lacks "--rpc-public never appears in a setup argv" "--rpc-public" "$setup_calls"
 check_lacks "--passphrase-method never appears in a setup argv" "--passphrase-method" "$setup_calls"
 
@@ -768,6 +782,13 @@ export TN_SETUP_SERVICE_GROUP=root; refused_in "setup-keygen with group root" se
 export TN_SETUP_SERVICE_USER=Bad; refused_in "setup-keygen with an upper-case user" setup-keygen; unset TN_SETUP_SERVICE_USER
 export TN_SETUP_DATA_DIR=/usr/local/sbin; refused_in "setup-keygen data dir /usr/local/sbin" setup-keygen; unset TN_SETUP_DATA_DIR
 export TN_SETUP_DATA_DIR=/etc/telcoin; refused_in "setup-keygen data dir /etc/telcoin" setup-keygen; unset TN_SETUP_DATA_DIR
+export TN_SETUP_LIS_PRIMARY=/ip4/10.0.0.5/udp/49590/quic-v1 TN_SETUP_LIS_WORKER=/ip4/10.0.0.5/udp/49594/quic-v1
+export TN_SETUP_GENESIS_DIR=chain-configs; refused_in "setup-finalize genesis dir chain-configs (not absolute)" setup-finalize; unset TN_SETUP_GENESIS_DIR
+export TN_SETUP_GENESIS_DIR=/opt/tn/../etc; refused_in "setup-finalize genesis dir with .." setup-finalize; unset TN_SETUP_GENESIS_DIR
+export TN_SETUP_GENESIS_DIR='/opt/tn dir'; refused_in "setup-finalize genesis dir with a space" setup-finalize; unset TN_SETUP_GENESIS_DIR
+export TN_SETUP_GENESIS_DIR="/$(printf '%0512d' 0)"; refused_in "setup-finalize genesis dir over 512 characters" setup-finalize; unset TN_SETUP_GENESIS_DIR
+unset TN_SETUP_LIS_PRIMARY TN_SETUP_LIS_WORKER
+export TN_SETUP_GENESIS_DIR=chain-configs; refused_in "setup-keygen genesis dir chain-configs (checked in every phase)" setup-keygen; unset TN_SETUP_GENESIS_DIR
 export TN_SETUP_DATA_DIR=/var/lib/telcoin/../x; refused_in "setup-keygen data dir with .." setup-keygen; unset TN_SETUP_DATA_DIR
 for d in /var/lib/telcoin-ui /var/lib/telcoin-staging/x /srv/telcoin /data/telcoin; do
     export TN_SETUP_DATA_DIR="$d"; refused_in "setup-keygen data dir $d" setup-keygen; unset TN_SETUP_DATA_DIR

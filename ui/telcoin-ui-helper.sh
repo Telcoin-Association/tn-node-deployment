@@ -1524,6 +1524,7 @@ cmd_setup() {
     local data_dir="${TN_SETUP_DATA_DIR:-}"
     local log_target="${TN_SETUP_LOG_TARGET:-}"
     local allow_no_tpm="${TN_SETUP_ALLOW_NO_TPM:-}"
+    local genesis_dir="${TN_SETUP_GENESIS_DIR:-}"
     local net_rule
 
     # An installed node is never set up again from the UI: both phases stop when
@@ -1587,6 +1588,13 @@ cmd_setup() {
         [[ "$data_dir" =~ ^/var/lib/telcoin(/[A-Za-z0-9._-]+)*$ && "$data_dir" != *".."* ]] \
             || die "invalid data directory (/var/lib/telcoin or a path under it): $data_dir"
     fi
+    # The chain config directory for finalize (--genesis-dir). The rule is the
+    # server's: an absolute path of letters, digits and . _ / - only, with no
+    # "..", at most 512 characters. It is checked in every phase.
+    if [[ -n "$genesis_dir" ]]; then
+        [[ ${#genesis_dir} -le 512 && "$genesis_dir" =~ ^/[A-Za-z0-9._/-]+$ && "$genesis_dir" != *".."* ]] \
+            || die "invalid genesis directory (an absolute path of letters, digits and . _ / - only, without ..): $genesis_dir"
+    fi
 
     local -a args=( --json "--phase=${phase}" --network "$network" )
     [[ -n "$method" ]]      && args+=( --install-method "$method" )
@@ -1606,6 +1614,11 @@ cmd_setup() {
     [[ -n "$log_target" ]]  && args+=( --log-target "$log_target" )
     if [[ "$allow_no_tpm" == 1 && "$net_rule" == mainnet ]]; then
         args+=( --allow-no-tpm )
+    fi
+    # Only finalize takes the chain config directory. Keygen does not use it.
+    if [[ "$phase" == finalize && -n "$genesis_dir" ]]; then
+        engine_has "$SETUP_SCRIPT" --genesis-dir
+        args+=( --genesis-dir "$genesis_dir" )
     fi
     [[ -z "$build_ref" ]]  || engine_has "$SETUP_SCRIPT" --release-tag
     [[ -z "$log_target" ]] || engine_has "$SETUP_SCRIPT" --log-target

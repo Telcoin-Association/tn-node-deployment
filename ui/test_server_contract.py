@@ -714,6 +714,41 @@ class SetupEnvTest(ServerTestCase):
                 self.assertFalse(server._setup_running["active"],
                                  "the setup guard is released when the stream closes")
 
+    def test_finalize_sends_the_genesis_dir_in_the_environment(self):
+        for value, want in (("/opt/tn/chain-configs", "/opt/tn/chain-configs"),
+                            ("  /opt/tn/chain-configs ", "/opt/tn/chain-configs"),
+                            ("/" + "a" * 511, "/" + "a" * 511),
+                            ("", ""), ("   ", ""), (None, "")):
+            with self.subTest(value=value):
+                self.procs.clear()
+                resp = self.client.post("/api/setup/observer/finalize",
+                                        json=dict(FULL_SETUP, genesis_dir=value),
+                                        buffered=True)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(self.procs[-1].env["TN_SETUP_GENESIS_DIR"], want)
+
+    def test_keygen_ignores_the_genesis_dir(self):
+        for value in ("/opt/tn/chain-configs", "relative/dir"):
+            with self.subTest(value=value):
+                self.procs.clear()
+                resp = self.client.post("/api/setup/observer/keygen",
+                                        json=dict(FULL_SETUP, genesis_dir=value),
+                                        buffered=True)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(self.procs[-1].env["TN_SETUP_GENESIS_DIR"], "")
+
+    def test_finalize_refuses_a_bad_genesis_dir(self):
+        for value in ("relative/dir", "chain-configs", "/opt/tn/../etc", "/opt/tn/..",
+                      "/opt/t n", "/opt/t\nn", "/opt/$HOME", "/", "/" + "a" * 512):
+            with self.subTest(value=value):
+                self.calls.clear()
+                resp = self.client.post("/api/setup/observer/finalize",
+                                        json=dict(FULL_SETUP, genesis_dir=value))
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("invalid genesis directory", resp.get_json()["error"])
+                self.assertEqual(self.helper_calls(), [])
+                self.assertFalse(server._setup_running["active"])
+
 
 # ---------------------------------------------------------------------------
 # Public RPC enable

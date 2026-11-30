@@ -502,6 +502,12 @@ def service_account_error(user, group):
 # Data dirs setup may create: /var/lib/telcoin or a path under it.
 _DATA_DIR_ALLOWED_RE = re.compile(r"/var/lib/telcoin(/[A-Za-z0-9._-]+)*")
 
+# The chain config directory finalize may take (setup-node's --genesis-dir): an
+# absolute path of letters, digits and . _ / - only, with no "..", at most 512
+# characters (the helper's cap for one argument). Empty means no --genesis-dir.
+_GENESIS_DIR_RE = re.compile(r"/[A-Za-z0-9._/-]+")
+_GENESIS_DIR_MAX = 512
+
 
 # Hostnames (dashboard, public RPC, the dashboard's new home on a move) follow
 # one strict rule, shared with the helper's valid_hostname and the page's HOST_RE:
@@ -4333,7 +4339,7 @@ _PUBLIC_IP_RE = re.compile(r"^[0-9a-fA-F.:]+$")
 _SVC_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")  # mirrors validate_service_name
 
 
-def _setup_env(data, want_passphrase):
+def _setup_env(data, want_passphrase, want_genesis_dir=False):
     """Validate a setup config dict and build the child env (TN_SETUP_*).
     Returns (env, None) or (None, error_message). The passphrase is checked
     here (want_passphrase) but never put in the environment: the keygen route
@@ -4342,7 +4348,11 @@ def _setup_env(data, want_passphrase):
     Public RPC is requested by a hostname: rpc_domain becomes TN_SETUP_RPC_DOMAIN,
     which the helper passes to setup-node.sh as --rpc-domain. rpc_public: true
     without a hostname is refused, and an explicit rpc_public: false drops a
-    hostname left over in the form, so choosing private RPC never publishes it."""
+    hostname left over in the form, so choosing private RPC never publishes it.
+
+    genesis_dir is read only when want_genesis_dir is set (the finalize route).
+    It becomes TN_SETUP_GENESIS_DIR, which the helper passes to setup-node.sh as
+    --genesis-dir. Keygen does not read it: its TN_SETUP_GENESIS_DIR is empty."""
     network = str(data.get("network") or "").strip()
     method = str(data.get("install_method") or "").strip()
     address = str(data.get("address") or "").strip()
@@ -4361,6 +4371,7 @@ def _setup_env(data, want_passphrase):
     service_group = str(data.get("service_group") or "").strip()
     advertised_name = str(data.get("advertised_name") or "").strip()
     data_dir = str(data.get("data_dir") or "").strip()
+    genesis_dir = str(data.get("genesis_dir") or "").strip() if want_genesis_dir else ""
 
     if not network:
         return None, "network required (testnet or mainnet)"
@@ -4412,6 +4423,10 @@ def _setup_env(data, want_passphrase):
         return None, "invalid advertised name"
     if data_dir and (not _DATA_DIR_ALLOWED_RE.fullmatch(data_dir) or ".." in data_dir):
         return None, "invalid data directory (/var/lib/telcoin or a path under it)"
+    if genesis_dir and (len(genesis_dir) > _GENESIS_DIR_MAX or ".." in genesis_dir
+                        or not _GENESIS_DIR_RE.fullmatch(genesis_dir)):
+        return None, ("invalid genesis directory (an absolute path of letters, digits "
+                      "and . _ / - only, without ..)")
     if method in ("source", "release") and not build_ref:
         return None, f"build_ref (a release tag) required for a {method} install"
     if want_passphrase and not passphrase_ok(data.get("passphrase"), net):
@@ -4435,6 +4450,7 @@ def _setup_env(data, want_passphrase):
     env["TN_SETUP_SERVICE_GROUP"] = service_group
     env["TN_SETUP_ADVERTISED_NAME"] = advertised_name
     env["TN_SETUP_DATA_DIR"] = data_dir
+    env["TN_SETUP_GENESIS_DIR"] = genesis_dir
     env["TN_SETUP_LOG_TARGET"] = log_target
     env["TN_SETUP_ALLOW_NO_TPM"] = "1" if allow_no_tpm else ""
     return env, None
@@ -4528,7 +4544,7 @@ def api_setup_finalize(node_type):
     if _node_installed():
         return jsonify({"error": "a node is already installed; use edit-config.sh, "
                                  "or remove-node.sh first"}), 409
-    env, err = _setup_env(data, want_passphrase=False)
+    env, err = _setup_env(data, want_passphrase=False, want_genesis_dir=True)
     if err:
         return jsonify({"error": err}), 400
     if not (env["TN_SETUP_LIS_PRIMARY"] and env["TN_SETUP_LIS_WORKER"]):
