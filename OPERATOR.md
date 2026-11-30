@@ -370,6 +370,7 @@ scp user@SERVER_IP:telcoin-keys.tgz .
 ssh user@SERVER_IP 'shred -u ~/telcoin-keys.tgz'
 ```
 
+On a host deployed with Terraform (section 2.13), this `scp` does not reach the host by default: [Back up the keys](terraform/README.md#back-up-the-keys) in the Terraform walkthrough has the copy for each cloud.
 Treat the archive as a secret.
 Then go back to setup and press Enter.
 Section 4.12 covers what else holds the key (snapshots, the credential), how to restore it on a new host, and what to do when the passphrase is lost.
@@ -1011,6 +1012,16 @@ The validator's first boot mounts the data disk and installs the scripts, and st
 Once you give it the RPC name, a second apply creates the gateway host, which sets the gateway up unattended (section 4.15).
 Both hosts install the scripts release the installer serves, and the deployment needs `scripts-v2.3.0` or newer: until the installer serves it, the first boot of both hosts stops at its `scripts-release` step and names the command that runs it again.
 Nothing updates the hosts on their own: update the scripts and the node on each host as sections 4.1 and 4.2 say.
+
+The `session_command` output opens a shell on each host, and who you are in it depends on the cloud.
+On AWS, Session Manager opens `sh` as `ssm-user`; on Google Cloud, `gcloud compute ssh` with OS Login logs you in as your own user; on Azure you log in as the admin user (`admin_username`), who owns the node scripts.
+On AWS and Google Cloud the node scripts belong to `ubuntu`, in `/home/ubuntu/telcoin-node-scripts`, so the printed steps start with `sudo -iu ubuntu`, which makes you `ubuntu` in a bash shell.
+Run it first in every new session on such a host, also before the commands of sections 4.1 and 4.2, whose `~/telcoin-node-scripts` exists only for `ubuntu`.
+Paste one numbered step at a time.
+The key-generation step first ends a shell that is not bash, with `Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.` (on Azure, `run bash` in place of `run sudo -iu ubuntu`), before anything asks for the passphrase.
+In bash it asks at the prompt `Key passphrase (not shown):`, the only place to type the passphrase: if nothing happens after you paste the step, press Enter first, because a passphrase typed before that Enter is not hidden and lands on the command line.
+Section 2.5's `scp` does not reach these hosts by default; [Back up the keys](terraform/README.md#back-up-the-keys) in the Terraform walkthrough has the copy for each cloud.
+None of this has been confirmed in a cloud yet: which user and shell each session gives, that `ssm-user` and an OS Login user can run `sudo -iu ubuntu` without a password, what Session Manager does with the rest of a paste after the guard has ended the shell, and the copy recipes.
 
 ## 3. Confirm the node is syncing, then synced
 
@@ -2016,7 +2027,11 @@ And a front with `--front`:
 The gateway has two more listeners, on `127.0.0.1` only: the probe listener on 8656 (`/health`, `/ready`, `/ready/any`) and the metrics listener on 9655.
 `--listen-port`, `--probe-port` and `--metrics-port` change the three; they must differ from each other and, on a node host, from the node's RPC and health ports.
 `--redirect-queries` takes `http(s)://host[:port][/path]` with a hostname or an IPv4 address, and is refused when it points at the worker's RPC or readiness port, or at one of the gateway's own ports on this host, because the gateway refuses to start with such a URL.
-On mainnet, `--enable` and `--refresh` also require that the query endpoint answers `eth_chainId` with chain ID 731 before changing the gateway.
+On mainnet, `--enable` and `--refresh` ask the `--redirect-queries` URL for `eth_chainId` before anything on the host changes, and wait up to 5 seconds for each answer (`--enable` asks twice, before its confirmation and again under its lock); `--status` and `--remove` never ask.
+Chain 731 passes without a word; another chain, an error and no answer all count as a wrong answer.
+While this scripts release does not enable mainnet (`TN_MAINNET_ENABLED=0` in `lib/common.sh`), a wrong answer gets one warning per run and the run goes on: `The query URL <url> (--redirect-queries) did not answer eth_chainId with chain 731 (mainnet). Going on only because this scripts release does not enable mainnet yet. ...`.
+The scripts release that enables mainnet refuses such a run instead: `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.`
+Before mainnet's genesis no URL answers chain 731, so until then every mainnet gateway setup logs the warning.
 `--rate-limit-submissions N` takes a whole number of submissions a second, `0` to `999999`; the default is 300.
 
 Images.

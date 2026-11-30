@@ -2217,6 +2217,10 @@ Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
 ### terraform/ — a validator and its worker gateway on AWS, Google Cloud or Azure (new)
 `terraform/` holds root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network ([terraform/README.md](terraform/README.md), [OPERATOR.md section 2.13](OPERATOR.md#213-deploy-with-terraform)).
 The validator's first boot only mounts the data disk and installs the scripts; the operator runs key generation by hand from the printed `next_steps`, so the BLS passphrase never enters Terraform.
+First boot keeps a data disk that holds ext4 and refuses one with another filesystem.
+A disk on which `blkid -p` finds nothing is formatted only once first boot has shown it readable and empty (`wipefs -n` finds nothing, and its first and last MiB, and on a larger disk its MiB at 128 MiB, read back as zeros); otherwise first boot stops at its `data-disk` step with the disk untouched.
+On AWS and Google Cloud the printed steps start with `sudo -iu ubuntu`, which makes the operator `ubuntu`, the user who owns the scripts, in a bash shell, first in every new session; the key-generation step ends a shell that is not bash before it asks for the passphrase at the prompt `Key passphrase (not shown):`.
+[Back up the keys](terraform/README.md#back-up-the-keys) has a copy recipe for each cloud, because the `scp` of [OPERATOR.md section 2.5](OPERATOR.md#25-back-up-the-keys-now) does not reach these hosts by default.
 A second apply, once `rpc_domain` is set, creates the gateway host, which sets the gateway up unattended.
 Both hosts need `scripts-v2.3.0` or newer from the installer, and their first boot stops at its `scripts-release` step on an older release.
 `terraform/` is not shipped to hosts: `update-scripts.sh` does not track it, and it has no `.sha256` sidecars.
@@ -2226,6 +2230,9 @@ Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
 Until telcoin-network publishes a mainnet release, `lib/gateway.sh` pins the testnet release's worker-gateway image, from `v0.18.0-adiri`, for mainnet too, as a placeholder, so a mainnet gateway host can be set up and its name and certificate checked before genesis; before, `setup-gateway.sh --enable` on mainnet refused with `this scripts release pins no worker-gateway image for mainnet yet`.
 It takes the placeholder only while `TN_MAINNET_ENABLED` is 0, never for a release candidate, and `--status` and `check-node.sh` say that the image is a placeholder.
 `tools/check-gateway-pin.sh` checks it against that release's signed files with a `mainnet: note: placeholder` line, and refuses it, and an empty mainnet pin, once `TN_MAINNET_ENABLED` is 1, so the release that enables mainnet pins a mainnet release.
+On mainnet, `setup-gateway.sh --enable` and `--refresh` ask the `--redirect-queries` URL for `eth_chainId` before anything on the host changes; `--status` and `--remove` never ask.
+An answer of another chain, an error or no answer is a warning, once per run, while `TN_MAINNET_ENABLED` is 0, and the run goes on: before genesis no URL answers chain 731, so every mainnet gateway setup logs it.
+Once a scripts release enables mainnet, the same answers refuse the run: `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.`
 See [OPERATOR.md section 4.15](OPERATOR.md#415-worker-gateway).
 Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
 
@@ -2384,7 +2391,6 @@ which still needs systemd 255 or later.
 `setup-gateway.sh` 2.2.0, with `lib/gateway.sh` 2.2.0 (`GATEWAY_VERSION`), is new. It runs
 telcoin-network's worker gateway as `telcoin-gateway.service`: a transaction submission goes to
 the worker of the node it fronts, and every other call is proxied to the `--redirect-queries` URL.
-Mainnet gateway setup and refresh require the query endpoint to report chain ID 731.
 
 - `--enable`, `--status`, `--refresh` and `--remove`, each with `--json`, in the shape of
   `setup-alerts.sh`. Exit 0 done, 1 refused or rolled back, 2 older libraries, 3 a step failed

@@ -14,12 +14,23 @@ and a worker-gateway host in one private network on AWS, Google Cloud or Azure
 ([terraform/README.md](terraform/README.md)). The validator's first boot mounts the data disk and
 installs the scripts, the operator runs key generation by hand from the printed `next_steps`, so
 the BLS passphrase never enters Terraform, and a second apply with `rpc_domain` set creates the
-gateway host, which sets the gateway up unattended. Both hosts need this release from the
-installer and stop at their `scripts-release` step until it is published. `terraform/` is not
-shipped to hosts. Until telcoin-network publishes a mainnet release, `lib/gateway.sh` pins the
-testnet release's gateway image (`v0.18.0-adiri`) for mainnet as a placeholder, taken only while
-`TN_MAINNET_ENABLED` is 0, so a mainnet gateway can be set up before genesis;
-`tools/check-gateway-pin.sh` refuses the placeholder and an empty mainnet pin once the flag is 1.
+gateway host, which sets the gateway up unattended. First boot keeps a data disk that holds ext4
+and refuses one with another filesystem. It formats a disk on which `blkid -p` finds nothing only
+when it has shown it readable and empty (zeros in its first and last MiB, and at 128 MiB on a
+larger disk, and nothing found by `wipefs -n`), and otherwise stops at its `data-disk` step with
+the disk untouched. On AWS and Google Cloud the printed steps start with `sudo -iu ubuntu`, which
+makes the operator `ubuntu`, the user who owns the scripts, in a bash shell; the key-generation
+step ends a shell that is not bash before it asks for the passphrase at the prompt
+`Key passphrase (not shown):`. "Back up the keys" in `terraform/README.md` has a copy recipe for
+each cloud, since OPERATOR.md section 2.5's `scp` does not reach these hosts by default. Both hosts
+need this release from the installer and stop at their `scripts-release` step until it is
+published. `terraform/` is not shipped to hosts. Until telcoin-network publishes a mainnet release,
+`lib/gateway.sh` pins the testnet release's gateway image (`v0.18.0-adiri`) for mainnet as a
+placeholder, taken only while `TN_MAINNET_ENABLED` is 0, so a mainnet gateway can be set up before
+genesis; `tools/check-gateway-pin.sh` refuses the placeholder and an empty mainnet pin once the
+flag is 1. On mainnet, `setup-gateway.sh --enable` and `--refresh` ask the `--redirect-queries` URL
+for `eth_chainId`; an answer other than chain 731, or none, is a warning while `TN_MAINNET_ENABLED`
+is 0 (before genesis no URL answers 731) and a refusal once a release enables mainnet.
 check-node checks a Caddy-fronted gateway host's `/ready`, DNS, certificate and `ufw`, takes a
 mainnet validator's `--healthcheck` as its gateway's readiness port when `GATEWAY_UPSTREAM` is
 set, counts an advertisement other than the gateway's `https` URL behind a mainnet gateway as an

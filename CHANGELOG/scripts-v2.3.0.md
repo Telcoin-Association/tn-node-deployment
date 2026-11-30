@@ -225,6 +225,12 @@ need lib/common 2.2.8, which the release installs with them.
   Until telcoin-network publishes a mainnet release, the mainnet pin is now the testnet pin and its release, `v0.18.0-adiri`, as a placeholder: `_gw_pin_ok` takes a final testnet release for mainnet only while `TN_MAINNET_ENABLED` is 0, and never a release candidate.
   `--status` and check-node say `The worker-gateway image is a placeholder: <image> is the image of the testnet release v0.18.0-adiri, pinned for mainnet until telcoin-network publishes a mainnet release. ...` (OPERATOR.md section 4.15).
   A scripts release that enables mainnet refuses the placeholder as a defect of the release.
+- On mainnet, `--enable` and `--refresh` ask the `--redirect-queries` URL for `eth_chainId`, waiting up to 5 seconds for each answer (`--enable` asks twice, before its confirmation and again under its lock), before anything on the host changes; `--status` and `--remove` never ask, and testnet and devnet runs ask nothing.
+  An answer of chain 731 passes without a word.
+  Another chain, an error or no answer is a warning, said once per run, while `TN_MAINNET_ENABLED` is 0, and the run goes on to its normal result: `The query URL <url> (--redirect-queries) did not answer eth_chainId with chain 731 (mainnet). Going on only because this scripts release does not enable mainnet yet. ...`.
+  Once a scripts release enables mainnet, the same answers refuse `--enable` and `--refresh` with exit 1 and nothing changed: `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.`
+  Before mainnet's genesis no URL answers chain 731, so today every mainnet gateway setup logs the warning, and a Terraform mainnet gateway host's first boot gets past its `gateway` step with the warning in `/var/log/telcoin-first-boot.log`.
+  Under the release that enables mainnet, a gateway host whose URL does not answer chain 731 is refused at that step, which first boot tries three times, 60 seconds apart, before it stops.
 - `tools/check-gateway-pin.sh`, which CI and the installer's publication run, checks the placeholder against the signed files of the testnet release it names, with a line `mainnet: note: placeholder: ...`.
   At `TN_MAINNET_ENABLED=1` it refuses the placeholder and an empty mainnet pin, with exit 1 and before any download, so the release that enables mainnet pins a signed mainnet release.
   The tool is maintainer tooling and is not shipped to hosts.
@@ -234,6 +240,16 @@ need lib/common 2.2.8, which the release installs with them.
 - New `terraform/`: root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network (`terraform/README.md`, OPERATOR.md section 2.13).
   A first apply builds the network, both static IPs, every firewall rule and the validator host; a second apply, once `rpc_domain` is set, creates the gateway host and leaves the validator alone.
 - The validator's first boot mounts the data disk and installs the scripts, and stops there: the operator generates the keys from the commands the `next_steps` output prints, so the BLS passphrase never enters Terraform, its state or the hosts' user data.
+- First boot formats the validator's data disk only when it has shown the disk readable and empty: `blkid -p` finds nothing (exit 2), the disk is at least 2 MiB, its first MiB, its MiB at 128 MiB (on a disk of 129 MiB or more) and its last MiB read back in full as zeros, and `wipefs -n` exits 0 and prints nothing.
+  `blkid -p` also exits 2 for a disk it could not read and for an ext4 disk whose primary superblock is damaged, so that answer alone is never taken as blank.
+  A disk that carries a filesystem is kept, and one that is not ext4 is refused.
+  In every other case first boot stops at its `data-disk` step with the disk untouched, and its message names what it saw, where `terraform/README.md` says how to check a disk you kept, and the `mkfs.ext4` command for a disk you are certain holds nothing.
+- On AWS and Google Cloud the session opens as another user than the one who owns the node scripts (`ssm-user` in `sh` under Session Manager, the operator's own OS Login user on Google Cloud), so the printed steps start with `sudo -iu ubuntu`, which makes the operator `ubuntu` in a bash shell, first in every new session on the host.
+  On Azure the session is the admin user's, who owns the scripts, and there is no such step.
+  The header says to paste one numbered step at a time.
+- The key-generation step starts with a guard that ends a shell that is not bash before anything asks for the passphrase (`Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.`, on Azure `run bash` in place of `run sudo -iu ubuntu`).
+  In bash it asks at the prompt `Key passphrase (not shown):` and reads the passphrase without showing it; two comment lines say to type it only at that prompt and to press Enter if nothing happens after the paste, because a passphrase typed before that Enter lands on the command line.
+- `terraform/README.md` "Back up the keys" has a copy recipe for each cloud, because OPERATOR.md section 2.5's `scp user@SERVER_IP` does not reach these hosts by default.
 - The gateway host sets itself up unattended: Docker from Docker's apt repository with its signing key checked against the fingerprint `setup-node.sh` pins, `setup-gateway.sh --enable --mode standalone` behind Caddy, `firewall-setup.sh --enable` and `check-node.sh`.
 - Both hosts install the release the installer serves, and stop at their `scripts-release` step on one older than `min_scripts_release`, `scripts-v2.3.0` by default, with the command that runs first boot again once the installer serves it.
 - `terraform/` is not shipped to hosts: `update-scripts.sh` does not track it and it has no `.sha256` sidecars.
@@ -277,8 +293,11 @@ need lib/common 2.2.8, which the release installs with them.
 | `node-info.yaml advertises RPC ..., ws ...; a mainnet validator behind a worker gateway must advertise the gateway's https URL and no ws URL, ...` (`check-node.sh`, issue) | `install-caddy.sh --phase=rpc-advertise --rpc-domain <name>`. |
 | `This node is <status> on mainnet, but its admission mode is <mode> (from <source>); ...` or `... no admission mode is set, so it runs Open; ...` (`check-node.sh`, warning) | Move the validator to Closed admission with its trusted hubs, through Grace on a running node (OPERATOR.md section 2.9). |
 | `The worker-gateway image is a placeholder: ...` (`setup-gateway.sh --status`, `check-node.sh`) | Nothing until a scripts release pins a mainnet image; then `update-scripts.sh` and `setup-gateway.sh --refresh`. |
+| `The query URL <url> (--redirect-queries) did not answer eth_chainId with chain 731 (mainnet). Going on only because this scripts release does not enable mainnet yet. ...` (`setup-gateway.sh --enable` and `--refresh` on mainnet, warning) | Nothing before genesis, when no URL answers chain 731. Before you update to the scripts release that enables mainnet, make sure the gateway's `--redirect-queries` URL answers chain 731. |
+| `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.` (`setup-gateway.sh --enable` and `--refresh` on mainnet, once a scripts release enables mainnet) | Once the URL answers `eth_chainId` with chain 731 from the gateway host, run it again. To give another URL, run `setup-gateway.sh --enable` with the full set of options: `--refresh` keeps the stored URL and refuses `--redirect-queries`. |
 | `mainnet: refused: GW_MAINNET_PIN_RELEASE v0.18.0-adiri is a testnet release, the placeholder taken only while TN_MAINNET_ENABLED is 0, ...` or `mainnet: refused: GW_MAINNET_IMAGE_PIN and GW_MAINNET_PIN_RELEASE are empty, ...` (`tools/check-gateway-pin.sh`) | Pin the worker-gateway image of a signed mainnet release in the release that enables mainnet. |
 | `The installer put the node scripts <release> on this host; this deployment needs scripts-v2.3.0 or newer. ...` (Terraform first boot) | Once the installer serves `scripts-v2.3.0`, run the command the line names on each host. |
+| `First boot stopped at step data-disk: The data disk was left untouched: <what was seen>. If it is a disk you kept, do not format it: terraform/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard <device>).` (Terraform first boot of the validator) | Check a disk you kept as `terraform/README.md` ("First boot") says. Only for a disk you are certain holds nothing, run the `mkfs.ext4` command the line names, then first boot again: `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh`. |
 
 OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is left out of
 `committee_peers` and the refusals of a trusted nodes map.
@@ -315,6 +334,20 @@ OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is lef
 - The Terraform deployment's points that need a cloud account or a real host, listed in
   `terraform/REHEARSAL.md`, are not confirmed yet, and its hosts need this release from the
   installer.
+- The data-disk rule, the `sudo -iu ubuntu` step and the key-generation step's guard and prompt
+  were shown only locally: the fixtures, the Terraform tests with mocked providers, a replay of
+  the rendered key-generation step in `dash` and `bash` on a pty, and the disk rule against image
+  files with the real `blkid`, `wipefs`, `dd` and `mkfs.ext4`. Not shown anywhere: that
+  `ssm-user` and an OS Login user can run `sudo -iu ubuntu` without a password, what Session
+  Manager does with the rest of a paste after the guard has ended the shell, the disk rule on a
+  real cloud block device, and the copy recipes of `terraform/README.md` "Back up the keys".
+- The printed steps assume that one numbered step is pasted at a time. On a terminal that
+  brackets pastes, a paste that runs past the key-generation step runs the later steps too, and a
+  paste that reaches the host in pieces more than 0.3 s apart can still feed the passphrase
+  prompt.
+- First boot reads the first MiB, the MiB at 128 MiB and the last MiB of a data disk that
+  `blkid -p` finds empty, not the whole disk: a disk whose data lies only elsewhere, with no
+  signature `blkid` or `wipefs` knows, is still formatted.
 - On Azure the testnet validator size, `Standard_D8s_v5`, caps uncached disk IOPS at 12,800, below
   the 15,000 the data disk is provisioned with.
 - The partner guide still says that `--p2p-committee off` puts the earlier rules back. It is
