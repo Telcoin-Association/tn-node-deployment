@@ -15,9 +15,12 @@
 #             the unit and meta back byte for byte, a failed put-back is rc 2;
 #             refresh, also to a new pin; the mainnet placeholder pin (a final
 #             testnet release, taken and named by status while
-#             TN_MAINNET_ENABLED is 0, refused in a copy with it at 1); remove;
-#             status, also without root; the node's unit never reaches
-#             systemctl;
+#             TN_MAINNET_ENABLED is 0, refused in a copy with it at 1); the
+#             mainnet query URL's chain (asked on mainnet only; another chain
+#             or no answer is a warning, said once a run, while
+#             TN_MAINNET_ENABLED is 0, and refused in the copy at 1, the
+#             script's exit and done line included); remove; status, also
+#             without root; the node's unit never reaches systemctl;
 #   script    --help, no action, two actions, an unknown argument, a missing
 #             value, a flag outside its action (one done line each with --json);
 #             the done line's field names and JSON types; exit 1, 2, 3 and 143;
@@ -100,12 +103,14 @@ u=""
 for a in "$@"; do u="$a"; done
 printf '%s\n' "$u" >> "$GWT_DIR/curl.log"
 printf '%s\n' "$*" >> "$GWT_DIR/curl.args"
-# The upstream's eth_chainId (lib/gateway.sh _gw_chain_ask): the id in chain-id.
+# The query URL's eth_chainId (lib/gateway.sh _gw_redirect_chain_check): the id
+# in query-chain-id, or no answer (exit 7) without it.
 if [[ "$*" == *eth_chainId* && "$u" == https://rpc.example.org/ ]]; then
     [ -f "$GWT_DIR/query-chain-id" ] || exit 7
     printf '{"jsonrpc":"2.0","id":1,"result":"%s"}\n200' "$(cat "$GWT_DIR/query-chain-id")"
     exit 0
 fi
+# The upstream's eth_chainId (lib/gateway.sh _gw_chain_ask): the id in chain-id.
 case "$u" in
     http://*:*/)
         if [ -f "$GWT_DIR/chain-id" ]; then
@@ -1102,30 +1107,82 @@ check_rc "placeholder: a mainnet pin from a final testnet release passes _gw_pin
 rc=0; _gw_pin_ok mainnet "$PIMG" "${PREL_T}-rc1" || rc=$?
 check "placeholder: a testnet release candidate never stands in for mainnet" "1 yes" \
     "${rc} $(has "$GW_ERR" "'${PREL_T}-rc1', is not a mainnet release tag")"
+
+# The query URL's chain (_gw_redirect_chain_check). query ID: the chain id the
+# query URL ($RQ) answers ("" = no answer), and a new run for the warning that
+# is said once a run. QW is that warning, QREFUSE the refusal once mainnet is
+# enabled; reads counts the requests to the query URL since logs_reset.
+query() { _GW_REDIRECT_WARNED=0; rm -f "$T/query-chain-id"; if [[ -n "${1:-}" ]]; then printf '%s\n' "$1" > "$T/query-chain-id"; fi; }
+QW="The query URL ${RQ} (--redirect-queries) did not answer eth_chainId with chain 731 (mainnet). Going on only because this scripts release does not enable mainnet yet. The scripts release that enables mainnet refuses setup-gateway.sh --enable and --refresh until that URL answers chain 731."
+QREFUSE="--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet"
+reads() { grep -cxF "$RQ" "$T/curl.log"; }
+# Off mainnet the query URL is never asked, even when it would answer.
+# shellcheck disable=SC2034  # read by lib/gateway.sh
+GW_TESTNET_IMAGE_PIN="$PIMG" GW_TESTNET_PIN_RELEASE="$PREL_T"
+query 0x7e1
+for qnet in testnet devnet; do
+    if [[ "$qnet" == testnet ]]; then
+        chain 0x7e1
+        gin MODE=standalone NETWORK=testnet UPSTREAM=10.0.0.12 DOMAIN=gw.example.org IMAGE=
+    else
+        chain 0x1e7
+        gin MODE=standalone NETWORK=devnet UPSTREAM=10.0.0.12 DOMAIN=gw.example.org
+    fi
+    logs_reset
+    rc=0; gw_enable quiet || rc=$?
+    rc2=0; gw_refresh quiet || rc2=$?
+    check "query URL, ${qnet}: --enable and --refresh go on and never ask the query URL" "0 0 0" "${rc} ${rc2} $(reads)"
+    gw_remove quiet
+done
+# shellcheck disable=SC2034  # read by lib/gateway.sh
+GW_TESTNET_IMAGE_PIN="" GW_TESTNET_PIN_RELEASE=""
 chain 0x2db
 gin MODE=standalone NETWORK=mainnet UPSTREAM=10.0.0.12 DOMAIN=gw.example.org IMAGE=
-printf '%s\n' 0x7e1 > "$T/query-chain-id"
-before="$(snap)"
-logs_reset
+# While mainnet is not enabled, a query URL on another chain, or one that does
+# not answer, is a warning and the gateway goes on. setup-gateway.sh --enable
+# validates twice (before consent, then under the lock), as here.
+query 0x7e1
+: > "$T/say.log"
+rc=0; gw_validate_inputs quiet || rc=$?
+rc2=0; gw_enable quiet || rc2=$?
+check "query URL, mainnet off: another chain is no refusal, and the gateway is enabled with the placeholder pin" "0 0 yes" \
+    "${rc} ${rc2} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
+check "query URL, mainnet off: another chain is a warning that names the URL, chain 731 and the release that refuses, once for two validations" \
+    "warn ${QW}" "$(grep -F 'The query URL' "$T/say.log")"
+gw_remove quiet
+query ""
+: > "$T/say.log"
 rc=0; gw_enable quiet || rc=$?
-check "mainnet read endpoint: a testnet chain on the read target is refused" "1 yes" \
-    "${rc} $(has "$GW_ERR" "--redirect-queries must answer eth_chainId with chain 731")"
-check "mainnet read endpoint: refusal leaves the host unchanged" "$before  0" "$(snap) $(sys_changes) $(docker_runs)"
-rm -f "$T/query-chain-id"
-rc=0; gw_enable quiet || rc=$?
-check_rc "mainnet read endpoint: an unreachable read target is refused" 1 "$rc"
-printf '%s\n' 0x2db > "$T/query-chain-id"
+check "query URL, mainnet off: a query URL that does not answer is no refusal either" "0 yes" \
+    "${rc} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
+check "query URL, mainnet off: ... and gives the same warning" "warn ${QW}" "$(grep -F 'The query URL' "$T/say.log")"
+gw_remove quiet
+query 0x2db
+: > "$T/say.log"
 rc=0; gw_enable quiet || rc=$?
 check "placeholder: mainnet without --image enables with the placeholder pin" "0 yes" \
     "${rc} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
-printf '%s\n' 0x7e1 > "$T/query-chain-id"
-before="$(snap)"
-logs_reset
+check_lacks "query URL: a query URL on chain 731 gives no warning" "The query URL" "$(cat "$T/say.log")"
+# A refresh that moves to a new pin with the query URL on another chain.
+# shellcheck disable=SC2034  # read by lib/gateway.sh
+GW_MAINNET_IMAGE_PIN="$PIMG2"
+# --refresh takes no --redirect-queries: the URL it asks is the stored one.
+GW_IN_REDIRECT=""
+query 0x7e1
+: > "$T/say.log"
 rc=0; gw_refresh quiet || rc=$?
-check "mainnet read endpoint: refresh refuses a changed read chain" "1 yes" \
-    "${rc} $(has "$GW_ERR" "--redirect-queries must answer eth_chainId with chain 731")"
-check "mainnet read endpoint: refused refresh leaves the gateway running unchanged" "$before " "$(snap) $(sys_changes)"
-rm -f "$T/query-chain-id"
+check "query URL, mainnet off: --refresh with another chain goes on to the new pin" "0 refreshed yes" \
+    "${rc} ${GW_APPLIED} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG2} ")"
+check "query URL, mainnet off: ... and gives the warning once" "warn ${QW}" "$(grep -F 'The query URL' "$T/say.log")"
+# shellcheck disable=SC2034  # read by lib/gateway.sh
+GW_MAINNET_IMAGE_PIN="$PIMG"
+query 0x2db
+: > "$T/say.log"
+rc=0; gw_refresh quiet || rc=$?
+check "query URL: --refresh back to the placeholder pin with chain 731" "0 refreshed yes" \
+    "${rc} ${GW_APPLIED} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
+check_lacks "query URL: ... gives no warning" "The query URL" "$(cat "$T/say.log")"
+GW_IN_REDIRECT="$RQ"
 : > "$T/say.log"
 rc=0; gw_status quiet || rc=$?
 check_rc "placeholder: status counts no issue" 0 "$rc"
@@ -1136,6 +1193,37 @@ GW_MAINNET_PIN_RELEASE="$PREL_M"
 rc=0; gw_status quiet || rc=$?
 check "placeholder: with a mainnet release recorded, status has no placeholder line" "0 0" \
     "${rc} $(grep -c placeholder "$T/say.log")"
+
+# setup-gateway.sh --enable on mainnet with the pins it ships: a query URL on
+# another chain gives the warning once, and the exit status and last line of a
+# run where it answers chain 731.
+QSG="--enable --mode standalone --upstream 10.0.0.12 --network mainnet --domain gw.example.org --redirect-queries ${RQ}"
+gw_remove quiet
+query 0x2db
+# shellcheck disable=SC2086  # QSG is a word list
+sg --json $QSG
+QDONE="$DONE"
+check "script, query URL on chain 731: --enable (--json) exits 0 with an ok done line" "0 1 true" "${RC} ${NDONE} $(jval ok "$DONE")"
+check_lacks "script, query URL on chain 731: ... and no warning" "The query URL" "$OUT"
+gw_remove quiet
+query 0x7e1
+# shellcheck disable=SC2086
+sg --json $QSG
+check "script, mainnet off: another chain (--json) gives the exit status and done line of a chain 731 run" "0 ${QDONE}" "${RC} ${DONE}"
+check "script, mainnet off: ... and the warning once, as a warn event" "{\"event\":\"warn\",\"msg\":\"${QW}\"}" \
+    "$(grep -F 'The query URL' "$T/so")"
+gw_remove quiet
+query 0x2db
+# shellcheck disable=SC2086
+sg $QSG --yes
+QLAST="$(tail -n 1 "$T/so")"
+gw_remove quiet
+query 0x7e1
+# shellcheck disable=SC2086
+sg $QSG --yes
+check "script, mainnet off: another chain (plain) gives the exit status and last line of a chain 731 run" "0 ${QLAST}" \
+    "${RC} $(tail -n 1 "$T/so")"
+check "script, mainnet off: ... and the warning once" "  [WARN] ${QW}" "$(grep -F 'The query URL' <<< "${OUT}"$'\n'"${ERR}")"
 
 # $T/on is a copy of lib/ with TN_MAINNET_ENABLED=1, standing for the launch
 # release; each case runs in a child bash, as this shell has the library loaded.
@@ -1161,6 +1249,77 @@ check "placeholder, mainnet enabled: a pin from a mainnet release is taken" "0 "
 OUT="$(on_pin "$PIMG" "${PREL_T}-rc1")"
 check "placeholder, mainnet enabled: a testnet release candidate is still refused" "1 yes" \
     "${OUT%% *} $(has "$OUT" "is not a mainnet release tag")"
+
+# The query URL's chain once mainnet is enabled. The launch copy refuses the
+# placeholder pin before the chain check, so these cases pin PIMG (or PIN) from
+# the mainnet release PREL_M.
+# on_gw ACTION [PIN] -- gw_ACTION (enable or refresh) in the launch copy on this
+# host: standalone mainnet, upstream 10.0.0.12, query URL $RQ; "RC GW_ERR", and
+# what it says goes to say.log.
+on_gw() {
+    # shellcheck disable=SC2016
+    "$BASH" -c 'source "$1/lib/common.sh" >/dev/null 2>&1; source "$2"; set +e
+        quiet() { printf "%s %s\n" "$1" "$2" >> "$GWT_DIR/say.log"; }
+        GW_CADDY_SCRIPT="$GWT_DIR/install-caddy.sh"
+        GW_MAINNET_IMAGE_PIN="$4" GW_MAINNET_PIN_RELEASE="$5"
+        GW_IN_MODE=standalone GW_IN_NETWORK=mainnet GW_IN_UPSTREAM=10.0.0.12
+        GW_IN_DOMAIN=gw.example.org GW_IN_REDIRECT="$6"
+        [ "$3" != refresh ] || GW_IN_REDIRECT=""
+        rc=0; "gw_$3" quiet || rc=$?
+        printf "%s %s\n" "$rc" "$GW_ERR"' _ "$T/on" "$T/standins.sh" "$1" "${2:-$PIMG}" "$PREL_M" "$RQ" 2>/dev/null
+}
+gw_remove quiet
+chain 0x2db
+for qcase in "another chain:0x7e1" "no answer:"; do
+    query "${qcase#*:}"
+    before="$(snap)"
+    logs_reset
+    : > "$T/say.log"
+    OUT="$(on_gw enable)"
+    check "query URL, mainnet enabled, ${qcase%%:*}: --enable is refused with the read RPC message" "1 ${QREFUSE}" "$OUT"
+    check "query URL, mainnet enabled, ${qcase%%:*}: ... after one request, and the host is unchanged" "1 $before  0" \
+        "$(reads) $(snap) $(sys_changes) $(docker_runs)"
+    check_lacks "query URL, mainnet enabled, ${qcase%%:*}: ... with no warning" "The query URL" "$(cat "$T/say.log")"
+done
+query 0x2db
+: > "$T/say.log"
+OUT="$(on_gw enable)"
+check "query URL, mainnet enabled: chain 731 passes, and the gateway is enabled with the mainnet pin" "0  yes" \
+    "${OUT} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
+check_lacks "query URL, mainnet enabled: ... with no warning" "The query URL" "$(cat "$T/say.log")"
+query 0x7e1
+before="$(snap)"
+logs_reset
+OUT="$(on_gw refresh "$PIMG2")"
+check "query URL, mainnet enabled: --refresh with another chain is refused before it moves to a new pin" "1 ${QREFUSE}" "$OUT"
+check "query URL, mainnet enabled: ... and the gateway runs unchanged" "$before  0" "$(snap) $(sys_changes) $(docker_runs)"
+# setup-gateway.sh in the launch copy ($T/sgon), the mainnet pin PIMG from PREL_M.
+mkdir -p "$T/sgon/lib"
+cp "$TN_TEST_REPO/setup-gateway.sh" "$T/install-caddy.sh" "$T/sgon/"
+{
+    printf 'source %q\n' "$T/on/lib/common.sh"
+    printf 'source %q\n' "$T/standins.sh"
+    printf 'GW_MAINNET_IMAGE_PIN=%q GW_MAINNET_PIN_RELEASE=%q\n' "$PIMG" "$PREL_M"
+} > "$T/sgon/lib/common.sh"
+SGS="$T/sgon/setup-gateway.sh"
+gw_remove quiet
+before="$(snap)"
+# shellcheck disable=SC2086
+sg --json $QSG
+check "script, mainnet enabled: another chain (--json) exits 1 with one done line, the read RPC refusal" \
+    "1 1 {\"event\":\"done\",\"ok\":false,\"msg\":\"${QREFUSE}. Nothing was changed.\"}" "${RC} ${NDONE} ${DONE}"
+check_lacks "script, mainnet enabled: ... with no warning" "The query URL" "$OUT"
+# shellcheck disable=SC2086
+sg $QSG --yes
+check "script, mainnet enabled: another chain (plain) exits 1, no done line, the read RPC refusal" "1 0" "${RC} ${NDONE}"
+check_has "script, mainnet enabled: ... says the refusal" "  [ERROR] ${QREFUSE}. Nothing was changed." "${OUT}"$'\n'"${ERR}"
+check "script, mainnet enabled: the refusals leave the tree unchanged" "$before" "$(snap)"
+query 0x2db
+# shellcheck disable=SC2086
+sg --json $QSG
+check "script, mainnet enabled: chain 731 (--json) exits 0 with an ok done line" "0 1 true" "${RC} ${NDONE} $(jval ok "$DONE")"
+SGS="$T/sg/setup-gateway.sh"
+query ""
 # shellcheck disable=SC2034  # read by lib/gateway.sh
 GW_MAINNET_IMAGE_PIN="" GW_MAINNET_PIN_RELEASE=""
 

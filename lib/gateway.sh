@@ -140,6 +140,9 @@ _GW_WROTE_UNIT=0 _GW_WROTE_META=0 _GW_MADE_DIR=0 _GW_MADE_PARENT=0 _GW_BK_UNIT="
 _GW_BK_META="" _GW_BK_META_SUM="" _GW_PUTBACK_ERR="" _GW_NISSUES=0
 # The upstream's chain id, asked once per run (_gw_chain_ask).
 _GW_CHAIN_KEY="" _GW_CHAIN_ID="" _GW_CHAIN_FRESH=0 _GW_LOOP_WHAT=""
+# 1 once this run has warned that the query URL is not on mainnet's chain
+# (_gw_redirect_chain_check), so the second validation of --enable says nothing.
+_GW_REDIRECT_WARNED=0
 
 # -----------------------------------------------------------------------------
 # Paths and messages
@@ -342,12 +345,24 @@ _gw_chain_check() {
     return 1
 }
 
-# The read endpoint can differ from the worker upstream, so verify it separately.
+# _gw_redirect_chain_check [FN] -- on mainnet, ask the --redirect-queries URL
+# (GW_V_REDIRECT) for eth_chainId: it can be another node than the upstream
+# _gw_chain_check asks, and a mainnet gateway must not send queries to another
+# chain. rc 0 when it answers chain MAINNET_CHAIN_ID; off mainnet it asks
+# nothing and is rc 0. Another chain, an error or no answer within 5 s: while
+# this scripts release does not enable mainnet (tn_mainnet_enabled, the switch
+# that also admits the placeholder pin), a warning said once a run
+# (_GW_REDIRECT_WARNED) and rc 0; once it does, refused (rc 1, GW_ERR, said
+# through FN).
 _gw_redirect_chain_check() {
     # network-gated: mainnet read traffic must stay on the mainnet chain
     if [[ "$GW_V_NETWORK" == "mainnet" ]] && ! _tn_rpc_chain_is "$GW_V_REDIRECT" "$MAINNET_CHAIN_ID"; then
-        _gw_refuse "--redirect-queries must answer eth_chainId with chain ${MAINNET_CHAIN_ID}; give a reachable read RPC for ${GW_V_NETWORK}" "${1:-}"
-        return 1
+        if tn_mainnet_enabled; then
+            _gw_refuse "--redirect-queries must answer eth_chainId with chain ${MAINNET_CHAIN_ID}; give a reachable read RPC for ${GW_V_NETWORK}" "${1:-}"
+            return 1
+        fi
+        [[ "$_GW_REDIRECT_WARNED" == 1 ]] || _gw_say warn "The query URL ${GW_V_REDIRECT} (--redirect-queries) did not answer eth_chainId with chain ${MAINNET_CHAIN_ID} (mainnet). Going on only because this scripts release does not enable mainnet yet. The scripts release that enables mainnet refuses setup-gateway.sh --enable and --refresh until that URL answers chain ${MAINNET_CHAIN_ID}." "${1:-}"
+        _GW_REDIRECT_WARNED=1
     fi
     return 0
 }
