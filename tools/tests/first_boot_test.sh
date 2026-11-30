@@ -4,7 +4,11 @@
 # runs on the first boot of a validator host and a worker-gateway host:
 #
 #   validator  a blank disk is formatted once, an ext4 disk is not, a foreign
-#              filesystem stops the boot, a device that never appears times
+#              filesystem stops the boot; a disk blkid finds nothing on stops
+#              the boot unformatted and byte for byte as it was when it cannot
+#              be read in full or sized, is under 2 MiB, has a byte not zero
+#              in a MiB it reads, or wipefs -n prints anything or fails, and so
+#              does any other blkid result; a device that never appears times
 #              out; swap that stays on stops it; the installer failing three
 #              times stops it; a run after a fix formats nothing again and adds
 #              no second fstab line; an fstab without a final newline keeps
@@ -28,12 +32,14 @@
 #   bash tools/tests/run.sh tools/tests/first_boot_test.sh
 #   docker run --rm --network none -v "$PWD:/w:ro" -w /w bash:3.2 bash tools/tests/run.sh tools/tests/first_boot_test.sh
 #
-# Every host command the scripts run (blkid, mkfs.ext4, mount, mountpoint,
-# udevadm, swapoff, swapon, modprobe, systemctl, curl, sudo, apt-get, gpg,
-# gpgconf, dpkg, docker, logger, id) is a PATH stub; all but id and logger log
-# their arguments to $T/calls.log, one line per call, in order. A regular file
-# under TN_FB_ROOT stands in for the data device and holds "<type> <uuid>", or
-# nothing for a blank disk. The installer is a script the curl stub prints: it
+# Every host command the scripts run (blkid, blockdev, wipefs, mkfs.ext4, mount,
+# mountpoint, udevadm, swapoff, swapon, modprobe, systemctl, curl, sudo, apt-get,
+# gpg, gpgconf, dpkg, docker, logger, id) is a PATH stub; all but id and logger
+# log their arguments to $T/calls.log, one line per call, in order. dd is logged
+# too and then runs the real dd by absolute path; tr and wc are the real ones. A
+# regular file under TN_FB_ROOT stands in for the data device: zeros for a blank
+# disk (sparse when it is large), or "<type> <uuid>" at its start for a disk
+# with a filesystem. The installer is a script the curl stub prints: it
 # copies stand-ins of setup-node.sh, setup-gateway.sh, install-caddy.sh,
 # firewall-setup.sh and check-node.sh, which log their arguments too, and a
 # MANIFEST record into the login user's telcoin-node-scripts. TN_FB_WAIT_STEP=0 removes every sleep.
@@ -46,6 +52,8 @@ umask 022
 T="$TN_TEST_TMP"
 FB="${TN_TEST_REPO}/terraform/first-boot"
 export FBT_DIR="$T"
+FBT_DD="$(command -v dd)"
+export FBT_DD
 mkdir -p "$T/bin" "$T/scripts"
 
 GOOD_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
@@ -71,16 +79,40 @@ stub() {
 }
 # shellcheck disable=SC2016  # the bodies are code for the stubs, expanded when they run
 {
+# The data disk's stubs take their cue from state files that fresh() clears:
+# unreadable is a disk whose reads fail (blkid exits 2 on it, as util-linux
+# does; dd and wipefs fail); blkid-rc is another blkid exit; size is what
+# blockdev prints in place of the file's size, blockdev-fails makes it fail;
+# wipefs-out is what wipefs -n prints, wipefs-err what it prints on stderr,
+# wipefs-rc its exit.
+# blkid: a record "<type> <uuid>" in the first 64 bytes, or exit 2 for none (a
+# lone byte is none, as for the real blkid).
 stub blkid '
 dev=""
 for a in "$@"; do dev="$a"; done
-c="$(cat "$dev" 2>/dev/null)" || exit 4
-[ -n "$c" ] || exit 2
+[ -f "$FBT_DIR/blkid-rc" ] && exit "$(cat "$FBT_DIR/blkid-rc")"
+[ -f "$FBT_DIR/unreadable" ] && exit 2
+c="$(head -c 64 "$dev" 2>/dev/null | tr -d "\000")"
+[[ "$c" == *" "* ]] || exit 2
 case " $* " in
     *" -s TYPE "*) printf "%s\n" "${c%% *}" ;;
     *" -s UUID "*) printf "%s\n" "${c#* }" ;;
 esac
 exit 0'
+stub blockdev '
+[ -f "$FBT_DIR/blockdev-fails" ] && { echo "blockdev: cannot open the device" >&2; exit 1; }
+[ -f "$FBT_DIR/size" ] && { cat "$FBT_DIR/size"; exit 0; }
+dev=""
+for a in "$@"; do dev="$a"; done
+n="$(wc -c < "$dev")" && echo $((n))'
+stub wipefs '
+[ -f "$FBT_DIR/unreadable" ] && { echo "wipefs: error: probing initialization failed: Input/output error" >&2; exit 1; }
+[ -f "$FBT_DIR/wipefs-out" ] && cat "$FBT_DIR/wipefs-out"
+[ -f "$FBT_DIR/wipefs-err" ] && cat "$FBT_DIR/wipefs-err" >&2
+exit "$(cat "$FBT_DIR/wipefs-rc" 2>/dev/null || echo 0)"'
+stub dd '
+[ -f "$FBT_DIR/unreadable" ] && { echo "dd: error reading the device: Input/output error" >&2; exit 1; }
+exec "$FBT_DD" "$@"'
 stub mkfs.ext4 '
 dev=""
 for a in "$@"; do dev="$a"; done
@@ -206,10 +238,22 @@ fresh() {
     printf 'ID=ubuntu\nVERSION_CODENAME=noble\n' > "$R/etc/os-release"
     rm -f "$T/calls.log" "$T/logger.log" "$T/mounts" "$T/swap-on" "$T/swap-stuck" "$T/installer-fails" \
         "$T/docker-key-fails" "$T/sg-rcs" "$T/sg-not-ok" "$T/dns-ok" "$T/fw-rc" "$T/apt-fails" "$T/docker-down" \
-        "$T/selfkill"
+        "$T/selfkill" "$T/unreadable" "$T/blkid-rc" "$T/size" "$T/blockdev-fails" "$T/wipefs-out" "$T/wipefs-err" "$T/wipefs-rc" \
+        "$T/disk.before"
     : > "$T/calls.log"
     printf '%s\n' "$GOOD_FPR" > "$T/docker-key-fpr"
     printf '%s\n' "$MIN_RELEASE" > "$T/release"
+}
+
+# disk MIB -- R's data device: MIB MiB of zeros, all but the last MiB a hole.
+disk() {
+    "$FBT_DD" if=/dev/zero of="$R$DEV" bs=1048576 seek=$(($1 - 1)) count=1 2>/dev/null
+}
+
+# poke OFFSET [BYTE] -- one byte at OFFSET of R's data device: x, or BYTE as
+# printf %b reads it.
+poke() {
+    printf '%b' "${2:-x}" | "$FBT_DD" of="$R$DEV" bs=1 seek="$1" conv=notrunc 2>/dev/null
 }
 
 # write_env ROLE [KEY=VALUE...] -- R's env file: the role's keys, each KEY=VALUE
@@ -283,7 +327,7 @@ succeeded() {
 echo "== validator: a blank disk"
 fresh v-blank
 write_env validator "TN_FB_TRUSTED_NODES=${HUBS}"
-: > "$R$DEV"
+disk 2
 printf 'nodes: []\n' > "$R$HUBS"
 run_fb validator
 succeeded "blank disk" validator
@@ -291,6 +335,10 @@ check "blank disk: the calls, in order" "swapoff -a
 swapon --show --noheadings
 udevadm settle
 blkid -p $R$DEV
+blockdev --getsize64 $R$DEV
+dd if=$R$DEV bs=512 skip=0 count=2048
+dd if=$R$DEV bs=512 skip=2048 count=2048
+wipefs -n $R$DEV
 mkfs.ext4 -q -E nodiscard $R$DEV
 blkid -p -s TYPE -o value $R$DEV
 blkid -p -s UUID -o value $R$DEV
@@ -352,6 +400,137 @@ check "xfs disk: fstab unchanged" "LABEL=cloudimg-rootfs / ext4 discard,errors=r
 check "xfs disk: nothing mounted, no installer" "0 0" "$(count "$CALLS" "mount ") $(count "$CALLS" sudo)"
 check_has "xfs disk: the reason" "reason=The data disk holds no ext4 filesystem (found: xfs); it was left untouched." "$(marker failed)"
 
+echo "== validator: a disk blkid finds nothing on that is not shown blank"
+# blank_host NAME MIB -- a fresh host NAME, the validator's env, a blank MIB MiB disk.
+blank_host() {
+    fresh "$1"
+    write_env validator
+    disk "$2"
+}
+# run_kept -- run the validator, the disk as it was kept in disk.before.
+run_kept() {
+    cp "$R$DEV" "$T/disk.before"
+    run_fb validator
+}
+# untouched NAME SEEN -- the run stopped at data-disk saying SEEN, formatted and
+# mounted nothing, and left the disk byte for byte as it was.
+untouched() {
+    local why log
+    why="The data disk was left untouched: $2. If it is a disk you kept, do not format it: terraform/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard ${DEV})."
+    log="$(sed -e 's/^[^ ]* //' "$R/var/log/telcoin-first-boot.log")"
+    failed_at "$1" validator data-disk
+    check "$1: no mkfs, no mount, no installer" "0 0 0" "$(count "$CALLS" mkfs) $(count "$CALLS" "mount ") $(count "$CALLS" sudo)"
+    check "$1: the disk is byte for byte as it was" same "$(cmp -s "$T/disk.before" "$R$DEV" && echo same || echo changed)"
+    check_has "$1: the reason" "reason=${why}" "$(marker failed)"
+    check "$1: the log, then the command to run it again" "First boot stopped at step data-disk: ${why}
+After the fix, run it again: sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh" \
+        "$(grep -A1 '^First boot stopped' <<< "$log")"
+    check_lacks "$1: the log does not say nothing was changed" "Nothing was changed" "$log"
+}
+blank_host v-short 2
+printf '2621440\n' > "$T/size"
+run_kept
+untouched "short read" "its last MiB does not read back in full as zeros"
+blank_host v-unread 2
+: > "$T/unreadable"
+run_kept
+untouched "unreadable" "its first MiB could not be read"
+check "unreadable: the first read fails, nothing after it" "blkid -p $R$DEV
+blockdev --getsize64 $R$DEV
+dd if=$R$DEV bs=512 skip=0 count=2048" "$(grep -E '^(blkid|blockdev|dd|wipefs|mkfs)' <<< "$CALLS")"
+blank_host v-junk 2
+poke 4096 'no signature here'
+run_kept
+untouched "junk with no signature" "its first MiB does not read back in full as zeros"
+blank_host v-newline 2
+poke 8192 '\n'
+run_kept
+untouched "one newline byte" "its first MiB does not read back in full as zeros"
+blank_host v-tail 2
+poke 2097151
+run_kept
+untouched "a byte in the last MiB" "its last MiB does not read back in full as zeros"
+blank_host v-128 130
+poke $((134217728 + 4096))
+run_kept
+untouched "a byte in the MiB at 128 MiB" "its MiB at 128 MiB does not read back in full as zeros"
+blank_host v-wipefs 2
+printf 'DEVICE OFFSET TYPE UUID LABEL\ndata   0x1fe  dos\n' > "$T/wipefs-out"
+run_kept
+untouched "wipefs -n prints something" "wipefs -n finds something (DEVICE OFFSET TYPE UUID LABEL data   0x1fe  dos)"
+blank_host v-wipefs-err 2
+printf 'wipefs: a warning on stderr only\n' > "$T/wipefs-err"
+run_kept
+untouched "wipefs -n prints only on stderr" "wipefs -n finds something (wipefs: a warning on stderr only)"
+blank_host v-wipefs-rc 2
+echo 1 > "$T/wipefs-rc"
+run_kept
+untouched "wipefs -n fails" "wipefs -n failed on it (exit 1)"
+blank_host v-nosize 2
+: > "$T/blockdev-fails"
+run_kept
+untouched "blockdev fails" "its size is unknown or under 2 MiB (blockdev --getsize64 gave: nothing)"
+for out in '' 'unknown' '02097152'; do
+    blank_host v-size 2
+    printf '%s\n' "$out" > "$T/size"
+    run_kept
+    untouched "blockdev prints '${out}'" "its size is unknown or under 2 MiB (blockdev --getsize64 gave: ${out:-nothing})"
+done
+blank_host v-1mib 1
+run_kept
+untouched "a 1 MiB disk" "its size is unknown or under 2 MiB (blockdev --getsize64 gave: 1048576)"
+for rc in 1 4 8; do
+    blank_host v-blkid 2
+    echo "$rc" > "$T/blkid-rc"
+    run_kept
+    untouched "blkid exit ${rc}" "blkid -p could not tell what it holds (exit ${rc})"
+done
+
+echo "== validator: a blank disk of 130 MiB"
+blank_host v-big 130
+run_fb validator
+succeeded "130 MiB disk" validator
+check "130 MiB disk: the first MiB, the MiB at 128 MiB and the last MiB, then the format" "blkid -p $R$DEV
+blockdev --getsize64 $R$DEV
+dd if=$R$DEV bs=512 skip=0 count=2048
+dd if=$R$DEV bs=512 skip=262144 count=2048
+dd if=$R$DEV bs=512 skip=264192 count=2048
+wipefs -n $R$DEV
+mkfs.ext4 -q -E nodiscard $R$DEV" "$(grep -E '^(blkid -p /|blockdev|dd|wipefs|mkfs)' <<< "$CALLS")"
+check_has "130 MiB disk: the log says it is formatted" "The data disk is blank; formatting it as ext4." \
+    "$(sed -e 's/^[^ ]* //' "$R/var/log/telcoin-first-boot.log")"
+# 128 MiB has no MiB at 128 MiB; on 129 MiB it is the last MiB, read twice.
+for m in 128 129; do
+    blank_host v-edge "$m"
+    run_fb validator
+    check "${m} MiB disk: formatted, the MiB at 128 MiB read this often" "0 role=validator $((2 * (m - 128)))" \
+        "$RC $(marker "done") $(count "$CALLS" "dd if=$R$DEV bs=512 skip=262144 ")"
+done
+
+echo "== validator: a byte at either end of a MiB read, or just outside it"
+# edge MIB OFFSET WHAT -- a byte at OFFSET of a blank MIB MiB disk, the first or
+# last byte of its WHAT, stops the boot.
+edge() {
+    blank_host v-byte "$1"
+    poke "$2"
+    run_kept
+    untouched "a byte at ${2} of ${1} MiB" "its ${3} does not read back in full as zeros"
+}
+edge 2 0 "first MiB"
+edge 2 1048575 "first MiB"
+edge 131 134217728 "MiB at 128 MiB"
+edge 131 135266303 "MiB at 128 MiB"
+edge 131 136314880 "last MiB"
+edge 131 137363455 "last MiB"
+# On 131 MiB: just after the first MiB, just before and after the MiB at
+# 128 MiB, just before the last MiB.
+for off in 1048576 134217727 135266304 136314879; do
+    blank_host v-gap 131
+    poke "$off"
+    run_fb validator
+    check "a byte at ${off} of 131 MiB, outside every MiB read: formatted" "0 role=validator" "$RC $(marker "done")"
+done
+
 echo "== validator: a device that never appears"
 fresh v-nodev
 write_env validator
@@ -363,7 +542,7 @@ check "no device: no disk command ran" "0 0 0" "$(count "$CALLS" udevadm) $(coun
 echo "== validator: swap that stays on"
 fresh v-swap
 write_env validator
-: > "$R$DEV"
+disk 2
 : > "$T/swap-on"
 : > "$T/swap-stuck"
 run_fb validator
@@ -373,7 +552,7 @@ check "swap on: the disk is never touched" "0 0" "$(count "$CALLS" blkid) $(coun
 echo "== validator: the installer fails three times"
 fresh v-inst
 write_env validator
-: > "$R$DEV"
+disk 2
 echo 3 > "$T/installer-fails"
 run_fb validator
 failed_at "installer x3" validator node-scripts
@@ -399,7 +578,7 @@ TELCOIN-FIRST-BOOT validator: ok" "$(cat "$R/dev/console")"
 echo "== validator: a trusted nodes file that is not there"
 fresh v-hubs
 write_env validator "TN_FB_TRUSTED_NODES=${HUBS}"
-: > "$R$DEV"
+disk 2
 run_fb validator
 failed_at "no hubs file" validator trusted-nodes
 check "no hubs file: no command ran" "" "$CALLS"
@@ -410,7 +589,7 @@ check_has "no hubs file: says nothing was changed" yes "$(grep -q 'Nothing was c
 echo "== validator: the installer serves an older release"
 fresh v-old
 write_env validator
-: > "$R$DEV"
+disk 2
 printf 'scripts-v2.2.0\n' > "$T/release"
 run_fb validator
 failed_at "older release" validator scripts-release
@@ -420,14 +599,14 @@ check_has "older release: names both releases and the command" \
 for rel in scripts-v2.2.9 scripts-v1.99.99 scripts-v02.3.0 scripts-v2.3 v2.3.0; do
     fresh v-old
     write_env validator
-    : > "$R$DEV"
+    disk 2
     printf '%s\n' "$rel" > "$T/release"
     run_fb validator
     check "release ${rel}: stops at scripts-release" "1 step=scripts-release" "$RC $(marker failed | grep '^step=')"
 done
 fresh v-norel
 write_env validator
-: > "$R$DEV"
+disk 2
 : > "$T/release"
 run_fb validator
 failed_at "no release record" validator scripts-release
@@ -439,7 +618,7 @@ check_has "no release record: says so" \
 for rel in scripts-v2.3.01 ''; do
     fresh v-oddrel
     write_env validator
-    : > "$R$DEV"
+    disk 2
     printf '%s\n' "$rel" > "$T/release"
     run_fb validator
     failed_at "release=${rel}" validator scripts-release
@@ -450,14 +629,14 @@ done
 for rel in scripts-v2.3.0 scripts-v2.3.1 scripts-v2.10.0 scripts-v3.0.0; do
     fresh v-new
     write_env validator
-    : > "$R$DEV"
+    disk 2
     printf '%s\n' "$rel" > "$T/release"
     run_fb validator
     check "release ${rel}: the host is ready" "0 role=validator" "$RC $(marker "done")"
 done
 fresh v-new
 write_env validator TN_FB_MIN_RELEASE=scripts-v2.9.1
-: > "$R$DEV"
+disk 2
 printf 'scripts-v2.10.0\n' > "$T/release"
 run_fb validator
 check "2.10.0 is newer than 2.9.1 (by number, not by text)" "0 role=validator" "$RC $(marker "done")"
@@ -465,7 +644,7 @@ check "2.10.0 is newer than 2.9.1 (by number, not by text)" "0 role=validator" "
 echo "== validator: stopped by a signal"
 fresh v-term
 write_env validator
-: > "$R$DEV"
+disk 2
 : > "$T/selfkill"
 run_fb validator
 failed_at "TERM" validator data-disk
@@ -487,7 +666,7 @@ echo "== refusals"
 fresh r-char
 write_env validator
 printf "TN_FB_DATA_DEVICE='/dev/sdb;reboot'\n" >> "$R/etc/telcoin-first-boot/first-boot.env"
-: > "$R$DEV"
+disk 2
 run_fb validator
 refused "a value with a shell character" validator
 check_has "a value with a shell character: names the line" \
@@ -495,7 +674,7 @@ check_has "a value with a shell character: names the line" \
 
 fresh r-net
 write_env validator TN_FB_NETWORK=devnet
-: > "$R$DEV"
+disk 2
 run_fb validator
 refused "a network other than testnet and mainnet" validator
 check_has "a network other than testnet and mainnet: names the key" \
@@ -504,7 +683,7 @@ check_has "a network other than testnet and mainnet: names the key" \
 fresh r-twice
 write_env validator
 printf "TN_FB_NETWORK='mainnet'\n" >> "$R/etc/telcoin-first-boot/first-boot.env"
-: > "$R$DEV"
+disk 2
 run_fb validator
 refused "a key given twice" validator
 
@@ -515,7 +694,7 @@ refused "the gateway's env on the validator" validator
 
 fresh r-minrel
 write_env validator TN_FB_MIN_RELEASE=2.3.0
-: > "$R$DEV"
+disk 2
 run_fb validator
 refused "a minimum release that is not scripts-vX.Y.Z" validator
 check_has "a minimum release that is not scripts-vX.Y.Z: names the key" \
@@ -530,7 +709,7 @@ refused "no minimum release" gateway
 
 fresh r-hook
 write_env validator
-: > "$R$DEV"
+disk 2
 run_fb validator TN_FB_DEVICE_TIMEOUT=10m
 refused "a test hook that is not a number" validator
 

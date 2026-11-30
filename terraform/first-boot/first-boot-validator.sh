@@ -16,15 +16,16 @@
 #   cve-2026-31431  the algif_aead modprobe line; unload the module if loaded
 #   swap            swap off
 #   data-disk       wait up to 10 minutes for TN_FB_DATA_DEVICE; format it only
-#                   when it carries no signature at all, refuse anything but
-#                   ext4, mount it by UUID (nofail) at /var/lib/telcoin
+#                   when blkid finds nothing on it and it reads back as blank
+#                   (fbv_data_disk says how), refuse anything but ext4, mount it
+#                   by UUID (nofail) at /var/lib/telcoin
 #   node-scripts    the published installer, as TN_FB_LOGIN_USER, three tries
 #   scripts-release the installed release is TN_FB_MIN_RELEASE or newer
 #
 # USAGE:
 #   sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh
-#   Run it again after a fix: it starts at the top and formats nothing that
-#   already holds a filesystem.
+#   Run it again after a fix: it starts at the top and formats only a disk it
+#   can read and finds blank.
 #
 # Exit status: 0 the host is ready (/var/lib/telcoin-first-boot/done); 1 a step
 # failed (/var/lib/telcoin-first-boot/failed names it and says why).
@@ -44,11 +45,26 @@ fbv_is_block() {
     [ -n "$FB_ROOT" ] && [ -f "$1" ]
 }
 
+# fbv_untouched SEEN -- stop without formatting the data disk.
+fbv_untouched() {
+    fb_fail "The data disk was left untouched: ${1}. If it is a disk you kept, do not format it: terraform/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard ${TN_FB_DATA_DEVICE})."
+}
+
+# fbv_zero DEV BLOCK WHAT -- the MiB at 512-byte block BLOCK of DEV reads back
+# in full as zero bytes, or stop. A failed read stops first (pipefail). Each NUL
+# becomes a line, so a short read or a byte that is not zero gives fewer lines.
+fbv_zero() {
+    local n
+    n="$(dd if="$1" bs=512 skip="$2" count=2048 2> /dev/null | LC_ALL=C tr '\n\000' 'x\n' | wc -l)" \
+        || fbv_untouched "its ${3} could not be read"
+    [ "$n" -eq 1048576 ] || fbv_untouched "its ${3} does not read back in full as zeros"
+}
+
 # fbv_data_disk -- the data disk at /var/lib/telcoin. setup-node.sh takes the
 # mount point as it is (root-owned, holding only lost+found) and hands it to
 # the node's service user.
 fbv_data_disk() {
-    local dev limit waited=0 probe=0 fstype uuid mnt fstab nl re='^[0-9A-Fa-f-]+$'
+    local dev limit waited=0 probe=0 size w fstype uuid mnt fstab nl re='^[0-9A-Fa-f-]+$' num='^[1-9][0-9]*$'
     fb_step data-disk "the data disk ${TN_FB_DATA_DEVICE} at ${FB_DATA_DIR}"
     dev="${FB_ROOT}${TN_FB_DATA_DEVICE}"
     limit="${TN_FB_DEVICE_TIMEOUT:-600}"
@@ -61,16 +77,29 @@ fbv_data_disk() {
     done
     udevadm settle || fb_fail "udevadm settle failed."
 
-    # Format it only when it carries no signature at all (blkid -p exits 2 when
-    # it finds none): a disk that already holds a filesystem keeps its data. A
-    # new cloud disk holds nothing to discard.
+    # blkid -p exit 0: a filesystem, kept as it is. Exit 2 means it found none,
+    # but also that it could not read the disk, or that an ext4 primary
+    # superblock is damaged. So exit 2 formats only a disk of 2 MiB or more whose
+    # first MiB, last MiB and MiB at 128 MiB (where ext4 with 4 KiB blocks keeps
+    # its first backup superblock) read back as zeros and that wipefs -n finds
+    # nothing on. Anything else stops with the disk untouched. A new cloud disk
+    # holds nothing to discard.
     blkid -p "$dev" > /dev/null 2>&1 || probe=$?
-    case "$probe" in
-        0) fb_log "The data disk already carries a filesystem; it is not formatted." ;;
-        2) fb_log "The data disk is blank; formatting it as ext4."
-           mkfs.ext4 -q -E nodiscard "$dev" || fb_fail "mkfs.ext4 failed on ${TN_FB_DATA_DEVICE}." ;;
-        *) fb_fail "blkid could not probe the data disk (exit ${probe})." ;;
-    esac
+    if [ "$probe" = 0 ]; then
+        fb_log "The data disk already carries a filesystem; it is not formatted."
+    else
+        [ "$probe" = 2 ] || fbv_untouched "blkid -p could not tell what it holds (exit ${probe})"
+        size="$(blockdev --getsize64 "$dev" 2> /dev/null)" || size=""
+        [[ "$size" =~ $num ]] && [ "$size" -ge 2097152 ] \
+            || fbv_untouched "its size is unknown or under 2 MiB (blockdev --getsize64 gave: ${size:-nothing})"
+        fbv_zero "$dev" 0 "first MiB"
+        [ "$size" -lt 135266304 ] || fbv_zero "$dev" 262144 "MiB at 128 MiB"
+        fbv_zero "$dev" $((size / 512 - 2048)) "last MiB"
+        w="$(wipefs -n "$dev" 2>&1)" || fbv_untouched "wipefs -n failed on it (exit $?)"
+        [ -z "$w" ] || fbv_untouched "wipefs -n finds something ($(printf '%s' "$w" | tr '\n' ' '))"
+        fb_log "The data disk is blank; formatting it as ext4."
+        mkfs.ext4 -q -E nodiscard "$dev" || fb_fail "mkfs.ext4 failed on ${TN_FB_DATA_DEVICE}."
+    fi
     fstype="$(blkid -p -s TYPE -o value "$dev" 2> /dev/null)" || fstype=""
     if [ "$fstype" != ext4 ]; then
         fb_fail "The data disk holds no ext4 filesystem (found: ${fstype:-none}); it was left untouched."
