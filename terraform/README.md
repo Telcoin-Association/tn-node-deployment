@@ -67,14 +67,22 @@ terraform output tao_handoff
 ### 2. On the validator host
 
 Open a shell with the `session_command` output's `validator` command.
+On AWS it opens `sh` as `ssm-user`, on Google Cloud it logs you in as your own OS Login user, and on Azure it logs you in as `admin_username`, the login user (see [Admin access](#admin-access)).
 Wait until `sudo ls /var/lib/telcoin-first-boot` shows `done`; `failed` means a step stopped, and [First boot](#first-boot) says where to look.
-Run the commands of `next_steps` in order, as printed.
+Run the commands of `next_steps` in order, as printed, and paste one numbered step at a time.
 
-On testnet they are key generation, the host firewall, finalize (which writes the configuration and starts the node) and `edit-config.sh --set gateway_upstream=<gateway private IP>`.
+On AWS and Google Cloud the first step is `sudo -iu ubuntu`, which makes you `ubuntu`, the user who owns the node scripts, in a bash shell.
+Run it first in every new session on the host.
+Azure has no such step.
+On testnet the steps after it are key generation, the host firewall, finalize (which writes the configuration and starts the node) and `edit-config.sh --set gateway_upstream=<gateway private IP>`.
 On mainnet they are installing the binary, key generation and the host firewall; finalize and `gateway_upstream` follow under `==== At launch ====`, once the script release that enables mainnet is out.
 
-Key generation runs `read -rs PASS` first: type the passphrase and press Enter, and nothing is shown.
-Back up `node-keys/` and `node-info.yaml` offline right after it (OPERATOR.md section 2.5).
+The key-generation step first checks that it runs in bash.
+In any other shell, such as the `sh` that Session Manager opens, it prints `Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.` and ends the session, before anything asks for the passphrase; on Azure the message says `run bash` instead.
+In bash, it shows the prompt `Key passphrase (not shown):`, reads the passphrase without showing it, and runs key generation.
+Type the passphrase only at that prompt: a pasted step can wait for Enter, and anything typed before that Enter lands on the command line, where it is shown.
+If nothing happens after you paste the step, press Enter.
+Back up `node-keys/` and `node-info.yaml` offline right after it, as [Back up the keys](#back-up-the-keys) says.
 Without `trusted_nodes_file`, copy the hubs map to `/etc/telcoin-first-boot/trusted-nodes.yaml` on the host (root-owned, mode 0644, at most 64 KiB) before key generation.
 Without `validator_address`, the printed command holds a placeholder that `setup-node.sh` refuses; set the variable and apply again, which changes only the output.
 On testnet the same goes for `node_release_tag`, whose placeholder is `vX.Y.Z-adiri`.
@@ -93,6 +101,8 @@ terraform apply
 
 This apply creates the gateway VM (on AWS with its Elastic IP association) and changes nothing on the validator: `validator_user_data_sha256` stays the same, and the plan shows no change to the validator host.
 The gateway's first boot installs Docker and the node scripts, waits up to 30 minutes for the name to reach it, enables the gateway, turns on its firewall and runs `check-node.sh`; open a shell with `session_command.gateway` and wait for `done` as on the validator.
+On mainnet, its log holds a warning that the query URL (`redirect_queries_url`, or mainnet's default) did not answer with chain 731, since no endpoint does before genesis, and the boot goes on.
+Under the scripts release that enables mainnet, the `gateway` step is refused instead, tried three times 60 seconds apart, and first boot ends `failed` before its `firewall` step; once that URL answers chain 731, run first boot again.
 
 ### 4. Back on the validator host
 
@@ -100,6 +110,67 @@ The gateway's first boot installs Docker and the node scripts, waits up to 30 mi
 On testnet, run its last step: `install-caddy.sh --phase=rpc-advertise --rpc-domain <rpc_domain>`, which makes `node-info.yaml` advertise the gateway, then `check-node.sh`.
 Run `sudo bash /home/<login user>/telcoin-node-scripts/check-node.sh` on the gateway host too.
 On mainnet that step sits under `==== At launch ====` with finalize, and `rpc-advertise` is needed only for a name of your own, since key generation already advertises the default one; before the node exists it records the name with a warning that it is not verified yet (OPERATOR.md section 4.15).
+
+## Back up the keys
+
+Back up `node-keys/` and `node-info.yaml` right after key generation, and keep the BLS passphrase somewhere else.
+OPERATOR.md section 2.5 makes an archive of both in your home directory on the host and copies it off with a plain `scp` from your own machine, which these hosts do not allow as built: no TCP 22 is open from the internet unless `admin_ssh_cidrs` lists networks.
+Below is one way per cloud to copy the same archive off.
+Each names the account that makes the archive, because the copy logs in as one account and reads that account's home directory.
+Never move the archive through the session's terminal, with `cat`, `base64` or the like: a session can be logged.
+These recipes have not been run in a cloud yet; [REHEARSAL.md](REHEARSAL.md) lists each one to confirm.
+Treat the archive as a secret; OPERATOR.md section 4.12 says how to restore the keys from it.
+
+On AWS, make the archive as `ubuntu` and copy it with SSH through Session Manager, which needs sshd on the host but no open port.
+In a Session Manager shell, after `sudo -iu ubuntu`, add the line of your SSH public key and make the archive:
+
+```bash
+(umask 077; mkdir -p ~/.ssh; echo '<your SSH public key line>' >> ~/.ssh/authorized_keys)
+(umask 077; sudo tar -C /var/lib/telcoin -czf - node-keys node-info.yaml > ~/telcoin-keys.tgz)
+```
+
+From your own machine, with the AWS CLI, its Session Manager plugin and `ssm:StartSession` on the `AWS-StartSSHSession` document, and the region and instance ID of `session_command.validator`:
+
+```bash
+scp -o ProxyCommand="aws ssm start-session --region <region> --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p" \
+  ubuntu@<instance id>:telcoin-keys.tgz .
+```
+
+Back in the shell as `ubuntu`, run `shred -u ~/telcoin-keys.tgz`, then delete the key line from `~/.ssh/authorized_keys` again with an editor.
+The SSH connection reaches sshd from the host itself, so neither the security group nor the host firewall stops it.
+
+On Google Cloud, make the archive as your own OS Login user, since `gcloud compute scp` logs in as that user: before `sudo -iu ubuntu`, or after `exit` from the `ubuntu` shell.
+
+```bash
+(umask 077; sudo tar -C /var/lib/telcoin -czf - node-keys node-info.yaml > ~/telcoin-keys.tgz)
+```
+
+From your own machine, with the project and zone of `session_command.validator` (and without `--tunnel-through-iap` when that command has none):
+
+```bash
+gcloud compute scp --project <project> --zone <zone> --tunnel-through-iap <name_prefix>-validator:telcoin-keys.tgz .
+```
+
+Then, in the shell as your OS Login user, run `shred -u ~/telcoin-keys.tgz`.
+
+On Azure with `admin_ssh_cidrs`, follow OPERATOR.md section 2.5 as written, from a machine in one of those networks: make the archive as `admin_username`, and copy and shred it with `scp <admin_username>@<validator_public_ip>:telcoin-keys.tgz .` and `ssh <admin_username>@<validator_public_ip> 'shred -u ~/telcoin-keys.tgz'`.
+
+On Azure with Bastion only, make the archive as `admin_username` in the Bastion session.
+From your own machine, open a tunnel to the validator's port 22 and leave it running; the resource ID is the `--target-resource-id` of `session_command.validator`, and any free local port of 1024 or above can stand in for 2222:
+
+```bash
+az network bastion tunnel --name <name_prefix>-bastion --resource-group <name_prefix>-rg \
+  --target-resource-id <validator resource ID> --resource-port 22 --port 2222
+```
+
+In a second terminal, copy the archive, shred it on the host, then stop the tunnel with Ctrl-C:
+
+```bash
+scp -P 2222 -i <private key of admin_ssh_public_key> <admin_username>@127.0.0.1:telcoin-keys.tgz .
+ssh -p 2222 -i <private key of admin_ssh_public_key> <admin_username>@127.0.0.1 'shred -u ~/telcoin-keys.tgz'
+```
+
+The tunnel needs the Standard SKU with native client support, which the root sets up with `enable_bastion`; Bastion connects from `bastion_subnet_cidr`, inside `vpc_cidr`, which the host firewall admits.
 
 ## First boot
 
@@ -113,7 +184,7 @@ Every value is checked before anything on the host changes.
 | `apt-lock` | apt waits up to 15 minutes for the dpkg lock | The same |
 | `cve-2026-31431` | The `algif_aead` modprobe line `setup-node.sh` asks for; the module unloaded if loaded | The same |
 | `swap` | Swap off | The same |
-| `data-disk` | Waits up to 10 minutes for the disk, formats it ext4 only when it carries no signature at all, refuses any other filesystem, and mounts it by UUID with `nofail` at `/var/lib/telcoin` | |
+| `data-disk` | Waits up to 10 minutes for the disk, keeps an ext4 filesystem and refuses any other, formats the disk ext4 only when it reads as empty (below), and mounts it by UUID with `nofail` at `/var/lib/telcoin` | |
 | `node-scripts` | The installer, run as the login user, three tries | The same |
 | `scripts-release` | The installed release is `min_scripts_release` or newer | The same, before Docker |
 | `docker` | | Docker Engine from Docker's apt repository, its signing key checked against a pinned fingerprint first |
@@ -125,6 +196,29 @@ Every value is checked before anything on the host changes.
 
 The validator's first boot never runs `setup-node.sh` or `firewall-setup.sh`.
 
+The `data-disk` step keeps a disk on which `blkid -p` finds a filesystem: ext4 is mounted, and anything else stops the step with `The data disk holds no ext4 filesystem (found: <type>); it was left untouched.`
+A disk on which `blkid -p` finds nothing is formatted only when it reads as empty: its size is at least 2 MiB, its first MiB, its last MiB and, on a disk of 129 MiB or more, the MiB at 128 MiB (where ext4 keeps its first backup superblock) read back in full as zeros, and `wipefs -n` finds nothing.
+The zero checks read those MiB and nowhere else, so a disk whose start and end were wiped but which still holds data in between would be formatted.
+In every other case the step stops with the disk untouched, and the log says what it saw and the device path:
+
+```
+First boot stopped at step data-disk: The data disk was left untouched: <what was seen>. If it is a disk you kept, do not format it: terraform/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard <device>).
+```
+
+`<what was seen>` names the check that failed, such as `its first MiB does not read back in full as zeros`.
+If it is a disk you kept, as when you run first boot again or start a new VM on the data disk, do not format it.
+It does not read as blank, so it may hold your keys and chain data.
+Look at it read-only first, through ext4's first backup superblock, with the device path from the message:
+
+```bash
+sudo e2fsck -n -b 32768 -B 4096 <device>
+```
+
+`-b 32768 -B 4096` is where the 4 KiB-block ext4 that first boot makes keeps its first backup superblock.
+`-n` opens the disk read-only and answers no to every repair, so the command changes nothing, and it can end with `Filesystem still has errors` even when the filesystem is there.
+When it finds the filesystem, it runs its five passes and ends with a count of files and blocks.
+Do not repair or format the disk before you have your backup of the keys at hand; OPERATOR.md section 4.12 says how to restore them from it.
+
 Where to look:
 
 - `/var/log/telcoin-first-boot.log` has every step and the output of the scripts it ran; the same lines go to cloud-init's output log and to the journal (`journalctl -t telcoin-first-boot`).
@@ -133,7 +227,7 @@ Where to look:
   Read it without a shell with `aws ec2 get-console-output --instance-id <id> --latest --output text`, `gcloud compute instances get-serial-port-output <name> --zone <zone>` or `az vm boot-diagnostics get-boot-log --name <name> --resource-group <name_prefix>-rg`.
 
 After a fix, run the script again with `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-<role>.sh`, as the log says.
-It starts at the top and repeats nothing destructive: a data disk that holds a filesystem is never formatted, and its fstab line is added once.
+It starts at the top and repeats nothing destructive: a data disk that holds a filesystem, or does not read as empty, is never formatted, and its fstab line is added once.
 
 When the gateway's name resolves late, the gateway is set up anyway and Caddy keeps asking for the certificate by itself, with growing pauses; `sudo systemctl reload caddy` starts a new attempt at once.
 
@@ -146,7 +240,12 @@ When the gateway's name resolves late, the gateway is set up anyway and Caddy ke
 | Azure | SSH from `admin_ssh_cidrs`, Azure Bastion (`enable_bastion`), or both; the plan refuses a deployment with neither. | `admin_ssh_public_key` is installed for `admin_username` on both hosts, passwords are off, VM extensions are off and neither host has a managed identity. With Bastion, `session_command` is `az network bastion ssh ...`, with the path of your private key in place of its placeholder; without it, `ssh <admin_username>@<public IP>`. A new `admin_ssh_public_key` replaces the gateway and is ignored on the validator: rotate the validator's key on the host. |
 
 The login user, who runs the installer and owns `~/telcoin-node-scripts`, is `ubuntu` on AWS and Google Cloud and `admin_username` on Azure (default `ubuntu`, never `telcoin`).
-On Google Cloud you log in as your own OS Login user; the scripts stay under `/home/ubuntu`, and the printed commands give their full path.
+On Azure the session logs you in as that user, in bash.
+On AWS, Session Manager opens `sh` as `ssm-user`.
+On Google Cloud, `gcloud compute ssh` logs you in as your own OS Login user, whose home is not `/home/ubuntu`.
+So on AWS and Google Cloud, run `sudo -iu ubuntu` first in every new session, as the first printed step does: it makes you `ubuntu`, in a bash shell in `/home/ubuntu`.
+The printed commands give the scripts' full path, but the key-generation step needs bash, and commands written with `~/telcoin-node-scripts` work only as `ubuntu`.
+Which user and shell each session gives, that `sudo -iu ubuntu` asks for no password, and what Session Manager does with the rest of a paste after the key-generation guard has ended the shell, have not been confirmed in a cloud yet; [REHEARSAL.md](REHEARSAL.md) lists them.
 The hosts' own firewall, which the printed command turns on for the validator and first boot for the gateway, lets SSH in from `admin_ssh_cidrs` and from `vpc_cidr`, where Bastion and other tunnels inside the network connect from; on Google Cloud `firewall-setup.sh` adds IAP's range to that list by itself.
 
 ## Variables
@@ -173,7 +272,7 @@ All three roots take these:
 | `node_release_tag` | `""` | The testnet release the printed key generation installs (`--release-tag`), such as `v0.18.0-adiri`; empty prints `vX.Y.Z-adiri`. Mainnet key generation takes an existing binary and does not use it. |
 | `min_scripts_release` | `scripts-v2.3.0` | The oldest node-scripts release first boot accepts on either host. |
 | `trusted_nodes_file` | `""` | A local path to the trusted hubs map, written to the validator as `/etc/telcoin-first-boot/trusted-nodes.yaml` through its user data. At most 64 KiB, and it must fit the cloud's user data limit, which the plan checks: 16 KiB gzipped on AWS, one 256 KiB metadata value on Google Cloud, 65535 bytes gzipped on Azure. Empty means you copy it by hand. |
-| `redirect_queries_url` | `""` | Where the gateway sends queries. An empty value selects `https://rpc.adiri.tel` on testnet or `https://rpc.telcoin.network` on mainnet. Before enabling a mainnet gateway, confirm this URL reports chain ID 731 or set an approved read RPC that does. The plan refuses a URL that points at the validator's RPC or readiness port (8545, 43174), or at the gateway's own ports on a loopback name. |
+| `redirect_queries_url` | `""` | Where the gateway sends queries. An empty value selects `https://rpc.adiri.tel` on testnet or `https://rpc.telcoin.network` on mainnet. On mainnet, setup asks this URL for its chain ID: while the scripts release does not enable mainnet, a wrong or missing answer is a warning and setup goes on, and once a release enables mainnet, `setup-gateway.sh --enable` and `--refresh` refuse until it answers chain 731. The plan refuses a URL that points at the validator's RPC or readiness port (8545, 43174), or at the gateway's own ports on a loopback name. |
 | `gateway_rate_limit_submissions` | `300` | Submissions a second the gateway keeps for `eth_sendRawTransaction`, 0 to 999999; 0 turns the reservation off. |
 
 AWS:
@@ -251,6 +350,7 @@ Keep it anyway: without it Terraform no longer knows the resources it made, and 
 ## Updating
 
 The node and the scripts are updated on the host, with the repository's own update scripts: `update-scripts.sh` (OPERATOR.md section 4.1) and `update-node.sh` (section 4.2) on the validator, and on the gateway host `update-scripts.sh`, then `setup-gateway.sh --refresh` when it says so (section 4.15).
+Those sections write the commands with `~/telcoin-node-scripts`, which on AWS and Google Cloud is the scripts' directory only for `ubuntu`: start with `sudo -iu ubuntu` on either host.
 Nothing updates them on its own.
 
 Terraform never replaces the validator VM to update it.

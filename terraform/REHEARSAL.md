@@ -28,18 +28,24 @@ Plan and first apply:
 Validator first boot:
 
 - [ ] Confirm Session Manager reaches the validator with `session_command.validator` (the SSM agent comes with Canonical's AMI and the instance profile is attached).
+- [ ] Confirm the session opens `sh` as `ssm-user`: `echo "$0 $(id -un)"` names `sh` and `ssm-user`.
+- [ ] Confirm the first printed step, `sudo -iu ubuntu`, asks for no password and gives `ubuntu` in bash: after it, `echo "$BASH_VERSION $(id -un)"` prints a version number and `ubuntu`, and `sudo -n true` exits 0.
 - [ ] Confirm `TELCOIN-FIRST-BOOT validator: ok` reaches the console: `aws ec2 get-console-output --instance-id <id> --latest --output text`.
 - [ ] `sudo ls /var/lib/telcoin-first-boot` shows `done`, and `/var/log/telcoin-first-boot.log` shows every step.
 - [ ] Confirm the login user `ubuntu` existed when cloud-init's `runcmd` started: the `node-scripts` step did not stop on it.
 - [ ] Confirm the data volume appeared as `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<volume id without the dash>`.
-- [ ] Confirm `blkid`, `mkfs.ext4`, the fstab line and the mount worked on the real disk: the log says the disk was blank and formatted, `findmnt /var/lib/telcoin` shows ext4, and `/etc/fstab` holds one `UUID=... /var/lib/telcoin ext4 defaults,nofail 0 2` line.
+- [ ] Confirm the blank-disk checks (`blkid -p`, `blockdev --getsize64`, the reads of the first MiB, the MiB at 128 MiB and the last MiB, and `wipefs -n`), `mkfs.ext4`, the fstab line and the mount worked on the real disk: the log says `The data disk is blank; formatting it as ext4.`, `findmnt /var/lib/telcoin` shows ext4, and `/etc/fstab` holds one `UUID=... /var/lib/telcoin ext4 defaults,nofail 0 2` line.
 - [ ] Confirm a second run formats nothing: `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh` logs that the disk already carries a filesystem, `/etc/fstab` still holds one line, and after `sudo reboot` the disk is mounted again.
 - [ ] Confirm `DPkg::Lock::Timeout` held while unattended-upgrades ran: the log shows no dpkg lock failure.
 - [ ] Confirm the Elastic IP is the host's public address from first boot: `curl -4 -s https://checkip.amazonaws.com` on the host prints `validator_public_ip`.
 
 Validator setup:
 
-- [ ] Run the steps of `terraform output -raw next_steps` in order: key generation (its `done` event says `"ok":true`), the offline backup, the firewall, finalize and `gateway_upstream`.
+- [ ] Confirm the guard before key generation, with no passphrase near it: open a fresh session with `session_command.validator`, do not run `sudo -iu ubuntu`, and paste the key-generation step whole. It prints `Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.`, the session ends, and your own machine's prompt returns with none of the pasted lines on it; no `Key passphrase (not shown):` prompt appears anywhere. Type nothing until your prompt is back; if pasted lines reach your own shell, press Ctrl-C and note what you saw.
+- [ ] Confirm a value typed at the prompt is not shown and stays out of the history, without running key generation: after `sudo -iu ubuntu`, paste the key-generation step (press Enter if nothing happens), type `not-a-passphrase` at `Key passphrase (not shown):` and press Ctrl-C instead of Enter. Nothing shows, key generation does not start, and what you type next shows again. Then `exit`, run `sudo -iu ubuntu` again, and `grep -c not-a-passphrase ~/.bash_history` prints 0. If you pressed Enter and key generation started, those keys have a passphrase anyone can read here: move `node-keys/` and `node-info.yaml` aside, as OPERATOR.md section 2.5 says, before the real run.
+- [ ] Run the steps of `terraform output -raw next_steps` in order: `sudo -iu ubuntu`, key generation (its `done` event says `"ok":true`), the offline backup (README.md, Back up the keys), the firewall, finalize and `gateway_upstream`.
+- [ ] Confirm the key-generation step, pasted whole in `ubuntu`'s bash, either waits for Enter or shows `Key passphrase (not shown):` at once, shows nothing of what you type at the prompt, and runs key generation once: one `done` event.
+- [ ] Confirm README.md's AWS copy recipe (Back up the keys) after the firewall step, with `admin_ssh_cidrs` empty and a throwaway file in place of the archive: as `ubuntu`, add your SSH public key to `~/.ssh/authorized_keys` and run `echo throwaway > ~/copy-test.txt`; the recipe's `scp`, with `ubuntu@<instance id>:copy-test.txt .`, brings the file to your own machine. Then `shred -u ~/copy-test.txt` and delete the key line.
 - [ ] `sudo bash /home/ubuntu/telcoin-node-scripts/check-node.sh` shows the node catching up.
 
 The name and the second apply:
@@ -83,18 +89,23 @@ Plan and first apply:
 Validator first boot:
 
 - [ ] Confirm IAP and OS Login open a shell with `session_command.validator`.
+- [ ] Confirm the session logs you in as your own OS Login user, in bash: `echo "$BASH_VERSION $(id -un)"` prints a version number and your OS Login user name, and `getent passwd "$(id -un)"` ends in `/bin/bash`.
+- [ ] Confirm the first printed step, `sudo -iu ubuntu`, asks for no password and gives `ubuntu` in bash with the scripts in its home: after it, `echo "$BASH_VERSION $(id -un)"` prints a version number and `ubuntu`, and `ls ~/telcoin-node-scripts` lists the scripts. It needs `roles/compute.osAdminLogin`, which `admin_members` get.
 - [ ] Confirm `TELCOIN-FIRST-BOOT validator: ok` reaches the serial console: `gcloud compute instances get-serial-port-output <name_prefix>-validator --zone <zone>`.
 - [ ] `sudo ls /var/lib/telcoin-first-boot` shows `done`, and `/var/log/telcoin-first-boot.log` shows every step.
 - [ ] Confirm the `ubuntu` user exists on the image at first boot: the `node-scripts` step did not stop on it.
 - [ ] Confirm the Hyperdisk Balanced data disk appeared at `/dev/disk/by-id/google-tn-data` on `c3-standard-8`, and, where you can try one, on `c3d-standard-16`.
-- [ ] Confirm `blkid`, `mkfs.ext4`, the fstab line and the mount worked on the real disk: the log says the disk was blank and formatted, `findmnt /var/lib/telcoin` shows ext4, and `/etc/fstab` holds one `UUID=... /var/lib/telcoin ext4 defaults,nofail 0 2` line.
+- [ ] Confirm the blank-disk checks (`blkid -p`, `blockdev --getsize64`, the reads of the first MiB, the MiB at 128 MiB and the last MiB, and `wipefs -n`), `mkfs.ext4`, the fstab line and the mount worked on the real disk: the log says `The data disk is blank; formatting it as ext4.`, `findmnt /var/lib/telcoin` shows ext4, and `/etc/fstab` holds one `UUID=... /var/lib/telcoin ext4 defaults,nofail 0 2` line.
 - [ ] Confirm a second run formats nothing: `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh` logs that the disk already carries a filesystem, `/etc/fstab` still holds one line, and after `sudo reboot` the disk is mounted again.
 - [ ] Confirm `DPkg::Lock::Timeout` held while unattended-upgrades ran: the log shows no dpkg lock failure.
 
 Validator setup:
 
-- [ ] Run the steps of `terraform output -raw next_steps` in order: key generation (its `done` event says `"ok":true`), the offline backup, the firewall, finalize and `gateway_upstream`.
+- [ ] Confirm, before key generation, that a value typed at the prompt is not shown and stays out of the history, without running key generation: after `sudo -iu ubuntu`, paste the key-generation step (press Enter if nothing happens), type `not-a-passphrase` at `Key passphrase (not shown):` and press Ctrl-C instead of Enter. Nothing shows, key generation does not start, and what you type next shows again. Then `exit`, run `sudo -iu ubuntu` again, and `grep -c not-a-passphrase ~/.bash_history` prints 0. If you pressed Enter and key generation started, those keys have a passphrase anyone can read here: move `node-keys/` and `node-info.yaml` aside, as OPERATOR.md section 2.5 says, before the real run.
+- [ ] Run the steps of `terraform output -raw next_steps` in order: `sudo -iu ubuntu`, key generation (its `done` event says `"ok":true`), the offline backup (README.md, Back up the keys), the firewall, finalize and `gateway_upstream`.
+- [ ] Confirm the key-generation step, pasted whole in `ubuntu`'s bash, either waits for Enter or shows `Key passphrase (not shown):` at once, shows nothing of what you type at the prompt, and runs key generation once: one `done` event.
 - [ ] After the firewall step, a new `session_command.validator` shell still opens (IAP's range is in the host's SSH sources).
+- [ ] Confirm README.md's Google Cloud copy recipe (Back up the keys) after the firewall step, with a throwaway file in place of the archive: as your OS Login user, not `ubuntu`, run `echo throwaway > ~/copy-test.txt`; the recipe's `gcloud compute scp`, with `<name_prefix>-validator:copy-test.txt .`, brings the file to your own machine. Then `shred -u ~/copy-test.txt`.
 - [ ] `sudo bash /home/ubuntu/telcoin-node-scripts/check-node.sh` shows the node catching up.
 
 The name and the second apply:
@@ -136,18 +147,23 @@ Plan and first apply:
 Validator first boot:
 
 - [ ] Confirm `session_command.validator` opens a shell, and with `enable_bastion` that `az network bastion ssh` works.
+- [ ] Confirm the session logs you in as `admin_username`, in bash, with the scripts in its home: `echo "$BASH_VERSION $(id -un)"` prints a version number and `admin_username`, and `ls ~/telcoin-node-scripts` lists the scripts.
 - [ ] Confirm `TELCOIN-FIRST-BOOT validator: ok` reaches the boot log: `az vm boot-diagnostics get-boot-log --name <name_prefix>-validator --resource-group <name_prefix>-rg`.
 - [ ] `sudo ls /var/lib/telcoin-first-boot` shows `done`, and `/var/log/telcoin-first-boot.log` shows every step.
 - [ ] Confirm cloud-init created the admin user (default `ubuntu`) before `runcmd`: the `node-scripts` step did not stop on it.
 - [ ] Confirm `/dev/disk/azure/scsi1/lun0` appears and the data disk attaches within the 10-minute wait, on 26.04 and on 24.04 (WALinuxAgent's udev rules make the link; without it the validator's first boot times out waiting for the device).
-- [ ] Confirm `blkid`, `mkfs.ext4`, the fstab line and the mount worked on the real disk: the log says the disk was blank and formatted, `findmnt /var/lib/telcoin` shows ext4, and `/etc/fstab` holds one `UUID=... /var/lib/telcoin ext4 defaults,nofail 0 2` line.
+- [ ] Confirm the blank-disk checks (`blkid -p`, `blockdev --getsize64`, the reads of the first MiB, the MiB at 128 MiB and the last MiB, and `wipefs -n`), `mkfs.ext4`, the fstab line and the mount worked on the real disk: the log says `The data disk is blank; formatting it as ext4.`, `findmnt /var/lib/telcoin` shows ext4, and `/etc/fstab` holds one `UUID=... /var/lib/telcoin ext4 defaults,nofail 0 2` line.
 - [ ] Confirm a second run formats nothing: `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh` logs that the disk already carries a filesystem, `/etc/fstab` still holds one line, and after `sudo reboot` the disk is mounted again.
 - [ ] Confirm `DPkg::Lock::Timeout` held while unattended-upgrades ran: the log shows no dpkg lock failure.
 - [ ] Confirm what the testnet size gives the data disk: `Standard_D8s_v5` caps uncached disk IOPS at 12,800, below the 15,000 the disk is provisioned with (Azure's size documentation, or a read test on `/var/lib/telcoin` with a tool such as `fio`).
 
 Validator setup:
 
-- [ ] Run the steps of `terraform output -raw next_steps` in order: key generation (its `done` event says `"ok":true`), the offline backup, the firewall, finalize and `gateway_upstream`.
+- [ ] `terraform output -raw next_steps` has no `sudo -iu` step: step 1 is key generation, and its guard line says `run bash`.
+- [ ] Run the steps of `terraform output -raw next_steps` in order: key generation (its `done` event says `"ok":true`), the offline backup (README.md, Back up the keys), the firewall, finalize and `gateway_upstream`.
+- [ ] Confirm the key-generation step, pasted whole in bash, either waits for Enter or shows `Key passphrase (not shown):` at once, shows nothing of what you type at the prompt, and runs key generation once: one `done` event.
+- [ ] Confirm README.md's Azure copy recipe (Back up the keys) with `admin_ssh_cidrs`, after the firewall step, with a throwaway file in place of the archive: as `admin_username`, run `echo throwaway > ~/copy-test.txt`; from a machine in those networks, `scp <admin_username>@<validator_public_ip>:copy-test.txt .` brings it over, and `ssh <admin_username>@<validator_public_ip> 'shred -u ~/copy-test.txt'` removes it.
+- [ ] Confirm README.md's Bastion copy recipe the same way with `enable_bastion`, after the firewall step, with `~/copy-test.txt` made again as `admin_username`: with the recipe's `az network bastion tunnel ... --resource-port 22 --port 2222` running, `scp -P 2222 -i <private key of admin_ssh_public_key> <admin_username>@127.0.0.1:copy-test.txt .` in a second terminal brings the file over, and `ssh -p 2222 -i <private key of admin_ssh_public_key> <admin_username>@127.0.0.1 'shred -u ~/copy-test.txt'` removes it.
 - [ ] Confirm the platform address 168.63.129.16, which network security groups do not filter, reaches nothing on the RPC ports but the node itself: `sudo ufw status` admits 8545 and 43174 from the gateway's private address only.
 - [ ] `sudo bash /home/<admin_username>/telcoin-node-scripts/check-node.sh` shows the node catching up.
 
@@ -191,7 +207,7 @@ Until the script release that enables mainnet is out, a mainnet deployment goes 
 - [ ] `node-keys/` and `node-info.yaml` are backed up offline, and `node-info.yaml` is sent as OPERATOR.md section 2.12 says.
 - [ ] The firewall step of `next_steps` has run.
 - [ ] `v<label>.telcoin.network` and `tao_handoff.ipv4` went to the TAO, or a name of your own points at `gateway_public_ip`.
-- [ ] Once the name resolves, `rpc_domain` is set and the second apply creates the gateway host, whose first boot ends `done`; its log may hold `setup-gateway.sh`'s warning that the network could not be confirmed, since no node answers yet.
+- [ ] Once the name resolves, `rpc_domain` is set and the second apply creates the gateway host, whose first boot ends `done`; its log may hold `setup-gateway.sh`'s warning that the network could not be confirmed, since no node answers yet, and it holds the read-endpoint warning that starts `The query URL`, since no endpoint answers chain 731 before genesis.
 - [ ] `sudo bash <dir>/setup-gateway.sh --status` on the gateway host says the image is a placeholder: the testnet release's image, pinned for mainnet until telcoin-network publishes a mainnet release.
 - [ ] The name and the certificate check out before genesis: `curl -sS https://<name>/health` from your own machine answers 200, and `check-node.sh` on the gateway host reports DNS and the https probe as OK and `/ready` not 200 as an issue, because no validator runs yet.
 - [ ] Finalize, `gateway_upstream` and the validator's `check-node.sh` wait under `==== At launch ====` for the release that enables mainnet.
