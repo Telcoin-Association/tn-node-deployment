@@ -1,5 +1,5 @@
 # The operator's command list. The order checks compare how much text comes
-# before each command.
+# before each command, or list each numbered step's number and first word.
 
 variables {
   role_set              = { validator = true, gateway = true }
@@ -40,7 +40,7 @@ run "testnet" {
       "--listener-primary /ip4/10.42.1.10/udp/49590/quic-v1\n",
       "--listener-worker  /ip4/10.42.1.10/udp/49594/quic-v1\n",
       "--admission closed --trusted-nodes /etc/telcoin-first-boot/trusted-nodes.yaml)\n",
-      "printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\"\n",
+      "printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n",
       "sudo bash /home/ubuntu/telcoin-node-scripts/firewall-setup.sh --enable --gateway-from 10.42.1.20 --ssh-from 10.42.0.0/16\n",
       "sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=finalize \"$${ARGS[@]}\"\n",
       "sudo bash /home/ubuntu/telcoin-node-scripts/edit-config.sh --set gateway_upstream=10.42.1.20\n",
@@ -71,6 +71,31 @@ run "testnet" {
     condition     = length(split("--rpc-domain", output.next_steps)) == 2
     error_message = "Only the advertisement takes --rpc-domain: key generation on testnet must not, or it would put Caddy on the validator."
   }
+
+  assert {
+    condition     = strcontains(output.next_steps, "#\n# Paste one numbered step at a time.\n#\n# 1. Become ubuntu, the user who owns the node scripts, in a bash shell.\n#    Do this first in every new session on the host.\nsudo -iu ubuntu\n#\n# 2. Generate the keys")
+    error_message = "On gcp the header ends with the paste rule, step 1 runs sudo -iu ubuntu, and key generation is step 2."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "The testnet steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+  }
+
+  assert {
+    condition     = regex("\\n# [0-9]+\\. Generate the keys[^\\n]*\\n(?:#[^\\n]*\\n)*([^\\n]*)\\n", output.next_steps)[0] == "[ -n \"$BASH_VERSION\" ] || { echo 'Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.' >&2; exit 1; }"
+    error_message = "The key generation step must open with the bash guard, and the guard must name the login user."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "\n# 2. Generate the keys, then back up node-keys/ and node-info.yaml offline\n#    (OPERATOR.md 2.5). Replace vX.Y.Z-adiri with the current testnet release\n#    from the telcoin-network releases page (OPERATOR.md 7.1).\n#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    error_message = "The key generation step's comments end with two lines, once: type the passphrase only at its prompt, and press Enter if a paste does nothing."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "--trusted-nodes /etc/telcoin-first-boot/trusted-nodes.yaml)\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; trap - TSTP; echo; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n") && !strcontains(output.next_steps, "unset PASS") && length(split("read -rsp", output.next_steps)) == 2
+    error_message = "Key generation must end with one line, a subshell. It ignores Ctrl-Z while it drops input already pending and reads the passphrase with IFS= at a visible prompt. It then restores Ctrl-Z, prints a newline and pipes the passphrase to setup-node.sh. Nothing may follow the subshell, so PASS never exists in the operator's shell."
+  }
 }
 
 run "testnet_no_domain_yet" {
@@ -84,6 +109,11 @@ run "testnet_no_domain_yet" {
   assert {
     condition     = output.tao_handoff.name == null && output.tao_handoff.record == "A" && output.tao_handoff.ipv4 == "203.0.113.20" && output.tao_handoff.note != ""
     error_message = "tao_handoff.name must stay null until rpc_domain is set."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "Before rpc_domain is set the steps keep their numbers: 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
   }
 }
 
@@ -143,6 +173,201 @@ run "mainnet" {
     condition     = !strcontains(output.next_steps, "--allow-no-tpm") && !strcontains(output.next_steps, "--release-tag")
     error_message = "Mainnet key generation takes an existing binary, and --allow-no-tpm only when asked for."
   }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Let,7 After"
+    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 gateway upstream, 7 advertise and check."
+  }
+
+  assert {
+    condition     = join("\n", regex("\\n# [0-9]+\\. Generate the keys[^\\n]*\\n(?:#[^\\n]*\\n)*([^\\n]*)\\n([^\\n]*)\\n", output.next_steps)) == "[ -n \"$BASH_VERSION\" ] || { echo 'Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.' >&2; exit 1; }\nARGS=(--network mainnet --install-method existing --binary-path /usr/local/bin/telcoin-network"
+    error_message = "Mainnet key generation must open with the bash guard, then define ARGS."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "\n# 3. Generate the keys. Back up node-keys/ and node-info.yaml offline\n#    afterwards (OPERATOR.md 2.5) and send node-info.yaml as OPERATOR.md 2.12\n#    says, never node-keys/ or the passphrase.\n#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    error_message = "On mainnet the key generation step's comments end with the same two lines, once."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, ")\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; trap - TSTP; echo; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n")
+    error_message = "On mainnet key generation ends with the same one-line subshell as on testnet."
+  }
+}
+
+# A session on AWS starts as ssm-user, in sh: the switch step comes first
+# there too.
+run "aws" {
+  command = plan
+
+  variables {
+    cloud = "aws"
+    session_commands = {
+      validator = "aws ssm start-session --region us-east-1 --target i-0a1b2c3d4e5f60001"
+      gateway   = ""
+    }
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "#\n# Paste one numbered step at a time.\n#\n# 1. Become ubuntu, the user who owns the node scripts, in a bash shell.\n#    Do this first in every new session on the host.\nsudo -iu ubuntu\n#\n# 2. Generate the keys")
+    error_message = "On aws step 1 runs sudo -iu ubuntu, and key generation is step 2."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "The aws testnet steps are numbered as on gcp."
+  }
+
+  assert {
+    condition     = regex("\\n# [0-9]+\\. Generate the keys[^\\n]*\\n(?:#[^\\n]*\\n)*([^\\n]*)\\n", output.next_steps)[0] == "[ -n \"$BASH_VERSION\" ] || { echo 'Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.' >&2; exit 1; }"
+    error_message = "On aws the key generation step must open with the bash guard naming the login user."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    error_message = "On aws too, the key generation step's comments end with the two lines on the prompt and on pressing Enter."
+  }
+}
+
+# Mainnet with no gateway: one step fewer at the end.
+run "mainnet_no_gateway" {
+  command = plan
+
+  variables {
+    network            = "mainnet"
+    role_set           = { validator = true, gateway = false }
+    gateway_public_ip  = ""
+    gateway_private_ip = ""
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Check"
+    error_message = "Mainnet with no gateway: 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 check."
+  }
+}
+
+run "aws_mainnet_no_gateway" {
+  command = plan
+
+  variables {
+    cloud              = "aws"
+    network            = "mainnet"
+    role_set           = { validator = true, gateway = false }
+    gateway_public_ip  = ""
+    gateway_private_ip = ""
+    session_commands = {
+      validator = "aws ssm start-session --region us-east-1 --target i-0a1b2c3d4e5f60001"
+      gateway   = ""
+    }
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Check"
+    error_message = "AWS mainnet with no gateway: 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 check."
+  }
+}
+
+# An Azure session logs in as the login user: no switch step, and the steps
+# keep their numbers.
+run "azure" {
+  command = plan
+
+  variables {
+    cloud = "azure"
+    session_commands = {
+      validator = "ssh ubuntu@203.0.113.10"
+      gateway   = "ssh ubuntu@203.0.113.20"
+    }
+  }
+
+  assert {
+    condition     = !strcontains(output.next_steps, "sudo -iu") && !strcontains(output.next_steps, "Become")
+    error_message = "On azure there is no switch step."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Let,5 After"
+    error_message = "The azure testnet steps are 1 keys, 2 firewall, 3 finalize, 4 gateway upstream, 5 advertise and check."
+  }
+
+  assert {
+    condition     = regex("\\n# [0-9]+\\. Generate the keys[^\\n]*\\n(?:#[^\\n]*\\n)*([^\\n]*)\\n", output.next_steps)[0] == "[ -n \"$BASH_VERSION\" ] || { echo 'Not bash: type nothing more. Reconnect, run bash, then this step.' >&2; exit 1; }"
+    error_message = "On azure the key generation step must open with the bash guard, which says to run bash."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "#\n# Paste one numbered step at a time.\n#\n# 1. Generate the keys") && strcontains(output.next_steps, ")\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; trap - TSTP; echo; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n")
+    error_message = "On azure the header still ends with the paste rule, and key generation ends with the same one-line subshell."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    error_message = "On azure too, the key generation step's comments end with the two lines on the prompt and on pressing Enter."
+  }
+}
+
+run "azure_mainnet" {
+  command = plan
+
+  variables {
+    cloud   = "azure"
+    network = "mainnet"
+    session_commands = {
+      validator = "ssh ubuntu@203.0.113.10"
+      gateway   = "ssh ubuntu@203.0.113.20"
+    }
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Install,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "The azure mainnet steps are 1 binary, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+  }
+
+  assert {
+    condition     = join("\n", regex("\\n# [0-9]+\\. Generate the keys[^\\n]*\\n(?:#[^\\n]*\\n)*([^\\n]*)\\n([^\\n]*)\\n", output.next_steps)) == "[ -n \"$BASH_VERSION\" ] || { echo 'Not bash: type nothing more. Reconnect, run bash, then this step.' >&2; exit 1; }\nARGS=(--network mainnet --install-method existing --binary-path /usr/local/bin/telcoin-network"
+    error_message = "On azure mainnet key generation must open with the bash guard, then define ARGS."
+  }
+}
+
+run "azure_no_gateway" {
+  command = plan
+
+  variables {
+    cloud              = "azure"
+    role_set           = { validator = true, gateway = false }
+    gateway_public_ip  = ""
+    gateway_private_ip = ""
+    session_commands = {
+      validator = "ssh ubuntu@203.0.113.10"
+      gateway   = ""
+    }
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Check"
+    error_message = "Azure testnet with no gateway: 1 keys, 2 firewall, 3 finalize, 4 check."
+  }
+}
+
+run "azure_mainnet_no_gateway" {
+  command = plan
+
+  variables {
+    cloud              = "azure"
+    network            = "mainnet"
+    role_set           = { validator = true, gateway = false }
+    gateway_public_ip  = ""
+    gateway_private_ip = ""
+    session_commands = {
+      validator = "ssh ubuntu@203.0.113.10"
+      gateway   = ""
+    }
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Install,2 Generate,3 Turn,4 Write,5 Check"
+    error_message = "Azure mainnet with no gateway: 1 binary, 2 keys, 3 firewall, 4 finalize, 5 check."
+  }
 }
 
 run "mainnet_no_tpm_no_address" {
@@ -162,6 +387,11 @@ run "mainnet_no_tpm_no_address" {
   assert {
     condition     = strcontains(output.next_steps, "--address 0xYOUR_VALIDATOR_SAFE\n")
     error_message = "With no validator_address the mainnet steps show the Safe placeholder."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Let,7 After"
+    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 gateway upstream, 7 advertise and check."
   }
 }
 
@@ -186,6 +416,21 @@ run "no_gateway" {
     condition     = strcontains(output.next_steps, "firewall-setup.sh --enable --ssh-from 10.42.0.0/16\n") && strcontains(output.next_steps, "--phase=finalize") && strcontains(output.next_steps, "--admission closed --trusted-nodes")
     error_message = "With no gateway the validator steps stay, admission included."
   }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Check"
+    error_message = "With no gateway the steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 check."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    error_message = "With no gateway the key generation step's comments end with the same two lines, once."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, ")\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; trap - TSTP; echo; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n")
+    error_message = "With no gateway key generation ends with the same one-line subshell."
+  }
 }
 
 run "hubs_by_hand" {
@@ -205,6 +450,16 @@ run "hubs_by_hand" {
     condition     = strcontains(output.next_steps, "sudo bash /home/telcoin/telcoin-node-scripts/setup-node.sh") && !strcontains(output.next_steps, "/home/ubuntu/")
     error_message = "The scripts are where the installer puts them: the login user's ~/telcoin-node-scripts."
   }
+
+  assert {
+    condition     = strcontains(output.next_steps, "# 1. Become telcoin, the user who owns the node scripts, in a bash shell.\n#    Do this first in every new session on the host.\nsudo -iu telcoin\n") && strcontains(output.next_steps, "Reconnect, run sudo -iu telcoin, then this step.") && !strcontains(output.next_steps, "ubuntu")
+    error_message = "The switch step and the guard name the login user, here telcoin, never ubuntu."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "With the hubs map by hand the steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+  }
 }
 
 run "release_tag_given" {
@@ -217,6 +472,16 @@ run "release_tag_given" {
   assert {
     condition     = strcontains(output.next_steps, "ARGS=(--network testnet --install-method release --release-tag v0.18.0-adiri\n") && !strcontains(output.next_steps, "vX.Y.Z") && !strcontains(output.next_steps, "Replace")
     error_message = "A given node_release_tag is printed in place of the placeholder."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "\n# 2. Generate the keys, then back up node-keys/ and node-info.yaml offline\n#    (OPERATOR.md 2.5).\n#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    error_message = "With a release tag the key generation step's comments still end with the two lines on the prompt and on pressing Enter, once."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "With a release tag the steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
   }
 }
 
@@ -231,5 +496,10 @@ run "release_tag_ignored_on_mainnet" {
   assert {
     condition     = !strcontains(output.next_steps, "--release-tag") && strcontains(output.next_steps, "--install-method existing")
     error_message = "Mainnet key generation takes an existing binary, whatever node_release_tag says."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Let,7 After"
+    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 gateway upstream, 7 advertise and check."
   }
 }

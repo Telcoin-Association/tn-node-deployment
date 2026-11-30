@@ -312,6 +312,11 @@ run "session_commands" {
     condition     = strcontains(output.next_steps, "ssh ubuntu@203.0.113.10")
     error_message = "next_steps must say how to open a shell on the validator."
   }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Let,5 After"
+    error_message = "The testnet steps are 1 keys, 2 firewall, 3 finalize, 4 gateway upstream, 5 advertise and check."
+  }
 }
 
 run "session_commands_bastion" {
@@ -347,6 +352,11 @@ run "session_commands_bastion_rsa_key" {
     condition     = endswith(output.session_command.validator, " --ssh-key <private key of admin_ssh_public_key>") && !strcontains(output.next_steps, "~/.ssh/")
     error_message = "The Bastion command must name the private key by a placeholder, never a guessed path."
   }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Let,5 After"
+    error_message = "The testnet steps are 1 keys, 2 firewall, 3 finalize, 4 gateway upstream, 5 advertise and check."
+  }
 }
 
 run "next_steps_testnet" {
@@ -366,6 +376,16 @@ run "next_steps_testnet" {
     ] : strcontains(output.next_steps, want)])
     error_message = "The testnet steps must hold finalize, --gateway-from 10.42.1.20, gateway_upstream=10.42.1.20 and --admission closed."
   }
+
+  assert {
+    condition     = !strcontains(output.next_steps, "sudo -iu") && strcontains(output.next_steps, "\n# 1. Generate the keys") && strcontains(output.next_steps, "Reconnect, run bash, then this step.")
+    error_message = "The session logs in as the admin user, who owns the scripts: no switch step, key generation is step 1, and its guard says to run bash."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Let,5 After"
+    error_message = "The testnet steps are 1 keys, 2 firewall, 3 finalize, 4 gateway upstream, 5 advertise and check."
+  }
 }
 
 run "next_steps_mainnet" {
@@ -384,6 +404,11 @@ run "next_steps_mainnet" {
   assert {
     condition     = !strcontains(split("==== At launch ====", output.next_steps)[0], "--phase=finalize") && strcontains(split("==== At launch ====", output.next_steps)[1], "--phase=finalize")
     error_message = "On mainnet finalize comes only under the At launch block."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Install,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "The mainnet steps are 1 binary, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
   }
 }
 
@@ -405,5 +430,10 @@ run "min_scripts_release" {
   assert {
     condition     = strcontains(output.next_steps, "node scripts scripts-v2.4.1 or newer")
     error_message = "next_steps must name the release each host needs."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Let,5 After"
+    error_message = "The testnet steps are 1 keys, 2 firewall, 3 finalize, 4 gateway upstream, 5 advertise and check."
   }
 }

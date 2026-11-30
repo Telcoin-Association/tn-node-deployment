@@ -136,6 +136,16 @@ run "testnet_hosts" {
   }
 
   assert {
+    condition     = strcontains(output.next_steps, "\n# 1. Become ubuntu, the user who owns the node scripts, in a bash shell.\n#    Do this first in every new session on the host.\nsudo -iu ubuntu\n") && strcontains(output.next_steps, "Reconnect, run sudo -iu ubuntu, then this step.")
+    error_message = "OS Login lands as the operator's own user: step 1 must switch to the login user, and the key generation guard must name it."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "The testnet steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+  }
+
+  assert {
     condition     = length(google_compute_instance_iam_member.validator_os_admin) == 0 && length(google_iap_tunnel_instance_iam_member.validator_tunnel) == 0 && length(google_service_account_iam_member.admin_act_as) == 0
     error_message = "With no admin_members nothing is granted."
   }
@@ -266,5 +276,10 @@ run "min_scripts_release" {
   assert {
     condition     = strcontains(output.next_steps, "node scripts scripts-v2.4.1 or newer")
     error_message = "next_steps must name the release each host needs."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "The testnet steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
   }
 }

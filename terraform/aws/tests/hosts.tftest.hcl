@@ -147,6 +147,16 @@ run "next_steps_testnet" {
     ] : strcontains(output.next_steps, want)])
     error_message = "The testnet steps must hold finalize, --gateway-from 10.42.1.20, gateway_upstream=10.42.1.20, Closed admission and this deployment's addresses."
   }
+
+  assert {
+    condition     = strcontains(output.next_steps, "\n# 1. Become ubuntu, the user who owns the node scripts, in a bash shell.\n#    Do this first in every new session on the host.\nsudo -iu ubuntu\n") && strcontains(output.next_steps, "Reconnect, run sudo -iu ubuntu, then this step.")
+    error_message = "A Session Manager session starts as ssm-user: step 1 must switch to the login user, and the key generation guard must name it."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "The testnet steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+  }
 }
 
 run "next_steps_mainnet" {
@@ -164,6 +174,11 @@ run "next_steps_mainnet" {
   assert {
     condition     = strcontains(output.next_steps, "--admission closed --trusted-nodes") && strcontains(output.next_steps, "--gateway-from 10.42.1.20")
     error_message = "The mainnet steps must hold Closed admission and the firewall with --gateway-from."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Let,7 After"
+    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 gateway upstream, 7 advertise and check."
   }
 
   assert {
@@ -215,6 +230,11 @@ run "single_node" {
   assert {
     condition     = !strcontains(output.next_steps, "--gateway-from") && !strcontains(output.next_steps, "gateway_upstream")
     error_message = "A single node's steps name no gateway."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Check"
+    error_message = "A single node's steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 check."
   }
 }
 
@@ -271,5 +291,10 @@ run "min_scripts_release" {
   assert {
     condition     = strcontains(output.next_steps, "node scripts scripts-v2.4.1 or newer")
     error_message = "next_steps must name the release each host needs."
+  }
+
+  assert {
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    error_message = "The testnet steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
   }
 }
