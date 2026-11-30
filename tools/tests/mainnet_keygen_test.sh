@@ -307,6 +307,9 @@ write_node_meta() { printf '%s\n' "$@" >> "$REC/meta.log"; }
 meta_set() { [[ "$1" != "${META_FAIL:-}" ]] || return 2; printf '%s=%s\n' "$1" "$2" >> "$REC/meta.log"; }
 meta_unset() { [[ "$1" != "${META_FAIL:-}" ]] || return 2; printf 'unset %s\n' "$1" >> "$REC/meta.log"; }
 ensure_chain_configs_available() { : > "$REC/chain-configs"; return 1; }
+# finalize's key and chain-config checks have their own test (finalize_keys_test.sh).
+finalize_keys_ready() { :; }
+finalize_chain_configs() { :; }
 tn_as_service_user() { "$@"; }
 tn_store_credential() { printf '%s %s\n' "$1" "$2" > "$REC/credential"; }
 _tn_shred() { :; }
