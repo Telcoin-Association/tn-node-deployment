@@ -437,22 +437,32 @@ done
 check "$BOOT enabled" "enabled" "$(systemctl is-enabled "$BOOT" 2>/dev/null)"
 check "$TIMER enabled" "enabled" "$(systemctl is-enabled "$TIMER" 2>/dev/null)"
 check "$TIMER active" "active" "$(systemctl is-active "$TIMER" 2>/dev/null)"
-# the timer may have started a run already (OnBootSec is long past); a start
-# then waits for that run.
+# stop the timer before the run. Its first elapse is OnBootSec=2min plus up to
+# 30 s of random delay. On a VM that booted a short time ago that elapse can
+# come right after the run below, and the invocation ID read next is then the
+# timer's run, which has printed nothing yet. A run the timer started already
+# ends first. No timer run comes from here on unless a --p2p-committee sync
+# below starts it again.
+systemctl stop "$TIMER"
+sync_idle
 timeout 120 systemctl start "$SYNC"
 rc=$?
 check_rc "systemctl start $SYNC (one run inside its sandbox)" 0 "$rc"
 check "$SYNC result" "success" "$(systemctl show -p Result --value "$SYNC" 2>/dev/null)"
 check "$SYNC exit status" "0" "$(systemctl show -p ExecMainStatus --value "$SYNC" 2>/dev/null)"
 inv="$(systemctl show -p InvocationID --value "$SYNC" 2>/dev/null)"
-journalctl --sync >/dev/null 2>&1
-slog="$(journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=${inv}" 2>/dev/null)"
+# the run has ended, but journald can store its last lines a short time later.
+# The journal is read again for up to 10 s. No line in that time is a failure.
+slog=""
+for _ in $(seq 1 20); do
+    journalctl --sync >/dev/null 2>&1
+    slog="$(journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=${inv}" 2>/dev/null)"
+    grep -qE '^result=(applied|unchanged) reason= epoch=42 ' <<< "$slog" && break
+    sleep 0.5
+done
 indent <<< "$slog"
 check "journal: the run printed a fresh sync line for epoch 42" "yes" \
     "$(grep -qE '^result=(applied|unchanged) reason= epoch=42 ' <<< "$slog" && echo yes)"
-# no timer run from here on unless a --p2p-committee sync below starts it again.
-systemctl stop "$TIMER"
-sync_idle
 
 step "4: table inet tn_p2p_allow holds the two snapshot addresses and the floor address"
 check "table inet tn_p2p_allow loaded" "yes" "$(table_loaded tn_p2p_allow)"
