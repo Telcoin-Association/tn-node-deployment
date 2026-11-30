@@ -166,13 +166,15 @@ FW_ALLOW_INFLIGHT=""
 # fw_committee_off, so that an off from auto (or from the undo of an on that
 # failed) keeps the auto timer and the engine copy; an operator's off removes
 # them (fw_auto_units_remove), which sets FW_AUTO_UNITS_REMOVED=true when
-# anything of auto was there. fw_auto_engine_install sets
-# FW_AUTO_ENGINE_CHANGED and FW_AUTO_ENGINE_WORD, fw_auto_units_install sets
-# FW_AUTO_RUNNER_CHANGED, fw_auto_reconcile sets FW_AUTO_NAME and
-# FW_AUTO_MODE_WORD for the summary line, fw_auto_tool_mismatch sets
-# FW_AUTO_TOOL_VERSION.
+# anything of auto was there, and FW_AUTO_COVERED_REMOVED=true when the runner
+# or the engine copy was, the two pieces the host baseline covers.
+# fw_auto_engine_install sets FW_AUTO_ENGINE_CHANGED and FW_AUTO_ENGINE_WORD,
+# fw_auto_units_install sets FW_AUTO_RUNNER_CHANGED, fw_auto_reconcile sets
+# FW_AUTO_NAME and FW_AUTO_MODE_WORD for the summary line, fw_auto_tool_mismatch
+# sets FW_AUTO_TOOL_VERSION.
 FW_AUTO_INFLIGHT=""
 FW_AUTO_UNITS_REMOVED=false
+FW_AUTO_COVERED_REMOVED=false
 FW_AUTO_ENGINE_CHANGED=false
 FW_AUTO_ENGINE_WORD=""
 FW_AUTO_RUNNER_CHANGED=false
@@ -2382,6 +2384,12 @@ fw_committee_off() {
     [[ "$FW_AUTO_INFLIGHT" == true ]] || fw_auto_units_remove
     if [[ "$mode" != "on" ]] && ! fw_allow_leftovers; then
         if [[ "$FW_AUTO_UNITS_REMOVED" == true ]]; then
+            # The runner and the engine copy are in a directory the host
+            # baseline covers, so the baseline is made again when one of them
+            # went. The units and the record are not covered.
+            if [[ "$FW_AUTO_COVERED_REMOVED" == true ]]; then
+                fw_baseline_refresh
+            fi
             print_info "P2P committee mode is off already; the auto timer was removed."
         else
             print_info "P2P committee mode is off already; nothing to do."
@@ -2786,11 +2794,14 @@ fw_auto_units_install() {
 # fw_auto_units_remove -- stop the timer (disable --now) and the service (stop;
 # it has no [Install]) and remove their unit files, daemon-reload when one was
 # there, then remove the runner, the engine copy and FW_AUTO_DIR (real
-# directories only). Sets FW_AUTO_UNITS_REMOVED=true when anything was removed.
-# Never fails.
+# directories only). Sets FW_AUTO_UNITS_REMOVED=true when anything was removed,
+# and FW_AUTO_COVERED_REMOVED=true when the runner or the engine copy was (they
+# are in a directory the host baseline covers; the units and FW_AUTO_DIR are
+# not). Never fails.
 fw_auto_units_remove() {
-    local u f any=false
+    local u f any=false covered=false
     FW_AUTO_UNITS_REMOVED=false
+    FW_AUTO_COVERED_REMOVED=false
     for u in "$FW_AUTO_TIMER" "$FW_AUTO_SVC"; do
         f="$(fw_allow_unit_path "$u")"
         [[ -e "$f" || -L "$f" ]] || continue
@@ -2810,11 +2821,13 @@ fw_auto_units_remove() {
         rm -f -- "$FW_AUTO_RUNNER" || true
         print_ok "Removed ${FW_AUTO_RUNNER_PATH}"
         any=true
+        covered=true
     fi
     if [[ -d "$FW_AUTO_ENGINE" && ! -L "$FW_AUTO_ENGINE" ]]; then
         rm -rf -- "$FW_AUTO_ENGINE" || true
         print_ok "Removed ${FW_AUTO_ENGINE_PATH}"
         any=true
+        covered=true
     fi
     if [[ -d "$FW_AUTO_DIR" && ! -L "$FW_AUTO_DIR" ]]; then
         rm -rf -- "$FW_AUTO_DIR" || true
@@ -2822,6 +2835,7 @@ fw_auto_units_remove() {
         any=true
     fi
     FW_AUTO_UNITS_REMOVED="$any"
+    FW_AUTO_COVERED_REMOVED="$covered"
     return 0
 }
 

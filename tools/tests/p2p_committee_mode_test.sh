@@ -1605,12 +1605,15 @@ auto_fixture() { fixture "$@"; rm -rf "$AUTOU" "$AUTOT" "$AUTOR" "$AUTOD" "$AUTO
 auto_units_put() { echo x > "$AUTOU"; echo x > "$AUTOT"; echo x > "$AUTOR"; mkdir -p "$AUTOD" "$AUTOE/lib"; echo x > "$AUTOE/firewall-setup.sh"; printf '2026-11-25T10:00:00Z Active on 0\n' > "$AUTOD/last"; }
 last_rec() { cut -d' ' -f2- "$AUTOD/last" 2>/dev/null; }
 
+# the host baseline in the auto rows: fw_baseline_refresh is counted again
+# (refreshes) until the real one is put back after the last of them
+fw_baseline_refresh() { printf 'refresh\n' >> "$REFRESH"; }
 # an operator's off removes the timer, its service, the runner, the engine copy
 # and the record (the fixture's copy of the sync binary counts as an allowlist
 # leftover, so it goes first and off has nothing else to do)
 auto_fixture
 auto_units_put
-rm -f "$TN_P2P_ALLOW_BIN"
+rm -f "$TN_P2P_ALLOW_BIN" "$REFRESH"
 run fw_committee_off
 check_rc "off (auto installed, mode off): rc 0" 0 "$RC"
 check "off (auto installed, mode off): everything of auto gone" "no" "$(yn auto_present)"
@@ -1619,10 +1622,41 @@ check_in "off (auto installed, mode off): says the engine copy went" "Removed ${
 check "off (auto installed, mode off): systemctl order" "disable --now telcoin-p2p-committee.timer
 stop telcoin-p2p-committee.service
 daemon-reload" "$(grep -v '^is-' "$SYSTEMCTL_LOG")"
+check "off (auto installed, mode off): the host baseline made again once" "1" "$(refreshes)"
+# nothing of auto installed: nothing removed, no refresh
+auto_fixture
+rm -f "$TN_P2P_ALLOW_BIN" "$REFRESH"
+run fw_committee_off
+check_rc "off (no auto, mode off): rc 0" 0 "$RC"
+check_in "off (no auto, mode off): nothing to do" "off already; nothing to do" "$OUT"
+check "off (no auto, mode off): no refresh" "0" "$(refreshes)"
+# only the timer and the record: off says the timer went, but neither is in the
+# directory the host baseline covers, so no refresh; only the runner, or only
+# the engine copy: one
+auto_fixture
+echo x > "$AUTOT"; mkdir -p "$AUTOD"; printf '2026-11-25T10:00:00Z Active on 1\n' > "$AUTOD/last"
+rm -f "$TN_P2P_ALLOW_BIN" "$REFRESH"
+run fw_committee_off
+check_rc "off (only the timer and the record, mode off): rc 0" 0 "$RC"
+check "off (only the timer and the record, mode off): both gone" "no" "$(yn auto_present)"
+check_in "off (only the timer and the record, mode off): says the timer went" "off already; the auto timer was removed" "$OUT"
+check "off (only the timer and the record, mode off): no refresh" "0" "$(refreshes)"
+auto_fixture
+echo x > "$AUTOR"
+rm -f "$TN_P2P_ALLOW_BIN" "$REFRESH"
+run fw_committee_off
+check "off (only the runner, mode off): rc 0, the runner gone" "0|no" "$RC|$(yn auto_present)"
+check "off (only the runner, mode off): the host baseline made again once" "1" "$(refreshes)"
+auto_fixture
+mkdir -p "$AUTOE/lib"; echo x > "$AUTOE/firewall-setup.sh"
+rm -f "$TN_P2P_ALLOW_BIN" "$REFRESH"
+run fw_committee_off
+check "off (only the engine copy, mode off): rc 0, the copy gone" "0|no" "$RC|$(yn auto_present)"
+check "off (only the engine copy, mode off): the host baseline made again once" "1" "$(refreshes)"
 # auto's own off keeps them
 auto_fixture
 auto_units_put
-rm -f "$TN_P2P_ALLOW_BIN"
+rm -f "$TN_P2P_ALLOW_BIN" "$REFRESH"
 FW_AUTO_INFLIGHT=true
 run fw_committee_off
 FW_AUTO_INFLIGHT=""
@@ -1631,17 +1665,20 @@ check "off (auto in flight): everything of auto kept" "yes" "$(yn auto_present)"
 check "off (auto in flight): the engine copy kept" "yes" "$(yn test -f "$AUTOE/firewall-setup.sh")"
 check_in "off (auto in flight): nothing to do" "off already; nothing to do" "$OUT"
 check_lacks "off (auto in flight): the auto units not touched" "telcoin-p2p-committee" "$(cat "$SYSTEMCTL_LOG")"
+check "off (auto in flight): no refresh" "0" "$(refreshes)"
 # the kill switch with the mode on: the allowlist goes, and so does auto
 auto_fixture
 run fw_committee_on
 simulate_apply
 auto_units_put
 : > "$SYSTEMCTL_LOG"
+rm -f "$REFRESH"
 run fw_committee_off
 check_rc "off (auto installed, mode on): rc 0" 0 "$RC"
 check "off (auto installed, mode on): everything of auto gone" "no" "$(yn auto_present)"
 check_has "off (auto installed, mode on): P2P_COMMITTEE=off" "P2P_COMMITTEE=off" "$(cat "$META")"
 check_has "off (auto installed, mode on): the auto timer stopped" "disable --now telcoin-p2p-committee.timer" "$(cat "$SYSTEMCTL_LOG")"
+check "off (auto installed, mode on): the host baseline made again once, not twice" "1" "$(refreshes)"
 
 # --- status: the Auto and Engine lines --------------------------------------------------------
 auto_fixture
@@ -1857,6 +1894,7 @@ check_lacks "tick (no VALIDATOR_ADDRESS): no summary" "P2P committee tick:" "$OU
 # --- the engine copy, the runner and the units: what they hold; a second run rewrites nothing --
 auto_case
 STAKE_LINE="3 0 0 0"
+rm -f "$REFRESH"
 run fw_committee_auto
 check_rc "engine: auto rc 0" 0 "$RC"
 check "engine: firewall-setup.sh byte-identical to the checkout, executable" "yes" "$(yn test -x "$AUTOE/firewall-setup.sh")$(cmp -s "$SCRIPT_DIR/firewall-setup.sh" "$AUTOE/firewall-setup.sh" || echo " differs")"
@@ -1881,6 +1919,7 @@ check_has "timer: OnUnitActiveSec" "OnUnitActiveSec=30min" "$(cat "$AUTOT")"
 check_has "timer: Unit" "Unit=telcoin-p2p-committee.service" "$(cat "$AUTOT")"
 check_has "timer: WantedBy" "WantedBy=timers.target" "$(cat "$AUTOT")"
 check_lacks "auto units: no fixture prefix" "$R" "$(cat "$AUTOU" "$AUTOT" "$AUTOR")"
+check "engine: first install, the host baseline made again once" "1" "$(refreshes)"
 # the real runner's --check on this box (not root, no engine copy at the real
 # path): one stderr line, exit 1, and nothing is run (the rule's own branches
 # run on the VM, as root: tools/tests/vm.d/P0-p2p-allow.sh step 9)
@@ -1893,25 +1932,39 @@ check_rc "runner (no argument, this box): refuses before the exec" 1 "$RC"
 check_lacks "runner (no argument, this box): tick not run" "P2P committee tick" "$OUT"
 # a second run: the copy is unchanged, only the record is written
 : > "$WRITES"; : > "$SYSTEMCTL_LOG"
+rm -f "$REFRESH"
 run fw_committee_auto
 check_rc "auto again: rc 0" 0 "$RC"
 check "auto again: only the record written" "${AUTOD}/last 0644" "$(grep -v '^layout' "$WRITES")"
 check "auto again: no daemon-reload, the timer enabled again" "enable --now telcoin-p2p-committee.timer" "$(grep -v '^is-' "$SYSTEMCTL_LOG")"
 check_in "auto again: the copy unchanged" "The engine copy ${ENGINE_PATH} is unchanged." "$OUT"
 check_in "auto again: summary" "registry status Active; mode unchanged; engine unchanged; timer installed; exit 0" "$OUT"
+check "auto again: no refresh" "0" "$(refreshes)"
 # status: the copy matches, then a copy that differs names the auto run; the next auto refreshes it
 run fw_committee_report
 check_in "report (copy matches)" "Engine: ${ENGINE_PATH} matches this checkout" "$OUT"
 printf '# stale\n' >> "$AUTOE/lib/fallback.sh"
 run fw_committee_report
 check_in "report (copy differs): names the auto run" "Engine: the copy ${ENGINE_PATH} differs from this checkout: run sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee auto" "$OUT"
+rm -f "$REFRESH"
 run fw_committee_auto
 check_rc "auto (copy differs): rc 0" 0 "$RC"
 check_in "auto (copy differs): the copy replaced" "Engine copy installed: ${ENGINE_PATH}" "$OUT"
 check "auto (copy differs): lib/fallback.sh fresh again" "yes" "$(cmp -s "$SCRIPT_DIR/lib/fallback.sh" "$AUTOE/lib/fallback.sh" && echo yes)"
 check "auto (copy differs): the old tree gone" "" "$(ls -d "${AUTOE%/*}"/.tn-p2p-committee-engine.* 2>/dev/null)"
+check "auto (copy differs): the host baseline made again once" "1" "$(refreshes)"
 run fw_committee_report
 check_in "report (copy refreshed)" "Engine: ${ENGINE_PATH} matches this checkout" "$OUT"
+# the copy matches and only the runner's text differs: auto writes the runner
+# again and the host baseline is made again
+printf '# stale\n' >> "$AUTOR"
+: > "$WRITES"; rm -f "$REFRESH"
+run fw_committee_auto
+check_rc "auto (runner differs): rc 0" 0 "$RC"
+check_in "auto (runner differs): the copy unchanged" "The engine copy ${ENGINE_PATH} is unchanged." "$OUT"
+check_has "auto (runner differs): the runner written" "${AUTOR} 0755" "$(cat "$WRITES")"
+check "auto (runner differs): the host baseline made again once" "1" "$(refreshes)"
+eval "$(sed -n '/^fw_baseline_refresh() {$/,/^}$/p' "$T/fw/firewall-setup.sh")"
 # an extra file in the copy counts as a difference too
 : > "$AUTOE/lib/extra.sh"
 run fw_committee_report
