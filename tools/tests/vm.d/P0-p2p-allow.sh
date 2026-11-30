@@ -637,6 +637,9 @@ for f in "$ENGINE" "$RUNNER" "$UNIT_D/$AUTO_TIMER" "$UNIT_D/$AUTO_SVC" "$AUTO_DI
     if [[ -e "$f" || -L "$f" ]]; then left="${left} ${f}"; fi
 done
 check "off removed the engine copy, the runner, the units and the record" "" "$left"
-check "${AUTO_TIMER} gone from systemd" "" "$(systemctl is-enabled "$AUTO_TIMER" 2>/dev/null)"
+# a removed unit: systemd 255 prints not-found on stdout, older ones print
+# nothing and fail; enabled or disabled here means the unit file is still known
+state="$(systemctl is-enabled "$AUTO_TIMER" 2>/dev/null)" || true
+check "${AUTO_TIMER} gone from systemd" "not-found" "${state:-not-found}"
 
 finish
