@@ -880,7 +880,8 @@ chmod +x "$T/bin/flock"; hash -r
 fd8_state() { if { : >&8; } 2>/dev/null; then echo open; else echo closed; fi; }
 lockseq() { grep -E '^flock (-w 30|-u) 8|^nft\| ' "$CALLS"; }
 # p2p_allow_fixture -- what firewall-setup.sh --p2p-committee on leaves: the three
-# units, the state dir, the tool binary and the table.
+# units, the state dir, the tool binary and the table; and the engine copy of
+# --p2p-committee auto.
 p2p_allow_fixture() {
     local u
     mkdir -p "$SD" "$LX" "$AL_DIR"
@@ -893,6 +894,9 @@ p2p_allow_fixture() {
     chmod 0600 "$AL_DIR/lock"
     printf '#!/bin/sh\necho "TOOL-RAN $*" >> "$CALLS"\n' > "$AL_BIN"
     chmod 0755 "$AL_BIN"
+    mkdir -p "$LX/tn-p2p-committee-engine/lib"
+    printf '#!/bin/bash\n' > "$LX/tn-p2p-committee-engine/firewall-setup.sh"
+    : > "$LX/tn-p2p-committee-engine/lib/common.sh"
     printf 'table inet tn_p2p_allow {\n}\n' > "$NFT_ALLOW_FILE"
     : > "$CALLS"
 }
@@ -907,6 +911,7 @@ for u in $AL_UNITS; do
 done
 gone "p2p allow state dir" "$AL_DIR"
 gone "p2p allow binary" "$AL_BIN"
+gone "p2p committee engine copy" "$LX/tn-p2p-committee-engine"
 gone "p2p allow: libexec dir removed once empty" "$LX"
 check "p2p allow: table deleted" "no" "$(exists "$NFT_ALLOW_FILE")"
 check "p2p allow: units stopped, the timer first, the sync service only stopped" "systemctl disable --now telcoin-p2p-allow-sync.timer

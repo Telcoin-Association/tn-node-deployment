@@ -37,7 +37,7 @@ if [ -r "${SCRIPT_DIR}/lib/fallback.sh" ]; then
     source "${SCRIPT_DIR}/lib/fallback.sh" 2>/dev/null || true
 fi
 
-readonly SCRIPT_VERSION="2.2.0"
+readonly SCRIPT_VERSION="2.2.1"
 readonly TN_REPO_RAW="https://raw.githubusercontent.com/Telcoin-Association/tn-node-deployment"
 # main serves only the RELEASE pointer and the connectivity probe; every release
 # file is fetched from the tag RELEASE names.
@@ -980,19 +980,29 @@ print_plan() {
 # TN_ROOT_PREFIX), print the command that brings the allowlist up to date. The
 # allowlist runs the tool release lib/common.sh pins, from units firewall-setup.sh
 # writes, so a new copy of either file takes effect there only once
-# --p2p-committee sync rewrites the units and reinstalls the tool. Printed, never
+# --p2p-committee sync rewrites the units and reinstalls the tool. With the auto
+# timer installed (telcoin-p2p-committee.timer), a new copy of the script or of
+# any lib/ file reaches the timer only once --p2p-committee auto refreshes the
+# root-owned engine copy it runs, so that line is printed too. Printed, never
 # run.
 p2p_allow_hint() {
-    local i changed=false
+    local i changed=false engine=false
     for ((i = 0; i < ${#UPD_PATHS[@]}; i++)); do
         case "${UPD_PATHS[i]}" in
-            firewall-setup.sh|lib/common.sh) changed=true ;;
+            firewall-setup.sh|lib/common.sh) changed=true; engine=true ;;
+            lib/*) engine=true ;;
         esac
     done
-    [[ "$changed" == "true" && -e "${TN_ROOT_PREFIX:-}/etc/systemd/system/telcoin-p2p-allow-sync.timer" ]] || return 0
-    print_info "The firewall script or its library changed. Bring the P2P committee allowlist up to date:"
-    print_info "  sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync"
-    echo ""
+    if [[ "$changed" == "true" && -e "${TN_ROOT_PREFIX:-}/etc/systemd/system/telcoin-p2p-allow-sync.timer" ]]; then
+        print_info "The firewall script or its library changed. Bring the P2P committee allowlist up to date:"
+        print_info "  sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync"
+        echo ""
+    fi
+    if [[ "$engine" == "true" && -e "${TN_ROOT_PREFIX:-}/etc/systemd/system/telcoin-p2p-committee.timer" ]]; then
+        print_info "The P2P committee auto timer runs a root-owned copy of the firewall script and its library. Bring that copy up to date:"
+        print_info "  sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee auto"
+        echo ""
+    fi
 }
 
 # warn_expired -- the warning an update run prints when the verified release

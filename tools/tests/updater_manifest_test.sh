@@ -620,6 +620,32 @@ publish "$R2" scripts-v1.1.0
 run_updater y
 check_rc "allowlist hint, neither changed, timer present: exits 0" 0 "$RC"
 check "allowlist hint, neither changed, timer present: not printed" "0 0" "$(fw_hint_count)"
+# the auto timer of --p2p-committee auto runs a root-owned engine copy, so a
+# changed firewall-setup.sh, lib/common.sh or any other lib/ file prints the
+# auto line that refreshes it; never without that timer
+AUTO_HINT="  ->  The P2P committee auto timer runs a root-owned copy of the firewall script and its library. Bring that copy up to date:"
+auto_hint_count() {
+    printf '%s %s\n' "$(plain "$OUT" | grep -cxF -- "$AUTO_HINT")" \
+        "$(plain "$OUT" | grep -cE '^  ->    sudo bash .*/firewall-setup\.sh --p2p-committee auto$')"
+}
+: > "$FWROOT/etc/systemd/system/telcoin-p2p-committee.timer"
+install_release "$FWA"
+publish "$FWB" scripts-v1.21.0
+run_updater y
+check_rc "engine hint, firewall-setup.sh changed, auto timer present: exits 0" 0 "$RC"
+check "engine hint, firewall-setup.sh changed, auto timer present: printed once" "1 1" "$(auto_hint_count)"
+check "engine hint, firewall-setup.sh changed, allowlist timer present too: the sync hint once" "1 1" "$(fw_hint_count)"
+check_has "engine hint: names this tree" "  ->    sudo bash $(cd "$INST" && pwd)/firewall-setup.sh --p2p-committee auto" "$(plain "$OUT")"
+check "engine hint: sudo never run" "" "$(cat "$T/sudo.log" 2>/dev/null)"
+install_release "$R1"
+publish "$R2" scripts-v1.1.0
+run_updater y
+check "engine hint, another lib file changed, auto timer present: printed once, the sync hint not" "1 1 0 0" "$(auto_hint_count) $(fw_hint_count)"
+rm -f "$FWROOT/etc/systemd/system/telcoin-p2p-committee.timer"
+install_release "$FWA"
+publish "$FWB" scripts-v1.21.0
+run_updater y
+check "engine hint, firewall-setup.sh changed, no auto timer: not printed" "0 0" "$(auto_hint_count)"
 rm -f "$FWROOT/etc/systemd/system/telcoin-p2p-allow-sync.timer"
 install_release "$FWA"
 publish "$FWB" scripts-v1.21.0
