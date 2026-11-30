@@ -1,0 +1,21 @@
+# Optional remote state in Azure Blob Storage. Without a state.hcl in a parent
+# folder, the state stays a local terraform.tfstate next to this directory's
+# cache.
+#
+# To use it, copy this file to state.hcl in a folder above your validator
+# directories (for example opentofu/terragrunt/state.hcl), then edit it. The
+# storage account and container must exist already; Terragrunt creates
+# nothing. Terragrunt adds a `key` per validator directory
+# (<directory>/tofu.tfstate) unless config sets one. The state holds nothing
+# secret, but keep the container private anyway. Every value here is an
+# example.
+#
+# locals {
+#   backend = "azurerm"
+#   config = {
+#     resource_group_name  = "example-tofu-state-rg"
+#     storage_account_name = "exampletofustate"
+#     container_name       = "tfstate"
+#     use_azuread_auth     = true
+#   }
+# }

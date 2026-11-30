@@ -721,24 +721,26 @@ from a Session Manager shell, so the BLS passphrase never enters AWS. Rules:
   `aws/requirements-ci.txt` and cfn-guard by sha256; the cfn-guard version and sha256 appear in
   `ci.yml` and in `publish-aws-templates.yml`, so move them together.
 
-## Terraform deployment
+## OpenTofu deployment
 
-`terraform/` builds a validator host and a worker-gateway host in one private network on AWS,
-Google Cloud or Azure (OPERATOR.md section 2.13; `terraform/README.md` is the operator's page and
-`terraform/REHEARSAL.md` the rehearsal checklists). Each root (`terraform/aws`, `terraform/gcp`,
-`terraform/azure`) calls `terraform/modules/host-plan`, which creates nothing: it renders each
+`opentofu/` builds a validator host and a worker-gateway host in one private network on AWS,
+Google Cloud or Azure (OPERATOR.md section 2.13; `opentofu/README.md` is the operator's page and
+`opentofu/REHEARSAL.md` the rehearsal checklists). The tool is OpenTofu (`tofu`) and the state
+layer is Terragrunt; the modules are written OpenTofu-first but stay valid for Terraform >= 1.9
+(see the compatibility rule below). Each root (`opentofu/aws`, `opentofu/gcp`,
+`opentofu/azure`) calls `opentofu/modules/host-plan`, which creates nothing: it renders each
 host's env file and cloud-config and the `next_steps` and `tao_handoff` outputs. cloud-init runs
-`terraform/first-boot/first-boot-validator.sh` or `first-boot-gateway.sh`, with
+`opentofu/first-boot/first-boot-validator.sh` or `first-boot-gateway.sh`, with
 `first-boot-lib.sh`, once as root. Rules:
 
-- `terraform/` is not shipped to hosts: never a row of `SCRIPTS`, `UI_BUNDLE` or
+- `opentofu/` and `tools/` are not shipped to hosts: never a row of `SCRIPTS`, `UI_BUNDLE` or
   `TESTNET_ADDONS_BUNDLE`, no `.sha256` sidecars. The first-boot scripts reach a host only in its
   user data, from the operator's checkout.
 - A host installs the node scripts the published installer serves, so first boot refuses a
   release older than `min_scripts_release` (`TN_FB_MIN_RELEASE`, against `release=` in the
   installed `MANIFEST`) at its `scripts-release` step. A flag that first boot or `next_steps`
   passes to a node script raises that default to the first release that has it.
-- Nothing in Terraform is secret: no input, state or output holds a passphrase or key, and no
+- Nothing in OpenTofu is secret: no input, state or output holds a passphrase or key, and no
   output is sensitive. The validator's first boot never runs `setup-node.sh` or
   `firewall-setup.sh`; the operator generates the keys from `next_steps`.
 - The env-file contract: `host-plan` writes `/etc/telcoin-first-boot/first-boot.env` as ordered
@@ -747,15 +749,15 @@ host's env file and cloud-config and the `next_steps` and `tao_handoff` outputs.
   character outside that set or a key given twice is refused, and `fb_validate_env` checks every
   value again, as the node scripts check them, before the host changes. A key is added on both
   sides in one change (`FB_KEYS` and `fb_validate_env` in the library, the pairs in
-  `host-plan/main.tf`); `tools/tests/terraform_static_test.sh` checks that each role renders
+  `host-plan/main.tf`); `tools/tests/opentofu_static_test.sh` checks that each role renders
   exactly the keys its script takes, none twice. The validator's pairs never take `rpc_domain`,
   so the apply that sets it leaves the validator's user data alone (`validator_user_data_sha256`).
-- Two values mirror the scripts, and `terraform_static_test.sh` keeps them equal: the
+- Two values mirror the scripts, and `opentofu_static_test.sh` keeps them equal: the
   per-network redirect URLs in `host-plan` (`TESTNET_RPC_URL` and `MAINNET_RPC_URL` of
   `lib/common.sh`) and the Docker apt key fingerprint in `first-boot-gateway.sh`
   (`TN_DOCKER_APT_FINGERPRINT` of `setup-node.sh`). Change a source and its mirror together.
-- The plan-time validations in `terraform/modules/host-plan/variables.tf` and the roots mirror
-  the checks of `terraform/first-boot/first-boot-lib.sh` and `first-boot-gateway.sh`, which in
+- The plan-time validations in `opentofu/modules/host-plan/variables.tf` and the roots mirror
+  the checks of `opentofu/first-boot/first-boot-lib.sh` and `first-boot-gateway.sh`, which in
   turn mirror what `setup-gateway.sh` and `firewall-setup.sh` accept. A change to one side is
   made on the other in the same commit, and the sample tables of
   `host-plan/tests/first_boot_rules.tftest.hcl` and `tools/tests/first_boot_test.sh`
@@ -763,15 +765,26 @@ host's env file and cloud-config and the `next_steps` and `tao_handoff` outputs.
 - The data disk, both static public IPs and the validator VM keep `prevent_destroy`; the
   validator ignores a new image and new user data (on Azure its SSH key too), because its boot
   disk holds the stored passphrase credential, and the gateway VM is replaced when its user data
-  changes. `terraform_static_test.sh` pins both lists (`PROTECTED`, `LIFECYCLE`).
+  changes. `opentofu_static_test.sh` pins both lists (`PROTECTED`, `LIFECYCLE`).
 - The three roots take the same shared inputs and give the same outputs, which
-  `terraform/README.md` lists; keep them in step. There is no DNS lookup in any root and no
-  backend block.
-- `bash tools/check-terraform.sh` runs fmt, validate, `terraform test` (mocked providers),
-  tflint and checkov from images pinned by digest, and exits 2 when Docker does not answer; the
-  CI job `terraform` runs it (see CI). `tools/tests/terraform_static_test.sh` and
-  `tools/tests/first_boot_test.sh` need neither Terraform nor Docker and run in `run.sh`. Nothing
-  here runs `terraform apply` or needs cloud credentials.
+  `opentofu/README.md` lists; keep them in step. That includes the opt-in `node_keys_backup`
+  (`enabled`, `writers`, `readers`, `retention_days`) and `data_disk_snapshots` (`enabled`,
+  `daily_retention`, `monthly_retention`) inputs and the outputs of the same names. `p2p_forwarding`
+  is the one GCP-only input and has no counterpart in the AWS and Azure roots. The default image
+  is Ubuntu 26.04 on all three clouds; `opentofu/images/aws-ubuntu-2604-nitrotpm/` is the Packer
+  template for the AWS NitroTPM image. There is no DNS lookup in any root and no backend block.
+- OpenTofu first, Terraform >= 1.9 compatible: the roots and `host-plan` use no OpenTofu-only
+  syntax, so a Terraform >= 1.9 binary can still run them. Anything only OpenTofu understands,
+  such as client-side state encryption, is generated by the Terragrunt layer in
+  `opentofu/terragrunt/` and nowhere else; do not add an `encryption` block, a backend block or an
+  OpenTofu-only function to a root or module. CI and the tests run OpenTofu only, and the committed
+  `.terraform.lock.hcl` files pin OpenTofu registry hashes.
+- `bash tools/check-opentofu.sh` runs `tofu fmt -check`, `tofu validate` and `tofu test` (mocked
+  providers) per root, `terragrunt hcl fmt --check` on `opentofu/terragrunt/`, tflint and checkov
+  from images pinned by digest, and exits 2 when Docker does not answer; the CI job `opentofu`
+  runs it (see CI). `tools/tests/opentofu_static_test.sh` and `tools/tests/first_boot_test.sh`
+  need neither OpenTofu nor Docker and run in `run.sh`. Nothing here runs `tofu apply` or needs
+  cloud credentials.
 
 ## Partner documents
 
@@ -1360,7 +1373,7 @@ into a pass. The jobs:
   downloads nothing and passes, and with the testnet pin set, as from `scripts-v2.2.0`, it
   downloads that release's signed files and checks the pin against them. The mainnet placeholder
   is checked against the testnet release it names, and refused once `TN_MAINNET_ENABLED` is 1.
-- `terraform` ("terraform static checks", not a required check): `bash tools/check-terraform.sh`
+- `opentofu` ("opentofu static checks", not a required check): `bash tools/check-opentofu.sh`
   on pull requests and pushes to main, never on a tag (`if: github.ref_type != 'tag'`), since it
   fetches providers and rulesets from public registries and an outage there must not fail a
   release tag's run. It has `contents: read`, the pinned checkout with

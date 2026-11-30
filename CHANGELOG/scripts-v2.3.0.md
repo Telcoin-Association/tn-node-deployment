@@ -9,7 +9,7 @@ may still change.
 So far it holds five fixes for what could cut a mainnet validator off, or stop it, on genesis day,
 a way to generate mainnet keys before the mainnet genesis exists, an RPC URL for a mainnet
 validator's worker gateway from those keys on, a worker gateway that can run for mainnet before
-genesis with checks of its public side, and a Terraform deployment of a validator and its gateway.
+genesis with checks of its public side, and an OpenTofu deployment of a validator and its gateway.
 Mainnet starts with ten staked validators on a closed subnet that the rest of the network reaches
 through trusted observer hubs, and a validator that cannot be reached at genesis cannot be fixed in
 time.
@@ -36,9 +36,11 @@ time.
    and check-node checks a gateway host's DNS, certificate and firewall (see
    [setup-gateway 2.3.0 and lib/gateway 2.3.0](#setup-gateway-230-and-libgateway-230) and
    [check-node 2.2.2](#check-node-222); OPERATOR.md section 4.15).
-8. A Terraform deployment for AWS, Google Cloud and Azure builds a validator host and its
-   worker-gateway host; it is not shipped to hosts, and its hosts need this release from the
-   installer (see [Terraform deployment](#terraform-deployment); OPERATOR.md section 2.13).
+8. An OpenTofu deployment for AWS, Google Cloud and Azure builds a validator host and its
+   worker-gateway host, with a Terragrunt layer for client-side state encryption, an opt-in
+   backup of the node keys, opt-in snapshots of the data disk and Ubuntu 26.04 as the default
+   image; it is not shipped to hosts, and its hosts need this release from the installer (see
+   [OpenTofu deployment](#opentofu-deployment); OPERATOR.md section 2.13).
 
 Nothing here enables mainnet: `TN_MAINNET_ENABLED` stays 0, and finalize, the interactive install
 and the Node Manager UI stay refused on mainnet. The mainnet gateway pin is a placeholder that the
@@ -229,31 +231,42 @@ need lib/common 2.2.8, which the release installs with them.
   An answer of chain 731 passes without a word.
   Another chain, an error or no answer is a warning, said once per run, while `TN_MAINNET_ENABLED` is 0, and the run goes on to its normal result: `The query URL <url> (--redirect-queries) did not answer eth_chainId with chain 731 (mainnet). Going on only because this scripts release does not enable mainnet yet. ...`.
   Once a scripts release enables mainnet, the same answers refuse `--enable` and `--refresh` with exit 1 and nothing changed: `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.`
-  Before mainnet's genesis no URL answers chain 731, so today every mainnet gateway setup logs the warning, and a Terraform mainnet gateway host's first boot gets past its `gateway` step with the warning in `/var/log/telcoin-first-boot.log`.
+  Before mainnet's genesis no URL answers chain 731, so today every mainnet gateway setup logs the warning, and an OpenTofu mainnet gateway host's first boot gets past its `gateway` step with the warning in `/var/log/telcoin-first-boot.log`.
   Under the release that enables mainnet, a gateway host whose URL does not answer chain 731 is refused at that step, which first boot tries three times, 60 seconds apart, before it stops.
 - `tools/check-gateway-pin.sh`, which CI and the installer's publication run, checks the placeholder against the signed files of the testnet release it names, with a line `mainnet: note: placeholder: ...`.
   At `TN_MAINNET_ENABLED=1` it refuses the placeholder and an empty mainnet pin, with exit 1 and before any download, so the release that enables mainnet pins a signed mainnet release.
   The tool is maintainer tooling and is not shipped to hosts.
 
-### Terraform deployment
+### OpenTofu deployment
 
-- New `terraform/`: root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network (`terraform/README.md`, OPERATOR.md section 2.13).
+- New `opentofu/`: root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network (`opentofu/README.md`, OPERATOR.md section 2.13).
+  The tool is OpenTofu (`tofu`); the modules also stay valid for Terraform >= 1.9, which runs them without the client-side state encryption and the committed lock files' pinning (OPERATOR.md section 2.13 lists what Terraform loses).
   A first apply builds the network, both static IPs, every firewall rule and the validator host; a second apply, once `rpc_domain` is set, creates the gateway host and leaves the validator alone.
-- The validator's first boot mounts the data disk and installs the scripts, and stops there: the operator generates the keys from the commands the `next_steps` output prints, so the BLS passphrase never enters Terraform, its state or the hosts' user data.
+- The validator's first boot mounts the data disk and installs the scripts, and stops there: the operator generates the keys from the commands the `next_steps` output prints, so the BLS passphrase never enters OpenTofu, its state or the hosts' user data.
 - First boot formats the validator's data disk only when it has shown the disk readable and empty: `blkid -p` finds nothing (exit 2), the disk is at least 2 MiB, its first MiB, its MiB at 128 MiB (on a disk of 129 MiB or more) and its last MiB read back in full as zeros, and `wipefs -n` exits 0 and prints nothing.
   `blkid -p` also exits 2 for a disk it could not read and for an ext4 disk whose primary superblock is damaged, so that answer alone is never taken as blank.
   A disk that carries a filesystem is kept, and one that is not ext4 is refused.
-  In every other case first boot stops at its `data-disk` step with the disk untouched, and its message names what it saw, where `terraform/README.md` says how to check a disk you kept, and the `mkfs.ext4` command for a disk you are certain holds nothing.
+  In every other case first boot stops at its `data-disk` step with the disk untouched, and its message names what it saw, where `opentofu/README.md` says how to check a disk you kept, and the `mkfs.ext4` command for a disk you are certain holds nothing.
 - On AWS and Google Cloud the session opens as another user than the one who owns the node scripts (`ssm-user` in `sh` under Session Manager, the operator's own OS Login user on Google Cloud), so the printed steps start with `sudo -iu ubuntu`, which makes the operator `ubuntu` in a bash shell, first in every new session on the host.
   On Azure the session is the admin user's, who owns the scripts, and there is no such step.
   The header says to paste one numbered step at a time.
 - The key-generation step starts with a guard that ends a shell that is not bash before anything asks for the passphrase (`Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.`, on Azure `run bash` in place of `run sudo -iu ubuntu`).
   In bash it asks at the prompt `Key passphrase (not shown):` and reads the passphrase without showing it; two comment lines say to type it only at that prompt and to press Enter if nothing happens after the paste, because a passphrase typed before that Enter lands on the command line.
-- `terraform/README.md` "Back up the keys" has a copy recipe for each cloud, because OPERATOR.md section 2.5's `scp user@SERVER_IP` does not reach these hosts by default.
+- `opentofu/README.md` "Back up the keys" has a copy recipe for each cloud, because OPERATOR.md section 2.5's `scp user@SERVER_IP` does not reach these hosts by default.
 - The gateway host sets itself up unattended: Docker from Docker's apt repository with its signing key checked against the fingerprint `setup-node.sh` pins, `setup-gateway.sh --enable --mode standalone` behind Caddy, `firewall-setup.sh --enable` and `check-node.sh`.
 - Both hosts install the release the installer serves, and stop at their `scripts-release` step on one older than `min_scripts_release`, `scripts-v2.3.0` by default, with the command that runs first boot again once the installer serves it.
-- `terraform/` is not shipped to hosts: `update-scripts.sh` does not track it and it has no `.sha256` sidecars.
-  `tools/check-terraform.sh` and the CI job `terraform static checks` (pull requests and pushes to `main`, not a required check) run its static checks, and `terraform/REHEARSAL.md` lists what a rehearsal on each cloud must confirm.
+- The deployment was converted from Terraform to OpenTofu plus Terragrunt.
+  `opentofu/terragrunt/` is the only place OpenTofu-only features, such as client-side state encryption, are generated; the roots and `opentofu/modules/host-plan` use no OpenTofu-only syntax.
+  Terraform >= 1.9 still runs the roots but loses the state encryption, the lock files' pinning (they hold OpenTofu registry hashes, so Terraform regenerates them with `terraform init -upgrade`) and support, because CI and the tests run OpenTofu only.
+- New opt-in `node_keys_backup` (`enabled`, `writers`, `readers`, `retention_days`) on all three roots, with an output of the same name, backs up the node keys.
+  See `opentofu/README.md`.
+- New opt-in `data_disk_snapshots` (`enabled`, `daily_retention`, `monthly_retention`) on all three roots, with an output of the same name, takes daily and monthly snapshots of the validator's data disk.
+- New `p2p_forwarding` input on the Google Cloud root only.
+  See `opentofu/README.md`.
+- The default image of all three roots is now Ubuntu 26.04.
+  `opentofu/images/aws-ubuntu-2604-nitrotpm/` is a Packer template for an AWS image with NitroTPM.
+- `opentofu/` is not shipped to hosts: `update-scripts.sh` does not track it and it has no `.sha256` sidecars.
+  `tools/check-opentofu.sh` and the CI job `opentofu static checks` (pull requests and pushes to `main`, not a required check) run its static checks (`tofu fmt`, `tofu validate`, `tofu test` and `terragrunt hcl fmt --check`, with tflint and checkov), and `opentofu/REHEARSAL.md` lists what a rehearsal on each cloud must confirm.
 
 ## New keys, flags and exit codes
 
@@ -296,8 +309,8 @@ need lib/common 2.2.8, which the release installs with them.
 | `The query URL <url> (--redirect-queries) did not answer eth_chainId with chain 731 (mainnet). Going on only because this scripts release does not enable mainnet yet. ...` (`setup-gateway.sh --enable` and `--refresh` on mainnet, warning) | Nothing before genesis, when no URL answers chain 731. Before you update to the scripts release that enables mainnet, make sure the gateway's `--redirect-queries` URL answers chain 731. |
 | `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.` (`setup-gateway.sh --enable` and `--refresh` on mainnet, once a scripts release enables mainnet) | Once the URL answers `eth_chainId` with chain 731 from the gateway host, run it again. To give another URL, run `setup-gateway.sh --enable` with the full set of options: `--refresh` keeps the stored URL and refuses `--redirect-queries`. |
 | `mainnet: refused: GW_MAINNET_PIN_RELEASE v0.18.0-adiri is a testnet release, the placeholder taken only while TN_MAINNET_ENABLED is 0, ...` or `mainnet: refused: GW_MAINNET_IMAGE_PIN and GW_MAINNET_PIN_RELEASE are empty, ...` (`tools/check-gateway-pin.sh`) | Pin the worker-gateway image of a signed mainnet release in the release that enables mainnet. |
-| `The installer put the node scripts <release> on this host; this deployment needs scripts-v2.3.0 or newer. ...` (Terraform first boot) | Once the installer serves `scripts-v2.3.0`, run the command the line names on each host. |
-| `First boot stopped at step data-disk: The data disk was left untouched: <what was seen>. If it is a disk you kept, do not format it: terraform/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard <device>).` (Terraform first boot of the validator) | Check a disk you kept as `terraform/README.md` ("First boot") says. Only for a disk you are certain holds nothing, run the `mkfs.ext4` command the line names, then first boot again: `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh`. |
+| `The installer put the node scripts <release> on this host; this deployment needs scripts-v2.3.0 or newer. ...` (OpenTofu first boot) | Once the installer serves `scripts-v2.3.0`, run the command the line names on each host. |
+| `First boot stopped at step data-disk: The data disk was left untouched: <what was seen>. If it is a disk you kept, do not format it: opentofu/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard <device>).` (OpenTofu first boot of the validator) | Check a disk you kept as `terraform/README.md` ("First boot") says. Only for a disk you are certain holds nothing, run the `mkfs.ext4` command the line names, then first boot again: `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh`. |
 
 OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is left out of
 `committee_peers` and the refusals of a trusted nodes map.
@@ -331,16 +344,16 @@ OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is lef
   release's image as a placeholder.
 - `check-node.sh` cannot see a cloud's security groups, firewall rules or network security groups;
   it says so on a gateway host.
-- The Terraform deployment's points that need a cloud account or a real host, listed in
-  `terraform/REHEARSAL.md`, are not confirmed yet, and its hosts need this release from the
+- The OpenTofu deployment's points that need a cloud account or a real host, listed in
+  `opentofu/REHEARSAL.md`, are not confirmed yet, and its hosts need this release from the
   installer.
 - The data-disk rule, the `sudo -iu ubuntu` step and the key-generation step's guard and prompt
-  were shown only locally: the fixtures, the Terraform tests with mocked providers, a replay of
+  were shown only locally: the fixtures, the OpenTofu tests with mocked providers, a replay of
   the rendered key-generation step in `dash` and `bash` on a pty, and the disk rule against image
   files with the real `blkid`, `wipefs`, `dd` and `mkfs.ext4`. Not shown anywhere: that
   `ssm-user` and an OS Login user can run `sudo -iu ubuntu` without a password, what Session
   Manager does with the rest of a paste after the guard has ended the shell, the disk rule on a
-  real cloud block device, and the copy recipes of `terraform/README.md` "Back up the keys".
+  real cloud block device, and the copy recipes of `opentofu/README.md` "Back up the keys".
 - The printed steps assume that one numbered step is pasted at a time. On a terminal that
   brackets pastes, a paste that runs past the key-generation step runs the later steps too, and a
   paste that reaches the host in pieces more than 0.3 s apart can still feed the passphrase
