@@ -448,6 +448,20 @@ _rm_dir() {
     return 0
 }
 
+# _rm_chain_data DIR -- remove the chain data: every entry of the real directory
+# DIR except node-keys, then DIR itself when nothing is left in it. The keys go
+# only with the typed DELETE of remove_keys or with --scope keys, never here. A
+# symlink named DIR is unlinked and its target left alone. Always returns 0.
+_rm_chain_data() {
+    if [[ -L "$1" ]]; then
+        rm -f -- "$1" 2>/dev/null || true
+    elif [[ -d "$1" ]]; then
+        find "$1" -mindepth 1 -maxdepth 1 ! -name node-keys -exec rm -rf -- {} + 2>/dev/null || true
+        rmdir -- "$1" 2>/dev/null || true
+    fi
+    return 0
+}
+
 # remove_unit_leftovers UNIT [check] -- remove what older releases and an
 # interrupted removal leave beside the node unit files, for UNIT and for every
 # other node unit name (tn_all_node_services) whose unit file is gone: the
@@ -570,8 +584,12 @@ remove_docker_container() {
 # remove_chain_data [USER GROUP] -- ask, then remove the data dir; the node keys
 # in it are shredded first as USER:GROUP (the service account, which owns the
 # data dir; default SERVICE_USER and SERVICE_GROUP), see _rm_shred_tree.
+# remove_chain_data [USER GROUP] -- ask, then remove the chain data: everything
+# under the data dir except node-keys (_rm_chain_data). The keys stay for
+# remove_keys and its typed DELETE, so a yes here (or TN_ASSUME_YES) never takes
+# them. USER and GROUP are accepted for the callers that still pass the account
+# the keys are shredded as; nothing is shredded here.
 remove_chain_data() {
-    local user="${1:-${SERVICE_USER:-telcoin}}" group="${2:-${SERVICE_GROUP:-telcoin}}"
     local data_dir
     if ! data_dir="$(detect_data_dir)" || [[ -z "$data_dir" ]]; then
         print_error "Chain data not removed: the data directory is unknown."
@@ -582,13 +600,12 @@ remove_chain_data() {
         local size
         size=$(du -sh "$data_dir" 2>/dev/null | cut -f1)
         print_info "Chain data at ${data_dir} (${size})"
-        if confirm "Remove chain data? (node will need to resync if reinstalled)"; then
-            # The node keys under the data dir go with it: shred them first.
-            if [[ ! -L "$data_dir" ]]; then
-                _rm_shred_tree "${data_dir}/node-keys" "$user" "$group"
-            fi
-            rm -rf "$data_dir"
+        if confirm "Remove chain data? (the node keys stay; the node will need to resync if reinstalled)"; then
+            _rm_chain_data "$data_dir"
             print_ok "Chain data removed"
+            if [[ -d "${data_dir}/node-keys" ]]; then
+                print_info "Node keys kept at ${data_dir}/node-keys (the key removal asks for them separately)"
+            fi
         else
             print_info "Chain data kept at ${data_dir}"
         fi
@@ -662,6 +679,9 @@ remove_keys() {
             fi
             shred_key_files "$keys_dir" "$config_dir" "$user" "$group" "$keep"
             _rm_config_dir "$config_dir" "$keep"
+            # The data dir goes with the keys when they were the last thing in
+            # it (the chain data went first); with the chain data kept it stays.
+            rmdir -- "$data_dir" 2>/dev/null || true
             print_ok "Keys and passphrase removed"
         else
             print_info "Keys kept -- skipping key removal"
@@ -2048,8 +2068,10 @@ main_menu() {
 #              remove_gateway, before the node stops; the gateway image is
 #              kept), then stop+disable+rm unit, its old backups (shredded) and
 #              drop-in dir (+ docker container)
-#   data    -> service + remove chain data (node keys inside it shredded)
-#   keys    -> data + shred keys and passphrase files, remove config/.node-meta,
+#   data    -> service + remove the chain data: everything under the data dir
+#              except node-keys, which stays
+#   keys    -> data + shred the node keys and passphrase files, remove the data
+#              dir, config/.node-meta,
 #              the service account, the log-reader group and, when no other
 #              node unit is installed, the shared host files
 #              (remove_node_host_files)
@@ -2194,13 +2216,15 @@ json_remove() {
 
     if [[ "$scope" == "data" || "$scope" == "keys" ]]; then
         if [[ -d "$data_dir" ]]; then
-            json_event step "Removing chain data ${data_dir}"
-            # The node keys under the data dir go with it: shred them first, as
-            # the service account (before that account is removed below).
-            if [[ ! -L "$data_dir" ]]; then
-                _rm_shred_tree "${data_dir}/node-keys" "$svc_user" "$svc_group"
+            # Everything under the data dir except node-keys: the keys go only
+            # with --scope keys, below (shredded as the service account, before
+            # that account is removed).
+            if [[ "$scope" == "data" ]]; then
+                json_event step "Removing chain data ${data_dir} (the node keys under it stay)"
+            else
+                json_event step "Removing chain data ${data_dir}"
             fi
-            rm -rf "$data_dir"
+            _rm_chain_data "$data_dir"
         fi
     fi
 
@@ -2214,6 +2238,8 @@ json_remove() {
         fi
         shred_key_files "${data_dir}/node-keys" "$config_dir" "$svc_user" "$svc_group" "$keep"
         _rm_config_dir "$config_dir" "$keep"
+        # The data dir goes with the keys: the chain data went above.
+        rmdir -- "$data_dir" 2>/dev/null || true
 
         # Full removal: tear down the testnet add-ons too -- the Alloy log shipper holds
         # the ingest token file (0640), and the WireGuard overlay leaves a sudo tnadmin user
