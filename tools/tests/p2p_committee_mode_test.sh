@@ -1616,7 +1616,7 @@ STAKE_CALLS="$T/stake.calls"
 ADDR=0x1111111111111111111111111111111111111111
 export STAKE_LINE="" STAKE_RC=0 CHECK_OK=true
 node_stake_status() { printf '%s\n' "$*" >> "$STAKE_CALLS"; printf '%s\n' "${STAKE_LINE:-}"; return "${STAKE_RC:-0}"; }
-tn_root_dir_ok() { return 0; }
+tn_root_dir_ok() { printf '%s\n' "${1-}" >> "$T/rootdir.calls"; [[ "${ROOT_OK:-true}" == true ]]; }
 fw_auto_engine_put() { install -m "$3" "$1" "$2"; }
 fw_auto_runner_check() { [[ "${CHECK_OK:-true}" == true ]]; }
 auto_present() { [[ -e "$AUTOU" || -e "$AUTOT" || -e "$AUTOR" || -e "$AUTOD" || -e "$AUTOE" ]]; }
@@ -2330,6 +2330,237 @@ eval "$(sed -n '/^fw_baseline_refresh() {$/,/^}$/p' "$T/fw/firewall-setup.sh")"
 : > "$AUTOE/lib/extra.sh"
 run fw_committee_report
 check_in "report (extra file in the copy): differs" "differs from this checkout" "$OUT"
+
+# --- the runner's rule, run for real: the walk up to / and the scan of the copy --------------
+# The runner under test is fw_auto_runner_text with its dir= line pointed at a
+# copy under $S, every other line as written. It runs under env -i, so lib.sh's
+# exported stat shim stays out, with $S/bin first on PATH: a stat and a find
+# there answer each path's owner and mode from $S/table (tab-separated
+# "PATH UID MODE" lines; a path not listed is uid 0, mode 755; the uid "fail"
+# makes stat fail on that path). So the rule's branches run as any user, as
+# root in bash:3.2 and on macOS. $S is a physical path: the walk refuses a
+# symlinked parent, and on macOS /var and /tmp are symlinks. Each case starts
+# from the all-root state, which passes, and changes one thing. The find
+# stand-in is not a parser. It takes the runner's one call and tests -type l,
+# ! -uid 0 and -perm /MASK on every entry, so a dropped test stops matching; a
+# dropped -o or dropped parentheses shows only in the text pin above ("runner:
+# the find over every entry"). The real stat and find on a root-owned copy are
+# the VM suite's (tools/tests/vm.d/P0-p2p-allow.sh step 9).
+S="$(cd "$T" && pwd -P)/rule"
+SCOPY="$S/engine"
+mkdir -p "$S/bin"
+# stat -c '%u %a' -- PATH, the runner's one call: the table's answer; a missing
+# path fails as stat does; any other call exits 2.
+{
+    printf '#!/bin/sh\ntable=%s\n' "'$S/table'"
+    cat <<'STUB'
+[ "$#" -eq 4 ] && [ "$1" = -c ] && [ "$2" = '%u %a' ] && [ "$3" = -- ] || exit 2
+[ -e "$4" ] || [ -L "$4" ] || exit 1
+tab="$(printf '\t')"
+while IFS="$tab" read -r p u m; do
+    if [ "$p" = "$4" ]; then [ "$u" != fail ] || exit 1; echo "$u $m"; exit 0; fi
+done < "$table"
+echo "0 755"
+STUB
+} > "$S/bin/stat"
+# find ROOT -mindepth 1 \( -type l -o ! -uid N -o -perm /MASK \) -print, its
+# tokens in any order: each entry the real find lists that a present test
+# matches (-type l a symlink, ! -uid N another uid in the table, -perm /MASK a
+# table mode with a MASK bit); ROOT itself only without -mindepth 1. Any other
+# token exits 2.
+{
+    printf '#!/bin/sh\ntable=%s\nreal=%s\n' "'$S/table'" "'$(PATH=/usr/bin:/bin type -P find)'"
+    cat <<'STUB'
+root="$1"
+shift
+min="" link="" uid="" mask=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -mindepth) [ "${2-}" = 1 ] || exit 2; min=1; shift ;;
+        -type) [ "${2-}" = l ] || exit 2; link=1; shift ;;
+        '!') [ "${2-}" = -uid ] && [ -n "${3-}" ] || exit 2; uid="$3"; shift 2 ;;
+        -perm) case "${2-}" in /[0-7]*) mask="${2#/}" ;; *) exit 2 ;; esac; shift ;;
+        '(' | ')' | -o | -print) ;;
+        *) exit 2 ;;
+    esac
+    shift
+done
+tab="$(printf '\t')"
+"$real" "$root" -print | while IFS= read -r e; do
+    if [ -n "$min" ] && [ "$e" = "$root" ]; then continue; fi
+    u=0 m=755
+    while IFS="$tab" read -r p pu pm; do
+        if [ "$p" = "$e" ]; then u="$pu" m="$pm"; fi
+    done < "$table"
+    if { [ -n "$link" ] && [ -L "$e" ]; } || { [ -n "$uid" ] && [ "$u" != "$uid" ]; } \
+        || { [ -n "$mask" ] && [ $((0$m & 0$mask)) -ne 0 ]; }; then
+        printf '%s\n' "$e"
+    fi
+done
+STUB
+} > "$S/bin/find"
+chmod 0755 "$S/bin/stat" "$S/bin/find"
+# rule_point DIR -- stdin with its dir='...' line set to dir='DIR'; RULE_N counts the lines set.
+rule_point() {
+    local line
+    RULE_N=0
+    while IFS= read -r line; do
+        case "$line" in
+            "dir='"*) printf "dir='%s'\n" "$1"; RULE_N=$((RULE_N + 1)) ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done
+}
+# rule_reset -- the all-root state: an empty table, and a copy that holds two
+# files under lib/ and a firewall-setup.sh that writes its arguments to $S/ran.
+rule_reset() {
+    rm -rf "$SCOPY" "$S/moved" "$S/ran"
+    mkdir -p "$SCOPY/lib/release-keys"
+    printf '%s\n' "printf '%s\\n' \"\$*\" > '$S/ran'" > "$SCOPY/firewall-setup.sh"
+    : > "$SCOPY/lib/common.sh"
+    : > "$SCOPY/lib/release-keys/x.asc"
+    : > "$S/table"
+}
+# rule_entry PATH UID MODE -- what the stat and find stand-ins say of PATH.
+rule_entry() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$S/table"; }
+# rule_run [ARG] -- the runner on the copy: RC, ERR (its stderr) and RAN (the
+# arguments the copy's firewall-setup.sh ran with, or "none").
+rule_run() {
+    rm -f "$S/ran"
+    RC=0
+    ERR="$(env -i PATH="$S/bin:/usr/bin:/bin" "$BASH" "$S/runner" "$@" 2>&1 >/dev/null)" || RC=$?
+    RAN="$(cat "$S/ran" 2>/dev/null || echo none)"
+}
+# rule_refuses CASE PATH REASON -- --check refuses: rc 1, one stderr line, the
+# copy not run, and the line says PATH REASON.
+rule_refuses() {
+    rule_run --check
+    check "runner rule ($1): rc 1, one stderr line, the copy not run" "1 1 none" "$RC $(printf '%s\n' "$ERR" | wc -l | tr -d ' ') $RAN"
+    check_in "runner rule ($1): names the path and the reason" "tn-p2p-committee-auto: $2 $3, so" "$ERR"
+    rule_run
+    check "runner rule ($1), no argument: rc 1, the copy not run" "1 none" "$RC $RAN"
+}
+fw_auto_runner_text > "$S/runner.real"
+rule_point "$SCOPY" < "$S/runner.real" > "$S/runner"
+check "runner rule: one dir= line pointed at the copy" "1" "$RULE_N"
+rule_point "$FW_AUTO_ENGINE_PATH" < "$S/runner" > "$S/runner.back"
+check "runner rule: every other line as fw_auto_runner_text writes it" "same" "$(cmp -s "$S/runner.real" "$S/runner.back" && echo same)"
+rule_reset
+rule_run --check
+check "runner rule (all root): --check rc 0, no stderr, the copy not run" "0||none" "$RC|$ERR|$RAN"
+if [[ -x /bin/bash ]]; then
+    rule_run
+    check "runner rule (all root): no argument runs the copy's --p2p-committee tick" "0||--p2p-committee tick" "$RC|$ERR|$RAN"
+else
+    skip "runner rule (all root): no argument runs the copy's --p2p-committee tick" "no /bin/bash, which the runner's exec names"
+fi
+rule_reset; rule_entry "$S" 0 775
+rule_refuses "a parent mode 775" "$S" "is group- or world-writable"
+check_in "runner rule: says what was not run and the fix" ", so --p2p-committee tick was not run; run firewall-setup.sh --p2p-committee auto from the scripts checkout" "$ERR"
+rule_reset; rule_entry / 0 757
+rule_refuses "/ mode 757" / "is group- or world-writable"
+rule_reset; rule_entry "${S%/*}" 1000 755
+rule_refuses "a parent owned by uid 1000" "${S%/*}" "is not root-owned"
+rule_reset; rule_entry "$SCOPY" 1000 755
+rule_refuses "the copy owned by uid 1000" "$SCOPY" "is not root-owned"
+rule_reset; mv "$SCOPY" "$S/moved"; ln -s moved "$SCOPY"
+rule_refuses "the copy a symlink to a directory" "$SCOPY" "is not a real directory"
+rule_reset; rm -rf "$SCOPY"
+rule_refuses "the copy missing" "$SCOPY" "is not a real directory"
+rule_reset; rule_entry "$SCOPY/lib/common.sh" 0 664
+rule_refuses "a file mode 664" "$SCOPY/lib/common.sh" "is a symlink, not root-owned, or group- or world-writable"
+rule_reset; rule_entry "$SCOPY/lib/common.sh" 0 646
+rule_refuses "a file mode 646" "$SCOPY/lib/common.sh" "is a symlink, not root-owned, or group- or world-writable"
+rule_reset; ln -s common.sh "$SCOPY/lib/link.sh"
+rule_refuses "a symlink in the copy" "$SCOPY/lib/link.sh" "is a symlink, not root-owned, or group- or world-writable"
+rule_reset; rule_entry "$SCOPY/lib" 1000 755
+rule_refuses "a directory in the copy owned by uid 1000" "$SCOPY/lib" "is a symlink, not root-owned, or group- or world-writable"
+rule_reset; rule_entry "$SCOPY/firewall-setup.sh" 0 775
+rule_refuses "the copy's firewall-setup.sh mode 775" "$SCOPY/firewall-setup.sh" "is a symlink, not root-owned, or group- or world-writable"
+rule_reset; rule_entry "$S" fail -
+check "stat stand-in: a fail entry makes stat fail" "1" "$(env -i PATH="$S/bin:/usr/bin:/bin" stat -c '%u %a' -- "$S" >/dev/null 2>&1; echo $?)"
+rule_refuses "stat fails on a parent" "$S" "is not root-owned"
+rule_reset; rule_entry "$S" 0 2775
+rule_refuses "a parent mode 2775" "$S" "is group- or world-writable"
+rule_reset; rule_entry "$SCOPY/lib/release-keys/x.asc" 1000 644
+rule_refuses "a file two levels down owned by uid 1000" "$SCOPY/lib/release-keys/x.asc" "is a symlink, not root-owned, or group- or world-writable"
+rule_reset
+rule_run --check
+check "runner rule (all root again): --check rc 0, no stderr" "0|" "$RC|$ERR"
+
+# --- the engine copy's installer: its root test and its source files, run for real ----------
+# The tn_root_dir_ok stub above logs each directory it is asked about to
+# $T/rootdir.calls, and fails only while ROOT_OK is false; a row sets ROOT_OK
+# for one call and unsets it after. The installer must test the libexec
+# directory (the parent of the engine copy) and stop when that test fails. The
+# source rows set SCRIPT_DIR to a checkout under $T for one call each, never
+# under $T/fw/lib: that is a symlink into the repository.
+INST_CALLS="$T/rootdir.calls"
+INST_SAVED="$SCRIPT_DIR"
+INST_CO="$T/inst/checkout"
+# inst_left -- the engine copy and any temporary tree beside it ("" when none).
+inst_left() { ls -d "$AUTOE" "$AUTOE".* "${AUTOE%/*}"/.tn-p2p-committee-engine.* 2>/dev/null; }
+# inst_install DIR -- fw_auto_engine_install with no engine copy yet, an empty
+# root-test log, and SCRIPT_DIR set to DIR for the call (run's RC and OUT).
+inst_install() {
+    rm -rf "$AUTOE"
+    : > "$INST_CALLS"
+    : > "$T/put.calls"
+    SCRIPT_DIR="$1"
+    run fw_auto_engine_install
+    SCRIPT_DIR="$INST_SAVED"
+}
+inst_install "$INST_SAVED"
+check_rc "installer: rc 0" 0 "$RC"
+check "installer: one root test, of the libexec directory" "${AUTOE%/*}" "$(cat "$INST_CALLS")"
+check "installer: the engine copy installed" "yes" "$(yn test -f "$AUTOE/firewall-setup.sh")"
+ROOT_OK=false
+inst_install "$INST_SAVED"
+unset ROOT_OK
+check_rc "installer (root test fails): rc 2" 2 "$RC"
+check "installer (root test fails): one root test, of the libexec directory" "${AUTOE%/*}" "$(cat "$INST_CALLS")"
+check_in "installer (root test fails): says why" "${ENGINE_PATH%/*} is not a root-owned directory with no group or world write bit, up to /, so the engine copy was not installed." "$OUT"
+check "installer (root test fails): no engine copy, no temp tree" "" "$(inst_left)"
+# auto with the root test failing: the reconcile runs, but no copy, runner or
+# unit goes in, and the run ends 1 (auto turns the installer's 2 into 1)
+auto_case
+STAKE_LINE="3 0 0 0"
+ROOT_OK=false
+run fw_committee_auto
+unset ROOT_OK
+check_rc "auto (root test fails): rc 1" 1 "$RC"
+check_in "auto (root test fails): says why" "${ENGINE_PATH%/*} is not a root-owned directory with no group or world write bit, up to /, so the engine copy was not installed." "$OUT"
+check_in "auto (root test fails): summary" "engine not installed; timer not installed; exit 1" "$OUT"
+check "auto (root test fails): no engine copy, temp tree, runner or unit" "" "$(inst_left; ls -d "$AUTOR" "$AUTOU" "$AUTOT" 2>/dev/null)"
+# a source file that is a symlink (to a file of the same checkout) is refused
+# before anything is copied; the same file as a regular file goes in. The put
+# stub logs each source it copies from here on.
+fw_auto_engine_put() { printf '%s\n' "$1" >> "$T/put.calls"; install -m "$3" "$1" "$2"; }
+mkdir -p "$INST_CO/lib"
+printf '#!/bin/bash\n' > "$INST_CO/firewall-setup.sh"
+printf '# a library\n' > "$INST_CO/lib/common.sh"
+ln -s common.sh "$INST_CO/lib/link.sh"
+inst_install "$INST_CO"
+check_rc "installer (a symlinked source): rc 2" 2 "$RC"
+check_in "installer (a symlinked source): names it" "${INST_CO}/lib/link.sh is not a regular file, so the engine copy was not installed." "$OUT"
+check "installer (a symlinked source): no engine copy, no temp tree" "" "$(inst_left)"
+check "installer (a symlinked source): nothing copied" "" "$(cat "$T/put.calls")"
+rm -f "$INST_CO/lib/link.sh"
+cp "$INST_CO/lib/common.sh" "$INST_CO/lib/link.sh"
+inst_install "$INST_CO"
+check_rc "installer (the same file, not a symlink): rc 0" 0 "$RC"
+check "installer (the same file, not a symlink): the put stub logged its three copies" "3" "$(wc -l < "$T/put.calls" | tr -d ' ')"
+check "installer (the same file, not a symlink): the copy holds that checkout's files" "./firewall-setup.sh
+./lib/common.sh
+./lib/link.sh" "$(cd "$AUTOE" && find . -type f | sort)"
+# a source that is a directory (fw_auto_engine_files lists what exists): the same refusal
+rm -f "$INST_CO/lib/link.sh"
+mkdir "$INST_CO/lib/dir.sh"
+inst_install "$INST_CO"
+check_rc "installer (a directory as a source): rc 2" 2 "$RC"
+check_in "installer (a directory as a source): names it" "${INST_CO}/lib/dir.sh is not a regular file, so the engine copy was not installed." "$OUT"
+check "installer (a directory as a source): no engine copy, no temp tree" "" "$(inst_left)"
+check "installer rows: SCRIPT_DIR is the fixture's checkout again" "$INST_SAVED" "$SCRIPT_DIR"
 
 finish
 
