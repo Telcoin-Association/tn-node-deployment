@@ -758,13 +758,16 @@ _rm_p2p_limit() {
 # no lock to take and the table is deleted without it. The units of
 # --p2p-committee auto (telcoin-p2p-committee.timer, stopped first, and
 # telcoin-p2p-committee.service), its runner
-# /usr/local/libexec/telcoin/tn-p2p-committee-auto (never through a symlinked
-# libexec dir) and its record directory /var/lib/telcoin-p2p-committee (a real
-# directory only) go the same way, with no lock to take. Never fails.
+# /usr/local/libexec/telcoin/tn-p2p-committee-auto and its engine copy
+# /usr/local/libexec/telcoin/tn-p2p-committee-engine (a real directory; neither
+# through a symlinked libexec dir) and its record directory
+# /var/lib/telcoin-p2p-committee (a real directory only) go the same way, with
+# no lock to take. Never fails.
 _rm_p2p_allow() {
     local r="$TN_RM_ROOT" u f any=false tables keep=false try=false held=false old_umask
     local dir=/var/lib/telcoin-p2p-allow bin=/usr/local/libexec/telcoin/tn-p2p-allow-sync
     local adir=/var/lib/telcoin-p2p-committee abin=/usr/local/libexec/telcoin/tn-p2p-committee-auto
+    local edir=/usr/local/libexec/telcoin/tn-p2p-committee-engine
     for u in telcoin-p2p-committee.timer telcoin-p2p-committee.service telcoin-p2p-allow-sync.timer telcoin-p2p-allow-sync.service telcoin-p2p-allow.service; do
         f="/etc/systemd/system/${u}"
         [[ -e "${r}${f}" || -L "${r}${f}" ]] || continue
@@ -836,6 +839,10 @@ _rm_p2p_allow() {
     if [[ ! -L "${r}/usr/local/libexec/telcoin" ]] && [[ -e "${r}${abin}" || -L "${r}${abin}" ]]; then
         rm -f -- "${r}${abin}" 2>/dev/null || true
         print_ok "Removed ${abin}"
+    fi
+    if [[ ! -L "${r}/usr/local/libexec/telcoin" && -d "${r}${edir}" && ! -L "${r}${edir}" ]]; then
+        rm -rf -- "${r}${edir}" 2>/dev/null || true
+        print_ok "Removed ${edir}"
     fi
     if [[ -L "${r}${adir}" ]]; then
         print_warn "${adir} is a symlink: it is left in place. Check where it points and remove it by hand."
@@ -960,14 +967,18 @@ rm_leftovers_present() {
         || [[ -d "${r}/var/lib/telcoin-p2p-allow" && ! -L "${r}/var/lib/telcoin-p2p-allow" ]]; then
         return 0
     fi
-    # so do the auto timer of --p2p-committee auto, its runner (under a real
-    # libexec dir) and its record directory (a real one)
+    # so do the auto timer of --p2p-committee auto, its runner and its engine
+    # copy (under a real libexec dir) and its record directory (a real one)
     if [[ -e "${r}/etc/systemd/system/telcoin-p2p-committee.timer" || -L "${r}/etc/systemd/system/telcoin-p2p-committee.timer" ]] \
         || [[ -d "${r}/var/lib/telcoin-p2p-committee" && ! -L "${r}/var/lib/telcoin-p2p-committee" ]]; then
         return 0
     fi
     if [[ -d "${r}/usr/local/libexec/telcoin" && ! -L "${r}/usr/local/libexec/telcoin" ]] \
         && [[ -e "${r}/usr/local/libexec/telcoin/tn-p2p-committee-auto" || -L "${r}/usr/local/libexec/telcoin/tn-p2p-committee-auto" ]]; then
+        return 0
+    fi
+    if [[ -d "${r}/usr/local/libexec/telcoin" && ! -L "${r}/usr/local/libexec/telcoin" ]] \
+        && [[ -d "${r}/usr/local/libexec/telcoin/tn-p2p-committee-engine" && ! -L "${r}/usr/local/libexec/telcoin/tn-p2p-committee-engine" ]]; then
         return 0
     fi
     if [[ -d "${r}/usr/local/libexec/telcoin" && ! -L "${r}/usr/local/libexec/telcoin" ]]; then
@@ -1039,6 +1050,10 @@ remove_leftovers() {
     if [[ -d "${r}/usr/local/libexec/telcoin" && ! -L "${r}/usr/local/libexec/telcoin" ]] \
         && [[ -e "${r}/usr/local/libexec/telcoin/tn-p2p-committee-auto" || -L "${r}/usr/local/libexec/telcoin/tn-p2p-committee-auto" ]]; then
         shown+=("/usr/local/libexec/telcoin/tn-p2p-committee-auto (the runner of --p2p-committee auto)")
+    fi
+    if [[ -d "${r}/usr/local/libexec/telcoin" && ! -L "${r}/usr/local/libexec/telcoin" ]] \
+        && [[ -d "${r}/usr/local/libexec/telcoin/tn-p2p-committee-engine" && ! -L "${r}/usr/local/libexec/telcoin/tn-p2p-committee-engine" ]]; then
+        shown+=("/usr/local/libexec/telcoin/tn-p2p-committee-engine (the root-owned engine copy of --p2p-committee auto)")
     fi
     if [[ -d "${r}/var/lib/telcoin-p2p-committee" && ! -L "${r}/var/lib/telcoin-p2p-committee" ]]; then
         shown+=("/var/lib/telcoin-p2p-committee (the last-run record of --p2p-committee auto)")

@@ -241,10 +241,10 @@ check "parser: --p2p-committee with --json exits 1" 1 "$PRC"
 check_in "parser: --p2p-committee with --json is refused" "goes alone" "$POUT"
 parse_run --p2p-committee
 check "parser: --p2p-committee without a verb exits 1" 1 "$PRC"
-check_in "parser: --p2p-committee without a verb is refused" "takes on, off, auto, sync or status" "$POUT"
+check_in "parser: --p2p-committee without a verb is refused" "takes on, off, auto, tick, sync or status" "$POUT"
 parse_run --p2p-committee follow
 check "parser: an unknown verb exits 1" 1 "$PRC"
-check_in "parser: an unknown verb is named with the five" "takes on, off, auto, sync or status (not follow)" "$POUT"
+check_in "parser: an unknown verb is named with the six" "takes on, off, auto, tick, sync or status (not follow)" "$POUT"
 parse_run --p2p-committee auto --json
 check "parser: auto with --json exits 1" 1 "$PRC"
 check_lacks "parser: auto is a verb" "takes on, off" "$POUT"
@@ -1147,9 +1147,12 @@ detect_installed_nodes() { echo "telcoin.service"; }
 fw_p2p_ports() { printf '49590 primary\n49594 worker-0\n'; }
 caddy_serves_public_edge() { return 1; }
 ip() { return 1; }
-# --p2p-committee auto: the registry read and the ownership test are stubs
+# --p2p-committee auto: the registry read, the libexec parent's root test, the
+# engine copy's install and the runner's --check are stubs
 node_stake_status() { printf '%s\n' "${STAKE_LINE:-}"; return "${STAKE_RC:-0}"; }
-fw_auto_file_ok() { [[ "${OWN_OK:-true}" == true ]]; }
+tn_root_dir_ok() { return 0; }
+fw_auto_engine_put() { install -m "$3" "$1" "$2"; }
+fw_auto_runner_check() { [[ "${CHECK_OK:-true}" == true ]]; }
 if [[ -n "${OLDLIB:-}" ]]; then
     unset -f tn_p2p_allow_install
 fi
@@ -1578,27 +1581,33 @@ check "json committee on, timer unit file gone: timer false" '{"enabled":true,"p
 unset TN_P2P_STUB_OUT_STATUS_JSON
 
 # --- auto: off removes the timer, status reports it, auto reconciles ---------------------
-# node_stake_status and fw_auto_file_ok are stubs; the runner, the units and the
-# record go through the fixture's tn_write_root_file, so WRITES and the files
-# under $R show what auto wrote. STAKE_LINE, STAKE_RC and OWN_OK are exported
-# for the driver's stubs too.
+# node_stake_status, tn_root_dir_ok (the libexec parent), fw_auto_engine_put
+# (install -m, as this user) and fw_auto_runner_check (CHECK_OK) are stubs; the
+# runner, the units and the record go through the fixture's tn_write_root_file,
+# so WRITES and the files under $R show what auto wrote. The engine copy is
+# built for real under $R from the fixture checkout. STAKE_LINE, STAKE_RC and
+# CHECK_OK are exported for the driver's stubs too.
 AUTOU="$R/etc/systemd/system/telcoin-p2p-committee.service"
 AUTOT="$R/etc/systemd/system/telcoin-p2p-committee.timer"
 AUTOR="$R/usr/local/libexec/telcoin/tn-p2p-committee-auto"
+AUTOE="$R/usr/local/libexec/telcoin/tn-p2p-committee-engine"
 AUTOD="$R/var/lib/telcoin-p2p-committee"
+ENGINE_PATH=/usr/local/libexec/telcoin/tn-p2p-committee-engine
 STAKE_CALLS="$T/stake.calls"
 ADDR=0x1111111111111111111111111111111111111111
-export STAKE_LINE="" STAKE_RC=0 OWN_OK=true
+export STAKE_LINE="" STAKE_RC=0 CHECK_OK=true
 node_stake_status() { printf '%s\n' "$*" >> "$STAKE_CALLS"; printf '%s\n' "${STAKE_LINE:-}"; return "${STAKE_RC:-0}"; }
-fw_auto_file_ok() { [[ "${OWN_OK:-true}" == true ]]; }
-auto_present() { [[ -e "$AUTOU" || -e "$AUTOT" || -e "$AUTOR" || -e "$AUTOD" ]]; }
-auto_fixture() { fixture "$@"; rm -rf "$AUTOU" "$AUTOT" "$AUTOR" "$AUTOD"; : > "$STAKE_CALLS"; FW_AUTO_INFLIGHT=""; FW_AUTO_UNITS_REMOVED=false; STAKE_LINE=""; STAKE_RC=0; OWN_OK=true; }
-auto_units_put() { echo x > "$AUTOU"; echo x > "$AUTOT"; echo x > "$AUTOR"; mkdir -p "$AUTOD"; printf '2026-11-25T10:00:00Z Active on 0\n' > "$AUTOD/last"; }
+tn_root_dir_ok() { return 0; }
+fw_auto_engine_put() { install -m "$3" "$1" "$2"; }
+fw_auto_runner_check() { [[ "${CHECK_OK:-true}" == true ]]; }
+auto_present() { [[ -e "$AUTOU" || -e "$AUTOT" || -e "$AUTOR" || -e "$AUTOD" || -e "$AUTOE" ]]; }
+auto_fixture() { fixture "$@"; rm -rf "$AUTOU" "$AUTOT" "$AUTOR" "$AUTOD" "$AUTOE"; : > "$STAKE_CALLS"; FW_AUTO_INFLIGHT=""; FW_AUTO_UNITS_REMOVED=false; STAKE_LINE=""; STAKE_RC=0; CHECK_OK=true; }
+auto_units_put() { echo x > "$AUTOU"; echo x > "$AUTOT"; echo x > "$AUTOR"; mkdir -p "$AUTOD" "$AUTOE/lib"; echo x > "$AUTOE/firewall-setup.sh"; printf '2026-11-25T10:00:00Z Active on 0\n' > "$AUTOD/last"; }
 last_rec() { cut -d' ' -f2- "$AUTOD/last" 2>/dev/null; }
 
-# an operator's off removes the timer, its service, the runner and the record
-# (the fixture's copy of the sync binary counts as an allowlist leftover, so it
-# goes first and off has nothing else to do)
+# an operator's off removes the timer, its service, the runner, the engine copy
+# and the record (the fixture's copy of the sync binary counts as an allowlist
+# leftover, so it goes first and off has nothing else to do)
 auto_fixture
 auto_units_put
 rm -f "$TN_P2P_ALLOW_BIN"
@@ -1606,6 +1615,7 @@ run fw_committee_off
 check_rc "off (auto installed, mode off): rc 0" 0 "$RC"
 check "off (auto installed, mode off): everything of auto gone" "no" "$(yn auto_present)"
 check_in "off (auto installed, mode off): says the timer went" "off already; the auto timer was removed" "$OUT"
+check_in "off (auto installed, mode off): says the engine copy went" "Removed ${ENGINE_PATH}" "$OUT"
 check "off (auto installed, mode off): systemctl order" "disable --now telcoin-p2p-committee.timer
 stop telcoin-p2p-committee.service
 daemon-reload" "$(grep -v '^is-' "$SYSTEMCTL_LOG")"
@@ -1618,6 +1628,7 @@ run fw_committee_off
 FW_AUTO_INFLIGHT=""
 check_rc "off (auto in flight): rc 0" 0 "$RC"
 check "off (auto in flight): everything of auto kept" "yes" "$(yn auto_present)"
+check "off (auto in flight): the engine copy kept" "yes" "$(yn test -f "$AUTOE/firewall-setup.sh")"
 check_in "off (auto in flight): nothing to do" "off already; nothing to do" "$OUT"
 check_lacks "off (auto in flight): the auto units not touched" "telcoin-p2p-committee" "$(cat "$SYSTEMCTL_LOG")"
 # the kill switch with the mode on: the allowlist goes, and so does auto
@@ -1632,20 +1643,25 @@ check "off (auto installed, mode on): everything of auto gone" "no" "$(yn auto_p
 check_has "off (auto installed, mode on): P2P_COMMITTEE=off" "P2P_COMMITTEE=off" "$(cat "$META")"
 check_has "off (auto installed, mode on): the auto timer stopped" "disable --now telcoin-p2p-committee.timer" "$(cat "$SYSTEMCTL_LOG")"
 
-# --- status: the Auto line --------------------------------------------------------------------
+# --- status: the Auto and Engine lines --------------------------------------------------------
 auto_fixture
 run fw_committee_report
 check_rc "report (auto not installed): rc 0" 0 "$RC"
 check_in "report (auto not installed): how to install it" "Auto: not installed (sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee auto follows the ConsensusRegistry)" "$OUT"
+check_lacks "report (auto not installed): no engine line" "Engine:" "$OUT"
 echo x > "$AUTOT"
 run fw_committee_report
 check_in "report (timer, no record): no run yet" "Auto: telcoin-p2p-committee.timer installed; no run recorded yet" "$OUT"
+check_in "report (timer, no engine copy): says so" "Engine: ${ENGINE_PATH} is not installed; run sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee auto" "$OUT"
 mkdir -p "$AUTOD"; printf '2026-11-25T10:00:00Z Active on 0\n' > "$AUTOD/last"
 run fw_committee_report
 check_in "report (timer, a record): the last run" "Auto: telcoin-p2p-committee.timer installed; last run 2026-11-25T10:00:00Z: registry status Active, mode on, exit 0" "$OUT"
 printf '2026-11-25T10:30:00Z unreadable none 1\n' > "$AUTOD/last"
 run fw_committee_report
 check_in "report (timer, an unreadable run): mode unchanged" "last run 2026-11-25T10:30:00Z: registry status unreadable, mode unchanged, exit 1" "$OUT"
+printf '2026-11-25T11:00:00Z Active tool-mismatch 1\n' > "$AUTOD/last"
+run fw_committee_report
+check_in "report (timer, a tool mismatch): says so" "last run 2026-11-25T11:00:00Z: registry status Active, mode tool-mismatch, exit 1" "$OUT"
 
 # --- dispatch: auto, through main with the real on and off ------------------------------------
 auto_fixture "VALIDATOR_ADDRESS=$ADDR"
@@ -1654,17 +1670,29 @@ drun --p2p-committee auto
 check_rc "dispatch auto (Active): rc 0" 0 "$RC"
 check_has "dispatch auto (Active): P2P_COMMITTEE=on" "P2P_COMMITTEE=on" "$(cat "$META")"
 check "dispatch auto (Active): the runner and the units written" "yes" "$(yn test -f "$AUTOR" -a -f "$AUTOU" -a -f "$AUTOT")"
+check "dispatch auto (Active): the engine copy holds the script, the library and the keys" "yes" \
+    "$(yn test -f "$AUTOE/firewall-setup.sh" -a -f "$AUTOE/lib/common.sh" -a -f "$AUTOE/lib/fallback.sh" -a -f "$AUTOE/lib/testnet-addons.env" -a -f "$AUTOE/lib/release-keys/MavenRain.asc")"
 check "dispatch auto (Active): the record" "Active on 0" "$(last_rec)"
 check_has "dispatch auto (Active): ownership migration first (fw_wants_meta_write auto)" "migrate" "$(cat "$WRITES")"
-check_in "dispatch auto (Active): summary" "P2P committee auto: registry status Active; mode on; timer installed; exit 0" "$OUT"
+check_in "dispatch auto (Active): summary" "P2P committee auto: registry status Active; mode on; engine installed; timer installed; exit 0" "$OUT"
 simulate_apply
 STAKE_LINE="5 0 0 0"
 drun --p2p-committee=auto
 check_rc "dispatch --p2p-committee=auto (Exited): rc 0" 0 "$RC"
 check_has "dispatch auto (Exited): P2P_COMMITTEE=off" "P2P_COMMITTEE=off" "$(cat "$META")"
-check "dispatch auto (Exited): the allowlist gone, the auto units kept" "no yes" "$(yn allow_present) $(yn test -f "$AUTOT" -a -f "$AUTOU" -a -f "$AUTOR")"
+check "dispatch auto (Exited): the allowlist gone, the auto units and the engine copy kept" "no yes" "$(yn allow_present) $(yn test -f "$AUTOT" -a -f "$AUTOU" -a -f "$AUTOR" -a -f "$AUTOE/firewall-setup.sh")"
 check "dispatch auto (Exited): the record" "Exited off 0" "$(last_rec)"
-check_in "dispatch auto (Exited): summary" "registry status Exited; mode off; timer installed; exit 0" "$OUT"
+check_in "dispatch auto (Exited): summary" "registry status Exited; mode off; engine unchanged; timer installed; exit 0" "$OUT"
+# tick through main: the mode follows, nothing of auto is installed
+auto_fixture "VALIDATOR_ADDRESS=$ADDR"
+STAKE_LINE="3 0 0 0"
+drun --p2p-committee tick
+check_rc "dispatch tick (Active): rc 0" 0 "$RC"
+check_has "dispatch tick (Active): P2P_COMMITTEE=on" "P2P_COMMITTEE=on" "$(cat "$META")"
+check "dispatch tick (Active): no runner, unit or engine copy" "no" "$(yn test -e "$AUTOR" -o -e "$AUTOU" -o -e "$AUTOT" -o -e "$AUTOE")"
+check "dispatch tick (Active): the record" "Active on 0" "$(last_rec)"
+check_has "dispatch tick (Active): ownership migration first (fw_wants_meta_write tick)" "migrate" "$(cat "$WRITES")"
+check_in "dispatch tick (Active): summary" "P2P committee tick: registry status Active; mode on; exit 0" "$OUT"
 
 # --- auto: reconcile (on and off are counted stubs from here on) ------------------------------
 ON_CALLS=0; OFF_CALLS=0; OFF_INFLIGHT=""; ON_RC=0
@@ -1688,9 +1716,10 @@ ${AUTOR} 0755
 ${AUTOU} 0644
 ${AUTOT} 0644" "$(grep 'p2p-committee' "$WRITES" | grep -v '^layout')"
     check "auto (${st#*:}): the record dir laid out root 0755" "layout ${AUTOD} root 0755" "$(grep '^layout' "$WRITES")"
+    check "auto (${st#*:}): the engine copy installed" "yes" "$(yn test -f "$AUTOE/firewall-setup.sh")"
     check "auto (${st#*:}): daemon-reload, then the timer enabled" "daemon-reload
 enable --now telcoin-p2p-committee.timer" "$(grep -v '^is-' "$SYSTEMCTL_LOG")"
-    check_in "auto (${st#*:}): summary" "P2P committee auto: registry status ${st#*:}; mode on; timer installed; exit 0" "$OUT"
+    check_in "auto (${st#*:}): summary" "P2P committee auto: registry status ${st#*:}; mode on; engine installed; timer installed; exit 0" "$OUT"
 done
 for st in 5:Exited 0:Undefined 1:Staked 6:Retired none:NoConsensusNFT; do
     auto_case
@@ -1700,9 +1729,9 @@ for st in 5:Exited 0:Undefined 1:Staked 6:Retired none:NoConsensusNFT; do
     check "auto (${st#*:}): off once with FW_AUTO_INFLIGHT, on never" "0 1 true" "$ON_CALLS $OFF_CALLS $OFF_INFLIGHT"
     check "auto (${st#*:}): the record" "${st#*:} off 0" "$(last_rec)"
     check "auto (${st#*:}): the timer installed" "yes" "$(yn test -f "$AUTOT")"
-    check_in "auto (${st#*:}): summary" "registry status ${st#*:}; mode unchanged; timer installed; exit 0" "$OUT"
+    check_in "auto (${st#*:}): summary" "registry status ${st#*:}; mode unchanged; engine installed; timer installed; exit 0" "$OUT"
 done
-# the status cannot be read: nothing changes, the timer still goes in, exit 1
+# the status cannot be read: nothing changes, the copy and the timer still go in, exit 1
 auto_case
 STAKE_LINE="unknown rpc-error 429 too many requests"; STAKE_RC=2
 run fw_committee_auto
@@ -1710,8 +1739,8 @@ check_rc "auto (unreadable): rc 1" 1 "$RC"
 check "auto (unreadable): neither on nor off" "0 0" "$ON_CALLS $OFF_CALLS"
 check "auto (unreadable): the record" "unreadable none 1" "$(last_rec)"
 check_in "auto (unreadable): says so and tries again" "could not be read from the ConsensusRegistry over the local RPC (unknown rpc-error 429 too many requests); P2P committee mode stays as it is, and the next auto run tries again" "$OUT"
-check "auto (unreadable): the timer still installed" "yes" "$(yn test -f "$AUTOT")"
-check_in "auto (unreadable): summary" "registry status unreadable; mode unchanged; timer installed; exit 1" "$OUT"
+check "auto (unreadable): the copy and the timer still installed" "yes" "$(yn test -f "$AUTOT" -a -f "$AUTOE/firewall-setup.sh")"
+check_in "auto (unreadable): summary" "registry status unreadable; mode unchanged; engine installed; timer installed; exit 1" "$OUT"
 # a bad address: refused, nothing changed, no timer
 auto_case
 STAKE_LINE="unknown bad-address"; STAKE_RC=1
@@ -1737,32 +1766,113 @@ run fw_committee_auto
 check_rc "auto (older library): rc 2" 2 "$RC"
 check_in "auto (older library): names the function" "lacks node_stake_status" "$OUT"
 node_stake_status() { printf '%s\n' "$*" >> "$STAKE_CALLS"; printf '%s\n' "${STAKE_LINE:-}"; return "${STAKE_RC:-0}"; }
-# the checkout fails the ownership test: the mode still follows, the timer does not go in
+# the runner's --check refuses the engine copy: the mode still follows, the copy
+# and the runner are there, the units do not go in
 auto_case
-STAKE_LINE="3 0 0 0"; OWN_OK=false
+STAKE_LINE="3 0 0 0"; CHECK_OK=false
 run fw_committee_auto
-check_rc "auto (checkout not root-owned): rc 1" 1 "$RC"
-check "auto (checkout not root-owned): on still ran" "1 0" "$ON_CALLS $OFF_CALLS"
-check "auto (checkout not root-owned): no unit, no runner" "no" "$(yn test -e "$AUTOT" -o -e "$AUTOU" -o -e "$AUTOR")"
-check "auto (checkout not root-owned): the record" "Active on 0" "$(last_rec)"
-check_in "auto (checkout not root-owned): names the files and the fix" "The timer was not installed: ${SCRIPT_DIR}/firewall-setup.sh ${SCRIPT_DIR}/lib/common.sh ${SCRIPT_DIR}/lib/fallback.sh must be root-owned, with no group or world write bit, in a root-owned directory (sudo chown -R root:root ${SCRIPT_DIR} && sudo chmod -R go-w ${SCRIPT_DIR}); run this again after that." "$OUT"
-check_in "auto (checkout not root-owned): summary" "registry status Active; mode on; timer not installed; exit 1" "$OUT"
-# on fails: its code comes through, the timer still goes in
+check_rc "auto (--check refused): rc 1" 1 "$RC"
+check "auto (--check refused): on still ran" "1 0" "$ON_CALLS $OFF_CALLS"
+check "auto (--check refused): no unit" "no" "$(yn test -e "$AUTOT" -o -e "$AUTOU")"
+check "auto (--check refused): the copy and the runner written" "yes" "$(yn test -f "$AUTOR" -a -f "$AUTOE/firewall-setup.sh")"
+check "auto (--check refused): the record" "Active on 0" "$(last_rec)"
+check_in "auto (--check refused): names the check" "/usr/local/libexec/telcoin/tn-p2p-committee-auto --check refused the engine copy, so the P2P committee auto timer was not installed." "$OUT"
+check_in "auto (--check refused): summary" "registry status Active; mode on; engine installed; timer not installed; exit 1" "$OUT"
+check_lacks "auto (--check refused): no chown advice" "chown" "$OUT"
+# a symlink where the engine copy goes: refused, no runner, no unit
+auto_case
+STAKE_LINE="3 0 0 0"
+mkdir -p "$T/elsewhere" "${AUTOE%/*}"; ln -s "$T/elsewhere" "$AUTOE"
+run fw_committee_auto
+check_rc "auto (engine path is a symlink): rc 1" 1 "$RC"
+check "auto (engine path is a symlink): nothing of the timer written" "no" "$(yn test -e "$AUTOT" -o -e "$AUTOU" -o -e "$AUTOR")"
+check "auto (engine path is a symlink): the symlink left alone" "yes" "$(yn test -L "$AUTOE")"
+check_in "auto (engine path is a symlink): says so" "${ENGINE_PATH} is not a real directory, so the engine copy was not installed" "$OUT"
+check_in "auto (engine path is a symlink): summary" "engine not installed; timer not installed; exit 1" "$OUT"
+rm -f "$AUTOE"
+# on fails: its code comes through, the copy and the timer still go in
 auto_case
 STAKE_LINE="3 0 0 0"; ON_RC=2
 run fw_committee_auto
 check_rc "auto (on failed): rc 2" 2 "$RC"
 check "auto (on failed): the record" "Active on 2" "$(last_rec)"
-check_in "auto (on failed): summary" "registry status Active; mode unchanged; timer installed; exit 2" "$OUT"
+check_in "auto (on failed): summary" "registry status Active; mode unchanged; engine installed; timer installed; exit 2" "$OUT"
 ON_RC=0
-# the runner and the units: what they hold; a second run rewrites nothing
+
+# --- tick: reconcile and record, install nothing, refuse a tool mismatch --------------------
+auto_case
+STAKE_LINE="3 0 0 0"
+run fw_committee_tick
+check_rc "tick (Active): rc 0" 0 "$RC"
+check "tick (Active): on once, off never" "1 0" "$ON_CALLS $OFF_CALLS"
+check "tick (Active): the record" "Active on 0" "$(last_rec)"
+check "tick (Active): only the record written" "${AUTOD}/last 0644" "$(grep 'p2p-committee' "$WRITES" | grep -v '^layout')"
+check "tick (Active): no runner, unit or engine copy" "no" "$(yn test -e "$AUTOR" -o -e "$AUTOU" -o -e "$AUTOT" -o -e "$AUTOE")"
+check_lacks "tick (Active): no systemctl" "telcoin-p2p-committee" "$(cat "$SYSTEMCTL_LOG")"
+check_in "tick (Active): summary" "P2P committee tick: registry status Active; mode on; exit 0" "$OUT"
+auto_case
+STAKE_LINE="5 0 0 0"
+run fw_committee_tick
+check_rc "tick (Exited): rc 0" 0 "$RC"
+check "tick (Exited): off once with FW_AUTO_INFLIGHT, on never" "0 1 true" "$ON_CALLS $OFF_CALLS $OFF_INFLIGHT"
+check "tick (Exited): the record" "Exited off 0" "$(last_rec)"
+check_in "tick (Exited): summary" "P2P committee tick: registry status Exited; mode unchanged; exit 0" "$OUT"
+# the installed tool is not the pin: a tick that wants on changes nothing
+auto_case
+STAKE_LINE="3 0 0 0"
+TN_P2P_STUB_VERSION=0.0.9 run fw_committee_tick
+check_rc "tick (tool mismatch, Active): rc 1" 1 "$RC"
+check "tick (tool mismatch, Active): neither on nor off" "0 0" "$ON_CALLS $OFF_CALLS"
+check "tick (tool mismatch, Active): the record" "Active tool-mismatch 1" "$(last_rec)"
+check_in "tick (tool mismatch, Active): names both versions and the fix" "The installed tn-p2p-allow-sync reports \"tn-p2p-allow-sync 0.0.9\", not the pin ${TN_P2P_ALLOW_VERSION#v} of this engine copy, so this tick changed nothing; run --p2p-committee auto from the scripts checkout to refresh the copy, or --p2p-committee on by hand." "$OUT"
+check_in "tick (tool mismatch, Active): summary" "P2P committee tick: registry status Active; mode unchanged; exit 1" "$OUT"
+# the same mismatch when off is wanted: off runs (it removes the tool anyway)
+auto_case
+STAKE_LINE="5 0 0 0"
+TN_P2P_STUB_VERSION=0.0.9 run fw_committee_tick
+check_rc "tick (tool mismatch, Exited): rc 0" 0 "$RC"
+check "tick (tool mismatch, Exited): off once" "0 1" "$ON_CALLS $OFF_CALLS"
+# no tool installed: on installs it as before
+auto_case
+STAKE_LINE="3 0 0 0"
+rm -f "$TN_P2P_ALLOW_BIN"
+TN_P2P_STUB_VERSION=0.0.9 run fw_committee_tick
+check_rc "tick (no tool, Active): rc 0" 0 "$RC"
+check "tick (no tool, Active): on once" "1 0" "$ON_CALLS $OFF_CALLS"
+check "tick (no tool, Active): the record" "Active on 0" "$(last_rec)"
+# auto with the same mismatch runs on: the operator's checkout is the truth
+auto_case
+STAKE_LINE="3 0 0 0"
+TN_P2P_STUB_VERSION=0.0.9 run fw_committee_auto
+check_rc "auto (tool mismatch, Active): rc 0" 0 "$RC"
+check "auto (tool mismatch, Active): on once" "1 0" "$ON_CALLS $OFF_CALLS"
+# tick refused before any read: no VALIDATOR_ADDRESS
+auto_fixture
+ON_CALLS=0; OFF_CALLS=0
+run fw_committee_tick
+check_rc "tick (no VALIDATOR_ADDRESS): rc 1" 1 "$RC"
+check_in "tick (no VALIDATOR_ADDRESS): names the verb" "so --p2p-committee tick has nothing to follow" "$OUT"
+check_lacks "tick (no VALIDATOR_ADDRESS): no summary" "P2P committee tick:" "$OUT"
+
+# --- the engine copy, the runner and the units: what they hold; a second run rewrites nothing --
 auto_case
 STAKE_LINE="3 0 0 0"
 run fw_committee_auto
+check_rc "engine: auto rc 0" 0 "$RC"
+check "engine: firewall-setup.sh byte-identical to the checkout, executable" "yes" "$(yn test -x "$AUTOE/firewall-setup.sh")$(cmp -s "$SCRIPT_DIR/firewall-setup.sh" "$AUTOE/firewall-setup.sh" || echo " differs")"
+check "engine: lib/common.sh byte-identical to the checkout, not executable" "yes" "$(yn test -f "$AUTOE/lib/common.sh" -a ! -x "$AUTOE/lib/common.sh")$(cmp -s "$SCRIPT_DIR/lib/common.sh" "$AUTOE/lib/common.sh" || echo " differs")"
+check "engine: every lib/*.sh, lib/*.env and lib/release-keys/*.asc of the checkout" "$(cd "$SCRIPT_DIR" && ls lib/*.sh lib/*.env lib/release-keys/*.asc | sort)" "$(cd "$AUTOE" && find lib -type f | sort)"
+check "engine: no key checksum, README or other file copied" "no" "$(yn test -e "$AUTOE/lib/release-keys/README" -o -e "$AUTOE/lib/release-keys/MavenRain.asc.sha256")"
+check "engine: no temp tree left beside it" "" "$(ls -d "$AUTOE".* "${AUTOE%/*}"/.tn-p2p-committee-engine.* 2>/dev/null)"
+check_in "engine: said" "Engine copy installed: ${ENGINE_PATH}" "$OUT"
 check "runner: bash -n" 0 "$(bash -n "$AUTOR" 2>/dev/null; echo $?)"
-check_has "runner: the checkout" "dir='${SCRIPT_DIR}'" "$(cat "$AUTOR")"
-check_has "runner: runs auto from it" 'exec /bin/bash "$dir/firewall-setup.sh" --p2p-committee auto' "$(cat "$AUTOR")"
+check_has "runner: the engine copy, not the checkout" "dir='${ENGINE_PATH}'" "$(cat "$AUTOR")"
+check_has "runner: runs tick from it" 'exec /bin/bash "$dir/firewall-setup.sh" --p2p-committee tick' "$(cat "$AUTOR")"
+check_has "runner: --check runs the rule alone" 'if [ "${1:-}" = --check ]; then' "$(cat "$AUTOR")"
 check_in "runner: the write-bit test" '*[2367]?|*[2367])' "$(cat "$AUTOR")"
+check_in "runner: the find over every entry" 'find "$dir" -mindepth 1 \( -type l -o ! -uid 0 -o -perm /022 \)' "$(cat "$AUTOR")"
+check_lacks "runner: no checkout path" "$SCRIPT_DIR" "$(cat "$AUTOR")"
+check_lacks "runner: no chown" "chown" "$(cat "$AUTOR")"
 check_has "service: ExecStart" "ExecStart=/usr/local/libexec/telcoin/tn-p2p-committee-auto" "$(cat "$AUTOU")"
 check_has "service: Type" "Type=oneshot" "$(cat "$AUTOU")"
 check_lacks "service: no [Install]" "[Install]" "$(cat "$AUTOU")"
@@ -1771,11 +1881,41 @@ check_has "timer: OnUnitActiveSec" "OnUnitActiveSec=30min" "$(cat "$AUTOT")"
 check_has "timer: Unit" "Unit=telcoin-p2p-committee.service" "$(cat "$AUTOT")"
 check_has "timer: WantedBy" "WantedBy=timers.target" "$(cat "$AUTOT")"
 check_lacks "auto units: no fixture prefix" "$R" "$(cat "$AUTOU" "$AUTOT" "$AUTOR")"
+# the real runner's --check on this box (not root, no engine copy at the real
+# path): one stderr line, exit 1, and nothing is run (the rule's own branches
+# run on the VM, as root: tools/tests/vm.d/P0-p2p-allow.sh step 9)
+RC=0; ERR="$(bash "$AUTOR" --check 2>&1 >/dev/null)" || RC=$?
+check_rc "runner --check (this box): rc 1" 1 "$RC"
+check "runner --check (this box): one stderr line" "1" "$(printf '%s\n' "$ERR" | wc -l | tr -d ' ')"
+check_in "runner --check (this box): says what was not run and the fix" ", so --p2p-committee tick was not run; run firewall-setup.sh --p2p-committee auto from the scripts checkout" "$ERR"
+OUT="$(bash "$AUTOR" 2>&1)"; RC=$?
+check_rc "runner (no argument, this box): refuses before the exec" 1 "$RC"
+check_lacks "runner (no argument, this box): tick not run" "P2P committee tick" "$OUT"
+# a second run: the copy is unchanged, only the record is written
 : > "$WRITES"; : > "$SYSTEMCTL_LOG"
 run fw_committee_auto
 check_rc "auto again: rc 0" 0 "$RC"
 check "auto again: only the record written" "${AUTOD}/last 0644" "$(grep -v '^layout' "$WRITES")"
 check "auto again: no daemon-reload, the timer enabled again" "enable --now telcoin-p2p-committee.timer" "$(grep -v '^is-' "$SYSTEMCTL_LOG")"
-check_in "auto again: summary" "registry status Active; mode unchanged; timer installed; exit 0" "$OUT"
+check_in "auto again: the copy unchanged" "The engine copy ${ENGINE_PATH} is unchanged." "$OUT"
+check_in "auto again: summary" "registry status Active; mode unchanged; engine unchanged; timer installed; exit 0" "$OUT"
+# status: the copy matches, then a copy that differs names the auto run; the next auto refreshes it
+run fw_committee_report
+check_in "report (copy matches)" "Engine: ${ENGINE_PATH} matches this checkout" "$OUT"
+printf '# stale\n' >> "$AUTOE/lib/fallback.sh"
+run fw_committee_report
+check_in "report (copy differs): names the auto run" "Engine: the copy ${ENGINE_PATH} differs from this checkout: run sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee auto" "$OUT"
+run fw_committee_auto
+check_rc "auto (copy differs): rc 0" 0 "$RC"
+check_in "auto (copy differs): the copy replaced" "Engine copy installed: ${ENGINE_PATH}" "$OUT"
+check "auto (copy differs): lib/fallback.sh fresh again" "yes" "$(cmp -s "$SCRIPT_DIR/lib/fallback.sh" "$AUTOE/lib/fallback.sh" && echo yes)"
+check "auto (copy differs): the old tree gone" "" "$(ls -d "${AUTOE%/*}"/.tn-p2p-committee-engine.* 2>/dev/null)"
+run fw_committee_report
+check_in "report (copy refreshed)" "Engine: ${ENGINE_PATH} matches this checkout" "$OUT"
+# an extra file in the copy counts as a difference too
+: > "$AUTOE/lib/extra.sh"
+run fw_committee_report
+check_in "report (extra file in the copy): differs" "differs from this checkout" "$OUT"
 
 finish
+

@@ -98,7 +98,8 @@ ALLOW="/etc/systemd/system/telcoin-p2p-allow.service /etc/systemd/system/telcoin
 /etc/systemd/system/telcoin-p2p-allow-sync.timer /var/lib/telcoin-p2p-allow/config
 /usr/local/libexec/telcoin/tn-p2p-allow-sync
 /etc/systemd/system/telcoin-p2p-committee.timer /etc/systemd/system/telcoin-p2p-committee.service
-/usr/local/libexec/telcoin/tn-p2p-committee-auto /var/lib/telcoin-p2p-committee/last"
+/usr/local/libexec/telcoin/tn-p2p-committee-auto /var/lib/telcoin-p2p-committee/last
+/usr/local/libexec/telcoin/tn-p2p-committee-engine/firewall-setup.sh"
 KEEP="$KEEP $ALLOW"
 
 # --- wg0.conf and the link gone, everything else left behind ------------------------------

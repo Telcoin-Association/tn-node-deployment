@@ -39,6 +39,11 @@
 #      unit, and ufw's user.rules and user6.rules are byte-identical to before
 #      on; P2P_ALLOW_FROM is kept and set aside (P2P_PER_SOURCE=off), and no
 #      unit, state dir or binary of the allowlist is left.
+#   9. --p2p-committee auto from the checkout under /home (not root-owned)
+#      installs the root-owned engine copy, the runner and the timer even while
+#      the registry status is unreadable; the runner's --check passes on the
+#      copy and refuses a group-writable file or a symlink in it; one timer
+#      run records a tick; off removes the copy, the runner and the units.
 # On exit everything this file made is removed and the files it replaced are
 # put back; ufw is turned off again when it was off before.
 #
@@ -183,6 +188,11 @@ vm_cleanup() {
     if [[ "$(table_loaded tn_p2p_allow)" == "yes" ]]; then nft delete table inet tn_p2p_allow; fi
     rm -rf "$ALLOW_DIR"
     rm -f "$BIN"
+    # the auto timer of step 9, its runner, its engine copy and its record.
+    systemctl disable --now telcoin-p2p-committee.timer >/dev/null 2>&1
+    systemctl stop telcoin-p2p-committee.service >/dev/null 2>&1
+    rm -f "$UNIT_D/telcoin-p2p-committee.timer" "$UNIT_D/telcoin-p2p-committee.service" /usr/local/libexec/telcoin/tn-p2p-committee-auto
+    rm -rf /usr/local/libexec/telcoin/tn-p2p-committee-engine /var/lib/telcoin-p2p-committee
     # the new-flow limit that --reset loaded.
     systemctl disable --now "$LIMIT" >/dev/null 2>&1
     rm -f "$UNIT_D/$LIMIT" "$LIMIT_FILE"
@@ -203,7 +213,7 @@ vm_cleanup() {
     if [[ "$STAGING_MADE" == "yes" ]]; then rm -rf /var/lib/telcoin-staging; fi
     if [[ "$DATA_MADE" == "yes" ]]; then rm -rf /var/lib/telcoin; fi
     systemctl daemon-reload >/dev/null 2>&1
-    systemctl reset-failed telcoin.service "$BOOT" "$SYNC" "$LIMIT" >/dev/null 2>&1
+    systemctl reset-failed telcoin.service "$BOOT" "$SYNC" "$LIMIT" telcoin-p2p-committee.service >/dev/null 2>&1
     tn_test_cleanup
 }
 trap vm_cleanup EXIT
@@ -569,5 +579,64 @@ for f in "$UNIT_D/$BOOT" "$UNIT_D/$SYNC" "$UNIT_D/$TIMER" "$ALLOW_DIR" "$BIN"; d
     if [[ -e "$f" || -L "$f" ]]; then left="${left} ${f}"; fi
 done
 check "no unit, state dir or binary of the allowlist left" "" "$left"
+
+step "9: firewall-setup.sh --p2p-committee auto from a checkout under /home installs the engine copy, the runner and the timer; the timer's tick runs; off removes them"
+ENGINE=/usr/local/libexec/telcoin/tn-p2p-committee-engine
+RUNNER=/usr/local/libexec/telcoin/tn-p2p-committee-auto
+AUTO_TIMER=telcoin-p2p-committee.timer
+AUTO_SVC=telcoin-p2p-committee.service
+AUTO_DIR=/var/lib/telcoin-p2p-committee
+# the stand-in node serves no getValidator, so the status is unreadable: auto
+# leaves the mode as it is, exits 1, and still installs the engine copy, the
+# runner and the timer. VALIDATOR_ADDRESS is appended for this step (vm_cleanup
+# puts .node-meta back).
+printf 'VALIDATOR_ADDRESS=0x1111111111111111111111111111111111111111\n' >> /etc/telcoin/.node-meta
+note "checkout ${VM_REPO} is owned by $(stat -c '%U' "$VM_REPO" 2>/dev/null || echo unknown)"
+run_fw --p2p-committee auto
+rc=$?
+indent < "$T/fw.out"
+check_rc "firewall-setup.sh --p2p-committee auto (status unreadable)" 1 "$rc"
+check "auto never fails on the checkout's ownership" "no" "$(if grep -qiE 'ownership|chown|root-owned' "$T/fw.out"; then echo yes; else echo no; fi)"
+check "auto summary: engine and timer installed" "yes" "$(grep -q 'engine installed; timer installed' "$T/fw.out" && echo yes)"
+check "engine copy: a real directory" "yes" "$(if [[ -d "$ENGINE" && ! -L "$ENGINE" ]]; then echo yes; else echo no; fi)"
+for f in . firewall-setup.sh lib lib/common.sh lib/fallback.sh lib/release-keys lib/release-keys/MavenRain.asc; do
+    check "engine copy: ${f} root-owned, no group or world write bit" "0 ok" \
+        "$(st="$(stat -c '%u %a' "$ENGINE/$f" 2>/dev/null)"; case "${st##* }" in *[2367]?|*[2367]) echo "${st%% *} writable" ;; *) echo "${st%% *} ok" ;; esac)"
+done
+check "engine copy: firewall-setup.sh byte-identical to the checkout" "yes" "$(cmp -s "$VM_REPO/firewall-setup.sh" "$ENGINE/firewall-setup.sh" && echo yes)"
+check "engine copy: firewall-setup.sh 0755, lib/common.sh 0644" "755 644" "$(stat -c '%a' "$ENGINE/firewall-setup.sh" "$ENGINE/lib/common.sh" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+check "runner: root 0755" "0 755" "$(stat -c '%u %a' "$RUNNER" 2>/dev/null)"
+check "runner holds no checkout path" "no" "$(if grep -qF "$VM_REPO" "$RUNNER"; then echo yes; else echo no; fi)"
+out="$("$RUNNER" --check 2>&1)"
+check_rc "${RUNNER} --check passes on the installed copy" 0 "$?" || indent <<< "$out"
+check "${AUTO_TIMER} enabled" "enabled" "$(systemctl is-enabled "$AUTO_TIMER" 2>/dev/null)"
+rm -f "$AUTO_DIR/last"
+systemctl start "$AUTO_SVC" >/dev/null 2>&1
+journalctl -u "$AUTO_SVC" --no-pager -n 20 2>/dev/null | indent
+check "the tick ran through the runner and recorded the unreadable status" "unreadable none 1" "$(cut -d' ' -f2- "$AUTO_DIR/last" 2>/dev/null)"
+chmod g+w "$ENGINE/lib/fallback.sh"
+out="$("$RUNNER" --check 2>&1)"
+check_rc "${RUNNER} --check refuses a group-writable file in the copy" 1 "$?"
+check "the refusal names the file" "yes" "$(grep -qF "$ENGINE/lib/fallback.sh" <<< "$out" && echo yes)"
+chmod g-w "$ENGINE/lib/fallback.sh"
+ln -s /etc/passwd "$ENGINE/lib/x"
+out="$("$RUNNER" --check 2>&1)"
+check_rc "${RUNNER} --check refuses a symlink in the copy" 1 "$?"
+rm -f "$ENGINE/lib/x"
+out="$("$RUNNER" --check 2>&1)"
+check_rc "${RUNNER} --check passes again" 0 "$?" || indent <<< "$out"
+run_fw --p2p-committee status
+indent < "$T/fw.out"
+check "status: the engine copy matches the checkout" "yes" "$(grep -q "Engine: ${ENGINE} matches this checkout" "$T/fw.out" && echo yes)"
+run_fw --p2p-committee off
+rc=$?
+indent < "$T/fw.out"
+check_rc "firewall-setup.sh --p2p-committee off (auto installed)" 0 "$rc"
+left=""
+for f in "$ENGINE" "$RUNNER" "$UNIT_D/$AUTO_TIMER" "$UNIT_D/$AUTO_SVC" "$AUTO_DIR"; do
+    if [[ -e "$f" || -L "$f" ]]; then left="${left} ${f}"; fi
+done
+check "off removed the engine copy, the runner, the units and the record" "" "$left"
+check "${AUTO_TIMER} gone from systemd" "" "$(systemctl is-enabled "$AUTO_TIMER" 2>/dev/null)"
 
 finish
