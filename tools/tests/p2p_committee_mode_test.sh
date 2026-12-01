@@ -58,6 +58,11 @@
 # menu's node ports, the preflight, the status screen, and the p2p_committee
 # object of --json --status (the splice, a bad or failing tool, no binary).
 #
+# auto and tick (fw_committee_auto, fw_committee_tick): the reconcile from the
+# registry status, the record of each run, the engine copy, its runner and
+# units, the checkout record whose path a timer run prints in its commands, and
+# a tool that is not the pin (a tick refuses it; auto says so and exits 1).
+#
 # Maintainer tooling (not updater-tracked, no sidecar). bash 3.2 safe.
 # =============================================================================
 set -u
@@ -1996,15 +2001,75 @@ OUT="$(bash -c 'source "$1/firewall-setup.sh"; fw_auto_report; fw_allow_off_unfi
 check_in "from the checkout (a record names another): the Auto line names the checkout" "Auto: not installed (sudo bash $T/fw/firewall-setup.sh --p2p-committee auto follows" "$OUT"
 check_in "from the checkout (a record names another): so do the words for an unfinished off" "finish it with: sudo bash $T/fw/firewall-setup.sh --p2p-committee off" "$OUT"
 check_lacks "from the checkout (a record names another): the record not used" "${good}" "$OUT"
-# the script's text: no command is built from SCRIPT_DIR; 38 use FW_CMD_DIR
+# the script's text: no command is built from SCRIPT_DIR; 40 use FW_CMD_DIR
 # (counted with awk: busybox grep -o prints one match per line), and the printf
 # of the unfinished off, which a search for "bash ${...}/" cannot see, is fed
 # FW_CMD_DIR
 check "commands: none built from SCRIPT_DIR" "0" "$(grep -cF 'bash ${SCRIPT_DIR}/' "$T/fw/firewall-setup.sh")"
-check "commands: FW_CMD_DIR used 38 times" "38" \
+check "commands: FW_CMD_DIR used 40 times" "40" \
     "$(awk -v s='${FW_CMD_DIR}/' '{ while ((i = index($0, s)) > 0) { n++; $0 = substr($0, i + length(s)) } } END { print n + 0 }' "$T/fw/firewall-setup.sh")"
 check_in "commands: the unfinished off's printf is fed FW_CMD_DIR" "finish it with: sudo bash %s/firewall-setup.sh --p2p-committee off' \"\$left\" \"\$FW_CMD_DIR\"" \
     "$(grep -F 'finish it with: sudo bash %s/' "$T/fw/firewall-setup.sh")"
+
+# --- auto that leaves a tool of another version: said, exit 1 ---------------------------------
+# through the driver, with the real on. A tick that wants on refuses a tool that
+# is not the pin, so auto, which installs the pin, says so when the tool is still
+# not the pin after it, and ends with 1 in place of 0; 2 and 3 stay. The record
+# stays what the reconcile did. TN_P2P_STUB_VERSION makes the stub tool report
+# another version; old_bin is a tool that prints only that.
+TOOL_PIN_LINE="not the pin ${TN_P2P_ALLOW_VERSION#v}, so the timer's runs will not turn P2P committee mode on or resync it until the tool is the pinned version; run: sudo bash $T/fw/firewall-setup.sh --p2p-committee auto"
+# the mode on and the install fails: on syncs with the installed tool
+auto_fixture "VALIDATOR_ADDRESS=$ADDR"
+STAKE_LINE="3 0 0 0"
+drun --p2p-committee auto
+simulate_apply
+: > "$INSTALLS"
+TN_P2P_STUB_VERSION=0.0.9 INSTALL_RC=2 drun --p2p-committee auto
+check_rc "auto (mode on, the install fails): rc 1" 1 "$RC"
+check_in "auto (mode on, the install fails): on synced with the installed tool" "could not be installed; syncing with the installed binary." "$OUT"
+check_in "auto (mode on, the install fails): names both versions and the rerun" "The installed tn-p2p-allow-sync reports \"tn-p2p-allow-sync 0.0.9\", ${TOOL_PIN_LINE}" "$OUT"
+check "auto (mode on, the install fails): one install" "install fw_baseline_say" "$(cat "$INSTALLS")"
+check "auto (mode on, the install fails): the record is what the reconcile did" "Active on 0" "$(last_rec)"
+check_in "auto (mode on, the install fails): summary" "P2P committee auto: registry status Active; mode unchanged; engine unchanged; timer installed; exit 1" "$OUT"
+check_in "auto (mode on, the install fails): the summary is a warning" "[WARN]" "$(grep -F 'P2P committee auto:' <<< "$OUT")"
+check "auto (mode on, the install fails): the tool line after the engine line, before the summary" "engine tool summary" \
+    "$(awk '/The engine copy .* is unchanged/ { printf "engine " } /The installed tn-p2p-allow-sync reports/ { printf "tool " } /P2P committee auto:/ { printf "summary" }' <<< "$OUT")"
+# the mode off and the install fails: on's own 2 stays
+auto_fixture "VALIDATOR_ADDRESS=$ADDR"
+STAKE_LINE="3 0 0 0"
+old_bin
+INSTALL_RC=2 drun --p2p-committee auto
+check_rc "auto (mode off, the install fails): rc 2, on's" 2 "$RC"
+check_in "auto (mode off, the install fails): names both versions and the rerun" "The installed tn-p2p-allow-sync reports \"tn-p2p-allow-sync 0.0.9\", ${TOOL_PIN_LINE}" "$OUT"
+check "auto (mode off, the install fails): one install" "install fw_baseline_say" "$(cat "$INSTALLS")"
+check "auto (mode off, the install fails): the record" "Active on 2" "$(last_rec)"
+check_in "auto (mode off, the install fails): summary" "registry status Active; mode unchanged; engine installed; timer installed; exit 2" "$OUT"
+# the install works again: the pin goes in, exit 0, nothing said of the tool
+: > "$INSTALLS"
+drun --p2p-committee auto
+check_rc "auto (the install works again): rc 0" 0 "$RC"
+check "auto (the install works again): one install" "install fw_baseline_say" "$(cat "$INSTALLS")"
+check_lacks "auto (the install works again): no tool line" "The installed tn-p2p-allow-sync reports" "$OUT"
+check "auto (the install works again): the record" "Active on 0" "$(last_rec)"
+check_in "auto (the install works again): summary" "registry status Active; mode on; engine unchanged; timer installed; exit 0" "$OUT"
+# a tick of the engine copy that finds a tool of another version names the
+# rerun of auto from the recorded checkout, and installs nothing
+: > "$INSTALLS"
+TN_P2P_STUB_VERSION=0.0.9 FW_UNDER_TEST="$AUTOE" drun --p2p-committee tick
+check_rc "tick as the engine copy (a tool of another version): rc 1" 1 "$RC"
+check_in "tick as the engine copy (a tool of another version): names the rerun from the checkout" "The installed tn-p2p-allow-sync reports \"tn-p2p-allow-sync 0.0.9\", not the pin ${TN_P2P_ALLOW_VERSION#v} of this engine copy, so this tick changed nothing; run: sudo bash $T/fw/firewall-setup.sh --p2p-committee auto" "$OUT"
+check_lacks "tick as the engine copy (a tool of another version): no command names the copy" "${ENGINE_PATH}/" "$OUT"
+check_lacks "tick as the engine copy (a tool of another version): nor the fixture's copy" "${AUTOE}/" "$OUT"
+check "tick as the engine copy (a tool of another version): the record" "Active tool-mismatch 1" "$(last_rec)"
+check "tick as the engine copy (a tool of another version): nothing installed" "" "$(cat "$INSTALLS")"
+# the registry wants off: off removes the tool, so no other version is left to name
+auto_fixture "VALIDATOR_ADDRESS=$ADDR"
+STAKE_LINE="5 0 0 0"
+old_bin
+drun --p2p-committee auto
+check "auto (Exited, a tool of another version): rc 0, off removed the tool" "0|no" "$RC|$(yn test -e "$TN_P2P_ALLOW_BIN")"
+check_lacks "auto (Exited, a tool of another version): no tool line" "The installed tn-p2p-allow-sync reports" "$OUT"
+check "auto (Exited, a tool of another version): the record" "Exited off 0" "$(last_rec)"
 
 # --- auto: reconcile (on and off are counted stubs from here on) ------------------------------
 ON_CALLS=0; OFF_CALLS=0; OFF_INFLIGHT=""; ON_RC=0
@@ -2137,8 +2202,9 @@ TN_P2P_STUB_VERSION=0.0.9 run fw_committee_tick
 check_rc "tick (tool mismatch, Active): rc 1" 1 "$RC"
 check "tick (tool mismatch, Active): neither on nor off" "0 0" "$ON_CALLS $OFF_CALLS"
 check "tick (tool mismatch, Active): the record" "Active tool-mismatch 1" "$(last_rec)"
-check_in "tick (tool mismatch, Active): names both versions and the fix" "The installed tn-p2p-allow-sync reports \"tn-p2p-allow-sync 0.0.9\", not the pin ${TN_P2P_ALLOW_VERSION#v} of this engine copy, so this tick changed nothing; run --p2p-committee auto from the scripts checkout to refresh the copy, or --p2p-committee on by hand." "$OUT"
+check_in "tick (tool mismatch, Active): names both versions and the fix" "The installed tn-p2p-allow-sync reports \"tn-p2p-allow-sync 0.0.9\", not the pin ${TN_P2P_ALLOW_VERSION#v} of this engine copy, so this tick changed nothing; run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee auto" "$OUT"
 check_in "tick (tool mismatch, Active): summary" "P2P committee tick: registry status Active; mode unchanged; exit 1" "$OUT"
+check "tick (tool mismatch, Active): nothing installed" "" "$(cat "$INSTALLS")"
 # the same mismatch when off is wanted: off runs (it removes the tool anyway)
 auto_case
 STAKE_LINE="5 0 0 0"
@@ -2153,12 +2219,31 @@ TN_P2P_STUB_VERSION=0.0.9 run fw_committee_tick
 check_rc "tick (no tool, Active): rc 0" 0 "$RC"
 check "tick (no tool, Active): on once" "1 0" "$ON_CALLS $OFF_CALLS"
 check "tick (no tool, Active): the record" "Active on 0" "$(last_rec)"
-# auto with the same mismatch runs on: the operator's checkout is the truth
+# auto with the same mismatch runs on: the operator's checkout is the truth. The
+# counted on installs nothing, so the tool is still not the pin after it: said,
+# exit 1; an on that ends with 3 keeps its 3
 auto_case
 STAKE_LINE="3 0 0 0"
 TN_P2P_STUB_VERSION=0.0.9 run fw_committee_auto
-check_rc "auto (tool mismatch, Active): rc 0" 0 "$RC"
+check_rc "auto (tool mismatch, Active): rc 1" 1 "$RC"
 check "auto (tool mismatch, Active): on once" "1 0" "$ON_CALLS $OFF_CALLS"
+check_in "auto (tool mismatch, Active): names both versions and the rerun" "The installed tn-p2p-allow-sync reports \"tn-p2p-allow-sync 0.0.9\", not the pin ${TN_P2P_ALLOW_VERSION#v}, so the timer's runs will not turn P2P committee mode on or resync it until the tool is the pinned version; run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee auto" "$OUT"
+check_in "auto (tool mismatch, Active): summary" "registry status Active; mode on; engine installed; timer installed; exit 1" "$OUT"
+auto_case
+STAKE_LINE="3 0 0 0"; ON_RC=3
+TN_P2P_STUB_VERSION=0.0.9 run fw_committee_auto
+check_rc "auto (tool mismatch, on partial): rc 3 stays" 3 "$RC"
+check_in "auto (tool mismatch, on partial): names the tool" "The installed tn-p2p-allow-sync reports \"tn-p2p-allow-sync 0.0.9\", not the pin" "$OUT"
+ON_RC=0
+# the runner's --check fails, so the timer is not installed: 1 for that, and
+# the tool is still named
+auto_case
+STAKE_LINE="3 0 0 0"; CHECK_OK=false
+TN_P2P_STUB_VERSION=0.0.9 run fw_committee_auto
+CHECK_OK=true
+check_rc "auto (tool mismatch, the timer not installed): rc 1" 1 "$RC"
+check_in "auto (tool mismatch, the timer not installed): names the tool" "The installed tn-p2p-allow-sync reports \"tn-p2p-allow-sync 0.0.9\", not the pin" "$OUT"
+check_in "auto (tool mismatch, the timer not installed): summary" "timer not installed; exit 1" "$OUT"
 # tick refused before any read: no VALIDATOR_ADDRESS
 auto_fixture
 ON_CALLS=0; OFF_CALLS=0

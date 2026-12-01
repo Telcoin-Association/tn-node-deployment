@@ -2921,7 +2921,9 @@ fw_auto_units_remove() {
 # --version is not the release lib/common.sh pins (FW_AUTO_TOOL_VERSION holds
 # what it printed); 1 when it is absent or matches. A tick refuses to run on in
 # that case: fw_allow_bin_ensure reinstalls the pin on any mismatch, so a stale
-# engine copy would downgrade a tool upgraded by hand every thirty minutes.
+# engine copy would downgrade a tool upgraded by hand every thirty minutes. An
+# auto run that leaves such a tool ends with rc 1 in place of 0
+# (fw_committee_auto).
 fw_auto_tool_mismatch() {
     local out
     FW_AUTO_TOOL_VERSION=""
@@ -2990,7 +2992,7 @@ fw_auto_reconcile() {
     elif [[ "$verb" == "tick" && "$want" == "on" ]] && fw_auto_tool_mismatch; then
         name="$(fw_auto_status_name "$st")"
         fw_auto_record "$name" tool-mismatch 1
-        fw_error "The installed tn-p2p-allow-sync reports \"${FW_AUTO_TOOL_VERSION}\", not the pin ${TN_P2P_ALLOW_VERSION#v} of this engine copy, so this tick changed nothing; run --p2p-committee auto from the scripts checkout to refresh the copy, or --p2p-committee on by hand."
+        fw_error "The installed tn-p2p-allow-sync reports \"${FW_AUTO_TOOL_VERSION}\", not the pin ${TN_P2P_ALLOW_VERSION#v} of this engine copy, so this tick changed nothing; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee auto"
         rc=1
     else
         name="$(fw_auto_status_name "$st")"
@@ -3033,11 +3035,13 @@ fw_committee_tick() {
 # then the engine copy (fw_auto_engine_install), the record of this checkout
 # for its messages (fw_auto_checkout_record), the runner, its --check and
 # the units (fw_auto_units_install), which run tick every 30 minutes; the host
-# baseline is refreshed when the copy or the runner changed. One summary line
-# ends the run. rc 0 reconciled, the copy and the timer installed; 1 refused
-# (no VALIDATOR_ADDRESS, or one that is not an address: nothing changed), the
-# status unreadable, or the copy or the timer not installed (said); 2 and 3 as
-# on and off (2 also an older library).
+# baseline is refreshed when the copy or the runner changed. Then the installed
+# tool is held to the pin (fw_auto_tool_mismatch), since a tick that wants on
+# refuses any other version. One summary line ends the run. rc 0 reconciled,
+# the copy and the timer installed; 1 refused (no VALIDATOR_ADDRESS, or one
+# that is not an address: nothing changed), the status unreadable, the copy or
+# the timer not installed, or the installed tool not the pin (said); 2 and 3 as
+# on and off (2 also an older library), also when the tool is not the pin.
 fw_committee_auto() {
     local rc=0 timer_word="not installed"
     FW_AUTO_ENGINE_WORD="not installed"
@@ -3052,6 +3056,10 @@ fw_committee_auto() {
     fi
     if [[ "$FW_AUTO_ENGINE_CHANGED" == "true" || "$FW_AUTO_RUNNER_CHANGED" == "true" ]]; then
         fw_baseline_refresh
+    fi
+    if fw_auto_tool_mismatch; then
+        fw_error "The installed tn-p2p-allow-sync reports \"${FW_AUTO_TOOL_VERSION}\", not the pin ${TN_P2P_ALLOW_VERSION#v}, so the timer's runs will not turn P2P committee mode on or resync it until the tool is the pinned version; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee auto"
+        [[ "$rc" -ne 0 ]] || rc=1
     fi
     if [[ "$rc" -eq 0 ]]; then
         print_ok "P2P committee auto: registry status ${FW_AUTO_NAME}; mode ${FW_AUTO_MODE_WORD}; engine ${FW_AUTO_ENGINE_WORD}; timer ${timer_word}; exit ${rc}"
@@ -5461,11 +5469,11 @@ main() {
     # --p2p-committee VERB: each verb takes the update lock itself, and its exit
     # code is the run's (on: 0 on, 1 refused, 2 undone or an older library, 3
     # partial; off: 0, 1, 3; auto: 0 reconciled and the timer installed, 1
-    # refused, the status unreadable or the timer not installed, 2 and 3 as on
-    # and off; sync: 0 fresh, 1 refused, 2 failed or an older
-    # library, 3 stale or busy, 4 synced with the saved floor, which keeps
-    # addresses until --accept-floor-shrink, 5 refused because an off did not
-    # finish; status: 0).
+    # refused, the status unreadable, the timer not installed or the installed
+    # tool not the pin, 2 and 3 as on and off; sync: 0 fresh, 1 refused, 2
+    # failed or an older library, 3 stale or busy, 4 synced with the saved
+    # floor, which keeps addresses until --accept-floor-shrink, 5 refused
+    # because an off did not finish; status: 0).
     if [[ "$committee" == "true" ]]; then
         check_root
         fw_load_network || exit 1
