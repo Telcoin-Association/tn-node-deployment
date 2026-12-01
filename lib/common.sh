@@ -36,7 +36,9 @@ readonly MAINNET_EXPLORER="https://telscan.io"
 # 0 each of them refuses before anything on the host changes. It was flipped to 1
 # for the launch, in the same change that pins the mainnet chain configs
 # (tn_chain_config_pin), the mainnet bootstrap servers
-# (MAINNET_BOOTSTRAP_SERVERS_SHA256) and the worker gateway (lib/gateway.sh
+# (MAINNET_BOOTSTRAP_SERVERS_SHA256), the trusted nodes
+# (MAINNET_TRUSTED_NODES_SHA256), the genesis validators' peer map
+# (MAINNET_COMMITTEE_PEERS_SHA256) and the worker gateway (lib/gateway.sh
 # GW_MAINNET_IMAGE_PIN with GW_MAINNET_PIN_RELEASE), and sets
 # MIN_SOURCE_VERSION_MAINNET, all from telcoin-network v1.0.0.
 # ui/test_mainnet_flag.py fails when this is 1 and any of them is empty.
@@ -4123,7 +4125,7 @@ ensure_chain_configs_available() {
     elif [[ -n "$tag" ]]; then
         dir="$(tn_chain_configs_dir "$net")"
         if [[ ! -e "${source_dir}/.git" ]] \
-            && ! { tn_chain_configs_check "$dir" "$net" && tn_bootstrap_servers_check "$dir" "$net"; } 2>/dev/null; then
+            && ! { tn_chain_configs_check "$dir" "$net" && tn_chain_config_extras_check "$dir" "$net"; } 2>/dev/null; then
             _tn_chain_configs_dest_ok "$dir" "$fn" || return $?
             _tn_chain_configs_clone_target "$source_dir" "$fn" || return 1
             _tn_chain_configs_consent "$source_dir" || return 0
@@ -8091,6 +8093,41 @@ readonly MAINNET_PARAMETERS_SHA256="ef669af21abaf85ef0e91d966e8f6c8d88632d6f60a5
 # A mainnet tag that carries the file while this pin is empty is refused.
 readonly TESTNET_BOOTSTRAP_SERVERS_SHA256=""
 readonly MAINNET_BOOTSTRAP_SERVERS_SHA256="0a91877fe8ab695e7143bfa0a15c3b4e21bdb2f757cc840e55b71e7e96e7c1bd"
+# The trusted nodes: chain-configs/<network>/trusted_nodes.yaml at the
+# network's chain-config tag, the nodes telcoin-network publishes for the
+# network's nodes to trust. Pinned like bootstrap_servers.yaml: with a pin the
+# file is read, checked and installed with the chain configs; a tag with the
+# file and no pin, or a pin and a tag without the file, refuses the install
+# (tn_chain_configs_from_tag).
+# Testnet: empty while the tag carries no such file, as
+# network-gated: testnet tag history; TESTNET_TRUSTED_NODES_SHA256 is read on testnet only
+# v0.16.0-adiri does. A tag move that carries it sets the pin in the same
+# change, from
+#   git show <tag>:chain-configs/testnet/trusted_nodes.yaml | sha256sum
+# Mainnet: the file at MAINNET_CHAIN_CONFIGS_TAG, which carries it, from
+#   git show <tag>:chain-configs/mainnet/trusted_nodes.yaml | sha256sum
+# A mainnet tag that carries the file while this pin is empty is refused.
+readonly TESTNET_TRUSTED_NODES_SHA256=""
+readonly MAINNET_TRUSTED_NODES_SHA256="4c0344aa4c6dc2ab407d329f77850e10408df8548d952828076e1607aab91959"
+# The genesis validators' peer map: chain-configs/<network>/committee_peers.yaml
+# at the network's chain-config tag, a peers map of the network addresses and
+# keys of the genesis validators. Pinned like bootstrap_servers.yaml: with a pin
+# the file is read, checked and installed with the chain configs; a tag with
+# the file and no pin, or a pin and a tag without the file, refuses the install
+# (tn_chain_configs_from_tag).
+# Testnet: empty while the tag carries no such file, as
+# network-gated: testnet tag history; TESTNET_COMMITTEE_PEERS_SHA256 is read on testnet only
+# v0.16.0-adiri does. A tag move that carries it sets the pin in the same
+# change, from
+#   git show <tag>:chain-configs/testnet/committee_peers.yaml | sha256sum
+# Mainnet: the file at MAINNET_CHAIN_CONFIGS_TAG, which carries it, from
+#   git show <tag>:chain-configs/mainnet/committee_peers.yaml | sha256sum
+# A mainnet tag that carries the file while this pin is empty is refused.
+readonly TESTNET_COMMITTEE_PEERS_SHA256=""
+readonly MAINNET_COMMITTEE_PEERS_SHA256="5e1115cce3927dbf6edaae14e722589b267cedba78945538912ef9733d606071"
+# The optional files of a network's chain-config set, in set order: each is
+# part of the set while the network pins it (tn_chain_config_extra_pin).
+readonly TN_CHAIN_CONFIG_EXTRAS="bootstrap_servers.yaml trusted_nodes.yaml committee_peers.yaml"
 
 # tn_chain_config_pin NETWORK FILE -- the pinned sha256 of FILE (genesis.yaml,
 # committee.yaml or parameters.yaml) for NETWORK: one hash, or several
@@ -8134,18 +8171,64 @@ tn_bootstrap_servers_pin() {
     return 0
 }
 
-# tn_bootstrap_servers_check DIR NETWORK [progress-fn] [NAME-PREFIX [NAME-SUFFIX]]
-# -- compare DIR/bootstrap_servers.yaml with NETWORK's pin (tn_bootstrap_servers_pin)
-# the way tn_chain_configs_check compares the other three, with the same messages
-# and naming. rc 0 when NETWORK pins none (nothing to check) or the file is a
-# regular file (not a symlink) with the pinned sha256; rc 1 otherwise.
-tn_bootstrap_servers_check() {
-    local dir="${1:-}" net="${2:-}" fn="${3:-}" pre="${1:-}/" suf="" f=bootstrap_servers.yaml want got
-    if [[ $# -ge 4 ]]; then
-        pre="$4"
-        suf="${5:-}"
+# tn_trusted_nodes_pin NETWORK -- the pinned sha256 of trusted_nodes.yaml at
+# NETWORK's chain-config tag (TESTNET_TRUSTED_NODES_SHA256,
+# MAINNET_TRUSTED_NODES_SHA256), as tn_bootstrap_servers_pin gives its file's:
+# rc 0 on testnet and mainnet, printing the pin, or nothing while the network's
+# tag carries no such file; rc 1 on devnet and any other network, whose
+# trusted_nodes.yaml is never read.
+tn_trusted_nodes_pin() {
+    case "${1:-}" in
+        testnet) [[ -z "$TESTNET_TRUSTED_NODES_SHA256" ]] || printf '%s\n' "$TESTNET_TRUSTED_NODES_SHA256" ;;
+        mainnet) [[ -z "$MAINNET_TRUSTED_NODES_SHA256" ]] || printf '%s\n' "$MAINNET_TRUSTED_NODES_SHA256" ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+# tn_committee_peers_pin NETWORK -- the pinned sha256 of committee_peers.yaml at
+# NETWORK's chain-config tag (TESTNET_COMMITTEE_PEERS_SHA256,
+# MAINNET_COMMITTEE_PEERS_SHA256), as tn_bootstrap_servers_pin gives its file's:
+# rc 0 on testnet and mainnet, printing the pin, or nothing while the network's
+# tag carries no such file; rc 1 on devnet and any other network, whose
+# committee_peers.yaml is never read.
+tn_committee_peers_pin() {
+    case "${1:-}" in
+        testnet) [[ -z "$TESTNET_COMMITTEE_PEERS_SHA256" ]] || printf '%s\n' "$TESTNET_COMMITTEE_PEERS_SHA256" ;;
+        mainnet) [[ -z "$MAINNET_COMMITTEE_PEERS_SHA256" ]] || printf '%s\n' "$MAINNET_COMMITTEE_PEERS_SHA256" ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+# tn_chain_config_extra_pin NETWORK FILE -- the pin of FILE, one of
+# TN_CHAIN_CONFIG_EXTRAS, for NETWORK, from the file's own pin function
+# (tn_bootstrap_servers_pin, tn_trusted_nodes_pin, tn_committee_peers_pin),
+# whose output and rc it passes on; every reader of the set goes through here,
+# so a test that replaces one of those functions changes the whole set. rc 1
+# for any other FILE.
+tn_chain_config_extra_pin() {
+    case "${2:-}" in
+        bootstrap_servers.yaml) tn_bootstrap_servers_pin "${1:-}" ;;
+        trusted_nodes.yaml)     tn_trusted_nodes_pin "${1:-}" ;;
+        committee_peers.yaml)   tn_committee_peers_pin "${1:-}" ;;
+        *) return 1 ;;
+    esac
+}
+
+# tn_chain_config_extra_check DIR NETWORK FILE [progress-fn] [NAME-PREFIX [NAME-SUFFIX]]
+# -- compare DIR/FILE, one of TN_CHAIN_CONFIG_EXTRAS, with NETWORK's pin for it
+# (tn_chain_config_extra_pin) the way tn_chain_configs_check compares the other
+# three, with the same messages and naming. rc 0 when NETWORK pins none for FILE
+# (nothing to check) or the file is a regular file (not a symlink) with the
+# pinned sha256; rc 1 otherwise.
+tn_chain_config_extra_check() {
+    local dir="${1:-}" net="${2:-}" f="${3:-}" fn="${4:-}" pre="${1:-}/" suf="" want got
+    if [[ $# -ge 5 ]]; then
+        pre="$5"
+        suf="${6:-}"
     fi
-    want="$(tn_bootstrap_servers_pin "$net")" || return 0
+    want="$(tn_chain_config_extra_pin "$net" "$f")" || return 0
     [[ -n "$want" ]] || return 0
     if [[ -L "${dir}/${f}" || ! -f "${dir}/${f}" ]]; then
         _tn_guard_say warn "${pre}${f}${suf} is missing or not a regular file." "$fn"
@@ -8160,12 +8243,47 @@ tn_bootstrap_servers_check() {
     return 0
 }
 
+# tn_bootstrap_servers_check DIR NETWORK [progress-fn] [NAME-PREFIX [NAME-SUFFIX]]
+# -- tn_chain_config_extra_check for DIR/bootstrap_servers.yaml: the same
+# arguments after the file, the same messages and rc.
+tn_bootstrap_servers_check() {
+    tn_chain_config_extra_check "${1:-}" "${2:-}" bootstrap_servers.yaml "${@:3}"
+}
+
+# tn_chain_config_extras_check DIR NETWORK [progress-fn] [NAME-PREFIX [NAME-SUFFIX]]
+# -- tn_chain_config_extra_check for each file of TN_CHAIN_CONFIG_EXTRAS, every
+# one checked and each failure reported. rc 0 when all pass (a file NETWORK pins
+# none for passes), 1 when any fails.
+tn_chain_config_extras_check() {
+    local f bad=0
+    for f in $TN_CHAIN_CONFIG_EXTRAS; do
+        tn_chain_config_extra_check "${1:-}" "${2:-}" "$f" "${@:3}" || bad=1
+    done
+    return "$bad"
+}
+
+# _tn_chain_configs_unpinned_extras NETWORK -- the files of TN_CHAIN_CONFIG_EXTRAS
+# NETWORK pins no sha256 for (an empty pin, or none at all: devnet and any other
+# network), one name a line, in set order. rc 0.
+_tn_chain_configs_unpinned_extras() {
+    local f
+    for f in $TN_CHAIN_CONFIG_EXTRAS; do
+        [[ -n "$(tn_chain_config_extra_pin "${1:-}" "$f" 2>/dev/null)" ]] || printf '%s\n' "$f"
+    done
+    return 0
+}
+
 # _tn_chain_configs_files NETWORK -- the files of NETWORK's pinned chain-config
 # set, one name a line: genesis.yaml, committee.yaml and parameters.yaml, then
-# bootstrap_servers.yaml when NETWORK pins one (tn_bootstrap_servers_pin).
+# each of TN_CHAIN_CONFIG_EXTRAS (bootstrap_servers.yaml, trusted_nodes.yaml,
+# committee_peers.yaml, in that order) that NETWORK pins
+# (tn_chain_config_extra_pin).
 _tn_chain_configs_files() {
+    local f
     printf '%s\n' genesis.yaml committee.yaml parameters.yaml
-    [[ -z "$(tn_bootstrap_servers_pin "${1:-}" 2>/dev/null)" ]] || printf '%s\n' bootstrap_servers.yaml
+    for f in $TN_CHAIN_CONFIG_EXTRAS; do
+        [[ -z "$(tn_chain_config_extra_pin "${1:-}" "$f" 2>/dev/null)" ]] || printf '%s\n' "$f"
+    done
     return 0
 }
 
@@ -8258,27 +8376,29 @@ tn_chain_configs_dir() {
 # warning names git's reason). A ref lookup that git cannot answer (it cannot
 # read the repository: another account's .git, a broken gitfile) refuses. A
 # local refs/tags/TAG is never moved. Every git command runs through
-# _tn_chain_configs_git. The three files go to a private staging directory
+# _tn_chain_configs_git. The files go to a private staging directory
 # (_tn_chain_configs_stage, removed on every path) and are checked against the
 # pins before anything is installed: the two directories root:root 0755
 # (_tn_root_layout_dir), each file root 0644 (tn_write_root_file), then the
 # destination is checked again. HEAD, the index, the working tree and the
 # submodules of DIR are never touched (no checkout, pull, reset or submodule
-# command). Messages go through _tn_guard_say. A network that pins a
-# bootstrap_servers.yaml (tn_bootstrap_servers_pin) has it as a fourth file of
-# the set (_tn_chain_configs_files), read, checked (tn_bootstrap_servers_check)
-# and installed with the three; on testnet with no such pin, a tag that carries
-# chain-configs/testnet/bootstrap_servers.yaml is refused. rc 0 the pinned
+# command). Messages go through _tn_guard_say. Each of bootstrap_servers.yaml,
+# trusted_nodes.yaml and committee_peers.yaml (TN_CHAIN_CONFIG_EXTRAS) that the
+# network pins (tn_chain_config_extra_pin) is a file of the set
+# (_tn_chain_configs_files), read, checked (tn_chain_config_extras_check) and
+# installed with the three; a tag that carries one of them with no pin for it
+# is refused, after one git ls-tree over every unpinned one. rc 0 the pinned
 # files are in place; 1 refused: NETWORK has no tag, the destination or its
 # parent is a symlink or not a directory, DIR is a symlink, owned by another
 # account or not readable by git, the files do not match the pins, or the tag
-# carries a bootstrap_servers.yaml these scripts pin no sha256 for (the
+# carries one of those three files these scripts pin no sha256 for (the
 # destination is untouched); 2 failed: an entry in the destination is in the way, DIR is not a
 # git checkout, the tag is neither on origin nor in the checkout, a file is
 # missing at the tag or cannot be read (a partial clone's blob is not fetched
 # for it), or the install failed.
 tn_chain_configs_from_tag() {
-    local dir="${1:-}" net="${2:-}" fn="${3:-}" tag dest ref="" stage f rc=0 out="" why="" grc fetched=0 bpin bad
+    local dir="${1:-}" net="${2:-}" fn="${3:-}" tag dest ref="" stage f rc=0 out="" why="" grc fetched=0 unpinned bad
+    local -a paths=()
     while [[ "$dir" == */ && "$dir" != / ]]; do dir="${dir%/}"; done
     tag="$(tn_chain_configs_tag "$net")"
     if [[ -z "$tag" ]]; then
@@ -8287,7 +8407,7 @@ tn_chain_configs_from_tag() {
     fi
     dest="$(tn_chain_configs_dir "$net")"
     _tn_chain_configs_dest_ok "$dest" "$fn" || return $?
-    if tn_chain_configs_check "$dest" "$net" 2>/dev/null && tn_bootstrap_servers_check "$dest" "$net" 2>/dev/null; then
+    if tn_chain_configs_check "$dest" "$net" 2>/dev/null && tn_chain_config_extras_check "$dest" "$net" 2>/dev/null; then
         _tn_guard_say log "The pinned ${net} chain configs are already in ${dest}." "$fn"
         _tn_chain_configs_in_place "$dest" && return 0
         # The right files with another owner or mode: they are installed again
@@ -8355,19 +8475,30 @@ tn_chain_configs_from_tag() {
             break
         fi
     done
-    # A tag that keeps its bootstrap servers in a file no pin covers, on any
-    # network (an empty pin, or none at all: rc 1): its committee.yaml names
-    # none, so a node set up from it would dial no one.
-    bpin="$(tn_bootstrap_servers_pin "$net" 2>/dev/null)" || bpin=""
-    if [[ $rc -eq 0 && -n "$ref" && -z "$bpin" ]] \
-        && [[ -n "$(_tn_chain_configs_git "$dir" ls-tree --name-only "$ref" -- "chain-configs/${net}/bootstrap_servers.yaml" 2>/dev/null)" ]]; then
-        _tn_guard_say warn "${tag} carries chain-configs/${net}/bootstrap_servers.yaml, but these scripts pin no sha256 for it; nothing was installed." "$fn"
-        rc=1
+    # A tag that carries one of the optional files (TN_CHAIN_CONFIG_EXTRAS) with
+    # no pin for it, on any network (an empty pin, or none at all: rc 1), is
+    # refused: each pin says what its tag carries. A tag that keeps its
+    # bootstrap servers in a file no pin covers names none in committee.yaml, so
+    # a node set up from it would dial no one; a forgotten trusted_nodes.yaml or
+    # committee_peers.yaml pin would drop that file without a word. One ls-tree
+    # lists every unpinned one the tag holds, and the first it prints is named;
+    # none is run when every one is pinned.
+    unpinned="$(_tn_chain_configs_unpinned_extras "$net")"
+    if [[ $rc -eq 0 && -n "$ref" && -n "$unpinned" ]]; then
+        for f in $unpinned; do
+            paths+=("chain-configs/${net}/${f}")
+        done
+        out="$(_tn_chain_configs_git "$dir" ls-tree --name-only "$ref" -- "${paths[@]}" 2>/dev/null)" || true
+        out="${out%%$'\n'*}"
+        if [[ -n "$out" ]]; then
+            _tn_guard_say warn "${tag} carries ${out}, but these scripts pin no sha256 for it; nothing was installed." "$fn"
+            rc=1
+        fi
     fi
     if [[ $rc -eq 0 && -n "$ref" ]]; then
         bad=0
         tn_chain_configs_check "$stage" "$net" "$fn" "chain-configs/${net}/" " at ${tag}" || bad=1
-        tn_bootstrap_servers_check "$stage" "$net" "$fn" "chain-configs/${net}/" " at ${tag}" || bad=1
+        tn_chain_config_extras_check "$stage" "$net" "$fn" "chain-configs/${net}/" " at ${tag}" || bad=1
         if [[ $bad -ne 0 ]]; then
             _tn_guard_say warn "The ${net} chain configs at ${tag} do not match the pins; nothing was installed." "$fn"
             rc=1
@@ -8379,7 +8510,7 @@ tn_chain_configs_from_tag() {
         fi
     elif [[ $rc -eq 0 ]]; then
         if ! tn_chain_configs_check "$stage" "$net" "$fn" "${dest}/" \
-            || ! tn_bootstrap_servers_check "$stage" "$net" "$fn" "${dest}/"; then
+            || ! tn_chain_config_extras_check "$stage" "$net" "$fn" "${dest}/"; then
             _tn_guard_say warn "The ${net} chain configs in ${dest} changed while they were read; nothing was installed." "$fn"
             rc=1
         elif ! _tn_chain_configs_install "$stage" "$dest" "$net" "$fn"; then
@@ -8407,7 +8538,7 @@ _tn_chain_configs_install() {
     for f in $(_tn_chain_configs_files "$net"); do
         tn_write_root_file "${dest}/${f}" 0644 < "${stage}/${f}" || return 1
     done
-    tn_chain_configs_check "$dest" "$net" "$fn" && tn_bootstrap_servers_check "$dest" "$net" "$fn"
+    tn_chain_configs_check "$dest" "$net" "$fn" && tn_chain_config_extras_check "$dest" "$net" "$fn"
 }
 
 # _tn_chain_configs_dest_ok DEST [progress-fn] -- rc 0 when the chain configs

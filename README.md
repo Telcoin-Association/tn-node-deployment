@@ -2354,6 +2354,7 @@ Full release note: [CHANGELOG/scripts-v2.2.0.md](CHANGELOG/scripts-v2.2.0.md).
 
 ### lib/common.sh v2.2.6 — bootstrap_servers.yaml joins the pinned testnet chain configs
 `TESTNET_BOOTSTRAP_SERVERS_SHA256`, empty while the tag is `v0.16.0-adiri`, says whether the tag carries `chain-configs/testnet/bootstrap_servers.yaml`. With a pin the file is read, checked and installed with the three other chain configs; without one, a tag that carries it is refused. Each fetch runs one more read-only `git ls-tree`. Mainnet's file is never read.
+`trusted_nodes.yaml` and `committee_peers.yaml` later joined the set under the same rule (#105): `TESTNET_TRUSTED_NODES_SHA256` and `TESTNET_COMMITTEE_PEERS_SHA256` are empty while the testnet tag carries neither file, `MAINNET_TRUSTED_NODES_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256` are the sha256 of the two files at `v1.0.0`, and the one `git ls-tree` lists every one of the three files that is not pinned.
 Full release note: [CHANGELOG/scripts-v2.2.0.md](CHANGELOG/scripts-v2.2.0.md).
 
 ### install-caddy v2.2.1 — the mainnet gate names the chain it found and checks the public RPC's chain
@@ -2686,7 +2687,8 @@ See [Private alerts](#private-alerts-every-network) and
 - `readonly TN_MAINNET_ENABLED=0` gates mainnet (`tn_mainnet_enabled`). While it is 0 the network
   menu loops on "Mainnet has not launched yet." and a `--json` setup on mainnet is refused before
   anything changes; the release that pins the mainnet chain configs flips it (#45). That release
-  also sets `MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MIN_SOURCE_VERSION_MAINNET` and the worker-gateway
+  also sets `MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MAINNET_TRUSTED_NODES_SHA256`,
+  `MAINNET_COMMITTEE_PEERS_SHA256` (#105), `MIN_SOURCE_VERSION_MAINNET` and the worker-gateway
   pin in `lib/gateway.sh`; `ui/test_mainnet_flag.py` fails when the flag is 1 and any is empty (#93).
 - `tn_ref_min_check`, the release floor, now runs on update and image-change paths too (#51).
 - Each network has its own image package (#46): `TN_MAINNET_IMAGE_REPO` is

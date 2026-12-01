@@ -86,7 +86,12 @@ first mainnet release; the older `scripts-v2.2.0` still has 0 and no mainnet pin
 `tools/check-gateway-pin.sh` checks the gateway pin against the signed release). The
 bootstrap-servers pin is required because
 `chain-configs/mainnet/bootstrap_servers.yaml` exists upstream, so the `v1.0.0` tag carries it and
-`tn_chain_configs_from_tag` refuses a mainnet install without the pin. Before moving these pins
+`tn_chain_configs_from_tag` refuses a mainnet install without the pin.
+`MAINNET_TRUSTED_NODES_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256` are required for the same
+reason and hold the sha256 of `chain-configs/mainnet/trusted_nodes.yaml` and
+`chain-configs/mainnet/committee_peers.yaml` at `v1.0.0`: the tag carries both, a tag that
+carries either with no pin is refused, and `ui/test_mainnet_flag.py` checks them with the others.
+Before moving these pins
 to a later release, run its tarball's binary through `tn_release_version_ok "$(telcoin-network --version)" mainnet <tag>`
 and its image through `tn_docker_image_network_ok mainnet <image@sha256:...>`: the node always
 prints `Build Features: `, empty on a feature-free build, and `tools/tests/release_fetch_test.sh`
@@ -173,6 +178,15 @@ a pull to the testnet or mainnet path; devnet, which has no pins, still pulls.
   (`setup_default_bootstrap_peers`), because the scripts start the node without `--chain`, the only
   way the node reads it. `MAINNET_BOOTSTRAP_SERVERS_SHA256` is the sha256 of
   `chain-configs/mainnet/bootstrap_servers.yaml` at `v1.0.0`, which carries the file.
+- `TESTNET_TRUSTED_NODES_SHA256` and `TESTNET_COMMITTEE_PEERS_SHA256` move with them the same way:
+  each is empty while the tag carries no `chain-configs/testnet/trusted_nodes.yaml` or
+  `chain-configs/testnet/committee_peers.yaml` (`v0.16.0-adiri` carries neither) and is the
+  sha256 of the file at a tag that carries it. With a pin the file is read, checked and installed
+  with the others (`TN_CHAIN_CONFIG_EXTRAS`, `tn_chain_config_extra_pin`); a tag that carries it
+  with no pin, or a pin with a tag that does not, is refused. One read-only `git ls-tree` per
+  fetch lists every one of the three optional files that is not pinned. Their mainnet pins,
+  `MAINNET_TRUSTED_NODES_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256`, are the sha256 of the
+  two files at `v1.0.0`, which carries both.
 - A pin may list several hashes, space-separated; any of them passes
   (`tn_chain_config_pin_ok`), and the first is the file at the tag. `TESTNET_COMMITTEE_SHA256`
   lists the `committee.yaml` of `v0.16.0-adiri`, which names the five bootstrap servers, and the
