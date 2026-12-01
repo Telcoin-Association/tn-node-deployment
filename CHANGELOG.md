@@ -37,7 +37,8 @@ set, counts an advertisement other than the gateway's `https` URL behind a mainn
 issue, and warns a staked mainnet validator whose admission mode is not closed.
 
 ### --p2p-committee auto follows the ConsensusRegistry, November 2026 -- firewall-setup 2.3.0, remove-node 2.2.1, update-scripts 2.2.1
-Not yet in a scripts release.
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
 `firewall-setup.sh --p2p-committee auto` reads the validator's status from the ConsensusRegistry
 (`node_stake_status` on the `VALIDATOR_ADDRESS` of `.node-meta`, through the local RPC) and runs
 `on` (PendingActivation, Active, PendingExit) or `off` (every other status, and no ConsensusNFT)
@@ -46,13 +47,22 @@ release keys under `/usr/local/libexec/telcoin/tn-p2p-committee-engine`, the run
 `/usr/local/libexec/telcoin/tn-p2p-committee-auto` and `telcoin-p2p-committee.timer`, which runs
 the runner as root five minutes after boot and every thirty minutes. The runner checks one rule
 over the copy (root-owned, no group or world write bit, no symlink, up to `/`) and runs the copy's
-`firewall-setup.sh --p2p-committee tick`, which reconciles and records and never installs; the
-checkout is never run as root. A status that cannot be read changes nothing and exits 1; a tick
-that finds `tn-p2p-allow-sync` at a version other than the pin changes nothing and exits 1. `off`
-removes the timer and the copy, `status` ends with `Auto:` and `Engine:` lines from the record in
-`/var/lib/telcoin-p2p-committee/last` and the copy, remove-node removes the units, the runner,
-the copy and that directory with the last node, and update-scripts prints the `auto` line when
-the script or a `lib/` file changed under an installed timer (this repository's #85).
+`firewall-setup.sh --p2p-committee tick`, which reconciles and records as `auto` does and never
+installs the copy, the runner or the units; the timer never runs the checkout. A status that
+cannot be read leaves the mode as it is and exits 1. A tick that wants `on` while
+`tn-p2p-allow-sync` is at a version other than the copy's pin changes nothing and exits 1
+(`tool-mismatch` in the record); a tick that wants `off` still runs it, and with no tool installed
+the tick's `on` installs the pin. `auto` exits 1 instead of 0 when the installed tool is not the
+pin at its end, with one error line that names both versions. It records the checkout it ran from
+in `/var/lib/telcoin-p2p-committee/checkout`, so the commands a timer run prints name that
+checkout, or `~/telcoin-node-scripts` without a usable record (a path with a character other than
+ASCII letters, digits and `. _ / @ + -` is not recorded, and `auto` says so). An operator's `off`
+removes the timer, the service, the runner, the copy and `/var/lib/telcoin-p2p-committee`, also
+with the mode off already, and then makes the host baseline again when the runner or the copy
+went. `status` ends with an `Auto:` line from the record in that directory's `last` and, with the
+timer installed, an `Engine:` line on the copy; remove-node removes the units, the runner, the
+copy and that directory with the last node, and update-scripts prints the `auto` line when the
+script or a `lib/` file changed under an installed timer (this repository's #85).
 
 ### Default RPC name for a mainnet validator's worker gateway, November 2026 -- setup-node 2.1.7, install-caddy 2.2.2, edit-config 2.2.4, check-node 2.2.2, lib/common 2.2.8
 Not yet in a scripts release; part of the pending note

@@ -9,16 +9,17 @@ may still change.
 So far it holds five fixes for what could cut a mainnet validator off, or stop it, on genesis day,
 a way to generate mainnet keys before the mainnet genesis exists, an RPC URL for a mainnet
 validator's worker gateway from those keys on, a worker gateway that can run for mainnet before
-genesis with checks of its public side, and a Terraform deployment of a validator and its gateway.
+genesis with checks of its public side, a Terraform deployment of a validator and its gateway, and
+a P2P committee mode that follows the validator's status in the ConsensusRegistry.
 Mainnet starts with ten staked validators on a closed subnet that the rest of the network reaches
 through trusted observer hubs, and a validator that cannot be reached at genesis cannot be fixed in
 time.
 
 1. The kill switch opens the P2P ports. `firewall-setup.sh --p2p-committee off` on a host with a
    static source list put the per-source rules back and cut off every committee peer outside
-   that list (see [firewall-setup 2.2.1](#firewall-setup-221)).
+   that list (see [firewall-setup 2.3.0](#firewall-setup-230)).
 2. The allowlist's floor keeps the trusted hubs, and a resync never takes an address out of the
-   floor on its own (see [firewall-setup 2.2.1](#firewall-setup-221)).
+   floor on its own (see [firewall-setup 2.3.0](#firewall-setup-230)).
 3. `committee_peers` is written only from a bootstrap peers map the node will start with (see
    [setup-node 2.1.7](#setup-node-217) and [edit-config 2.2.4](#edit-config-224)).
 4. Setup and edit-config share one shape check for the trusted hubs, which takes IP addresses
@@ -39,6 +40,11 @@ time.
 8. A Terraform deployment for AWS, Google Cloud and Azure builds a validator host and its
    worker-gateway host; it is not shipped to hosts, and its hosts need this release from the
    installer (see [Terraform deployment](#terraform-deployment); OPERATOR.md section 2.13).
+9. `firewall-setup.sh --p2p-committee auto` turns a validator's P2P committee mode on or off to
+   match its status in the ConsensusRegistry, and installs a timer that does it again every
+   thirty minutes from a root-owned copy of the script (see
+   [firewall-setup 2.3.0](#firewall-setup-230), [remove-node 2.2.1](#remove-node-221) and
+   [update-scripts 2.2.1](#update-scripts-221); OPERATOR.md section 2.10).
 
 Nothing here enables mainnet: `TN_MAINNET_ENABLED` stays 0, and finalize, the interactive install
 and the Node Manager UI stay refused on mainnet. The mainnet gateway pin is a placeholder that the
@@ -46,13 +52,15 @@ release enabling mainnet must replace with a mainnet release.
 
 | Component | Version |
 |---|---|
-| firewall-setup | 2.2.1 |
+| firewall-setup | 2.3.0 |
 | setup-node | 2.1.7 |
 | edit-config | 2.2.4 |
 | check-node | 2.2.2 |
 | install-caddy | 2.2.2 |
 | setup-gateway | 2.3.0 |
 | migrate-node-naming | 2.0.1 |
+| remove-node | 2.2.1 |
+| update-scripts | 2.2.1 |
 | lib/common (`COMMON_VERSION`) | 2.2.8 |
 | lib/gateway (`GATEWAY_VERSION`) | 2.3.0 |
 
@@ -61,8 +69,28 @@ need lib/common 2.2.8, which the release installs with them.
 
 ## What changed
 
-### firewall-setup 2.2.1
+### firewall-setup 2.3.0
 
+- New `--p2p-committee auto`: P2P committee mode follows the validator's status in the ConsensusRegistry (OPERATOR.md section 2.10).
+  `auto` reads that status (`node_stake_status` on the `VALIDATOR_ADDRESS` of `.node-meta`, over the local RPC) and runs `on` for PendingActivation, Active and PendingExit, and `off` for every other status and for an address that holds no ConsensusNFT; `on` resyncs a mode that is on already, and its `off` does nothing when the mode is off already and nothing of the allowlist is left (its units, `/var/lib/telcoin-p2p-allow`, the tool or its nftables table); with a leftover it finishes the removal as `off` does, which opens the P2P ports to every source.
+  It then installs a root-owned engine copy of `firewall-setup.sh`, `lib/*.sh`, `lib/*.env` and `lib/release-keys/*.asc` under `/usr/local/libexec/telcoin/tn-p2p-committee-engine` (a copy with the same bytes is left as it is), the runner `/usr/local/libexec/telcoin/tn-p2p-committee-auto`, `telcoin-p2p-committee.service`, which runs the runner as root, and `telcoin-p2p-committee.timer`, which starts the service five minutes after boot and thirty minutes after each run.
+  The host baseline is made again when the copy or the runner changed.
+  The timer never runs the scripts checkout, only the root-owned copy, so the checkout's owner does not matter to the timer's runs.
+  The runner checks one rule before it runs the copy: the copy's directory and each parent up to `/` are real directories owned by root with no group or world write bit, and nothing in the copy is a symbolic link, owned by another user, or group- or world-writable.
+  A copy that fails is not run, and the runner prints one line that names the path; `auto` runs the same check before it writes the units, and installs no timer when the check fails.
+  A timer that an earlier `auto` installed stays, and the runner refuses each of its runs until the check passes.
+  A copy that passes runs `firewall-setup.sh --p2p-committee tick`, the new verb of the timer's runs: it reads the status and runs `on` or `off` as `auto` does, and never installs the copy, the runner or the units.
+  A tick that wants `on` while the installed `tn-p2p-allow-sync` is another version than the copy pins changes nothing and exits 1, since its `on` would replace that tool with the copy's pin at every run; a tick that wants `off` still runs it, and with no tool installed, `on` installs the pinned one, as at an activation.
+  A status that cannot be read leaves the mode as it is (exit 1), and the next run tries again; `auto` still installs the copy and the timer.
+  Without a usable `VALIDATOR_ADDRESS` (none, one set twice, or one that is not an address), `auto` and a tick refuse with exit 1 and change nothing.
+  Each run that asks the registry replaces `/var/lib/telcoin-p2p-committee/last` with one line: the time, the registry status, what it did (`on`, `off`, `none` or `tool-mismatch`) and the exit status.
+  `auto` also writes the checkout it ran from to `/var/lib/telcoin-p2p-committee/checkout`, so the commands a timer run prints name that checkout instead of the engine copy, or `~/telcoin-node-scripts` when there is no usable record.
+  A path with a character other than ASCII letters, digits and `. _ / @ + -`, or longer than 1024 characters, is not recorded: `auto` removes an older record and says so.
+  The engine copy takes the record only from a one-line regular file in a directory that is root-owned up to `/`, and uses it only in the commands it prints.
+  At its end `auto` checks the installed tool against the pin: another version (an older tool left by a failed download, for example) is one error line that names both versions and the rerun, and the exit status is 1 where it would have been 0, because the timer's runs will not turn the mode on or resync it until the tool is the pin.
+  An operator's `--p2p-committee off` removes the timer, the service, the runner, the copy and `/var/lib/telcoin-p2p-committee`, so the `off` holds until `auto` runs again; the `off` that `auto` or a tick runs keeps them.
+  With the mode off already, `off` still removes them, and makes the host baseline again when the runner or the copy went.
+  `--p2p-committee status` ends with an `Auto:` line (the timer, and the last run's time, registry status, mode and exit status; after a tick that refused for the tool, `mode tool-mismatch, exit 1`) and, while the timer is installed, an `Engine:` line that says whether the copy is installed and matches this checkout's files.
 - Fix for validators in P2P committee mode with a static source list.
   `--p2p-committee off`, the kill switch, turned `P2P_ALLOW_FROM` back into per-source `ufw` rules and deleted the open rule, so every committee peer outside that list lost the P2P ports (seen on ufw and nftables: 3 of 3 datagrams before `off`, 0 of 3 after).
   `off` now opens the P2P ports to every source behind the new-flow limit, whatever the list holds and whether or not the ports took only that list before committee mode.
@@ -201,6 +229,17 @@ need lib/common 2.2.8, which the release installs with them.
 - A P2P source list the kill switch set aside (`P2P_PER_SOURCE=off`) is not applied when the migration opens the P2P ports: both ports open to every source, as `firewall-setup.sh` leaves them.
 - The allowlist resync after the migration names the command that works in each state: `--p2p-committee sync --accept-floor-shrink` when the floor kept addresses the files no longer hold (`sync` exit 4), `--p2p-committee off` when an `off` did not finish (exit 5), else `--p2p-committee sync`.
 
+### remove-node 2.2.1
+
+- The removal of the last node also removes what `firewall-setup.sh --p2p-committee auto` installed: `telcoin-p2p-committee.timer` (stopped first) and `telcoin-p2p-committee.service`, the runner `/usr/local/libexec/telcoin/tn-p2p-committee-auto`, the engine copy `/usr/local/libexec/telcoin/tn-p2p-committee-engine` and `/var/lib/telcoin-p2p-committee`.
+  Nothing is removed through a symbolic link: a symlinked record directory is left in place with a warning.
+  The leftovers menu lists each of them on a line of its own, except the service, which the timer's line names.
+
+### update-scripts 2.2.1
+
+- When `firewall-setup.sh` or any `lib/` file changed and `telcoin-p2p-committee.timer` is installed, an update prints the command that brings the engine copy up to date: `sudo bash <dir>/firewall-setup.sh --p2p-committee auto`.
+  The timer runs that root-owned copy, so a new script or library reaches it only when `auto` runs again.
+
 ### lib/common 2.2.8
 
 - New `tn_committee_peers_check DATA_DIR MAP`: rc 0 when every validator under `authorities` in `DATA_DIR/genesis/committee.yaml` is a key of the top-level map of the peers map MAP (YAML in block or flow style, JSON included) and MAP's entry for this node, if it has one, carries the primary and worker network keys of `DATA_DIR/node-info.yaml`; else rc 1 with one line that names the gap (a count and the first three keys), the entry, the line it does not read, or why the check could not run.
@@ -263,6 +302,14 @@ need lib/common 2.2.8, which the release installs with them.
 | `firewall-setup.sh --p2p-committee sync --accept-floor-shrink` | Captures a smaller floor on purpose, for a hub taken out of the trusted nodes map; no script passes it for you |
 | `firewall-setup.sh --p2p-committee sync` exit 4 | Synced with the floor it had, because a new capture would drop addresses |
 | `firewall-setup.sh --p2p-committee sync` exit 5 | Refused because an `off` did not finish; a rerun of `off` finishes it |
+| `firewall-setup.sh --p2p-committee auto` | Turns P2P committee mode on or off to match the validator's ConsensusRegistry status, then installs the engine copy, the runner and the timer; `scripts-v2.2.0` took `on`, `off`, `sync` and `status` only |
+| `firewall-setup.sh --p2p-committee tick` | What the timer's runner runs from the engine copy: the status read and the `on` or `off` of `auto`, with no install of the copy, the runner or the units |
+| `firewall-setup.sh --p2p-committee auto` exit 0, 1, 2, 3 | 0: reconciled, and the copy and the timer installed. 1: no usable `VALIDATOR_ADDRESS` (nothing changed), the status could not be read, `on` or `off` refused (their exit 1), the copy or the timer not installed, or the installed `tn-p2p-allow-sync` not the pin at the end. 2 and 3: as `on` and `off`, also when the tool is not the pin; 2 also for an older `lib/common.sh` |
+| `firewall-setup.sh --p2p-committee tick` exit 0, 1, 2, 3 | As `auto`, without the copy and the timer; 1 also when it wants `on` and the installed tool is not the copy's pin (`tool-mismatch`) |
+| `/usr/local/libexec/telcoin/tn-p2p-committee-engine` | The root-owned engine copy of `firewall-setup.sh` and its library that the timer runs |
+| `/usr/local/libexec/telcoin/tn-p2p-committee-auto`, `telcoin-p2p-committee.service`, `telcoin-p2p-committee.timer` | The runner, which checks the copy's ownership and runs its `tick`, and the units that run it as root five minutes after boot and thirty minutes after each run |
+| `/var/lib/telcoin-p2p-committee/last` | One line, which each run of `auto` or a tick that asks the registry replaces: the time, the registry status, `on`, `off`, `none` or `tool-mismatch`, and the exit status; `--p2p-committee status` prints it |
+| `/var/lib/telcoin-p2p-committee/checkout` | The scripts checkout `auto` last ran from (root, 0644, one line), which a timer run names in the commands it prints |
 | `TN_MAINNET_KEYGEN_ENABLED` in `lib/common.sh` | 1: opens setup-node's mainnet keygen, and nothing else, while `TN_MAINNET_ENABLED` is 0 |
 | `.node-meta` `RPC_ADVERTISED_VIA=gateway` from key generation | A mainnet keygen writes it with the default name, or in validator posture with the operator's own gateway name; before, only `rpc-advertise` wrote it. Setup leaves it and the `PUBLIC_RPC_*` and `PUBLIC_WS_URL` keys alone when it writes the service |
 | Keygen `done` field `advertised_rpc` | `{"http":"<url>","via":"gateway","default":true\|false}`, on a mainnet keygen that recorded a URL for the worker gateway; `default` is false for the operator's own name |
@@ -274,6 +321,13 @@ need lib/common 2.2.8, which the release installs with them.
 
 | Message (shortened) | What to do |
 |---|---|
+| `VALIDATOR_ADDRESS is not in .node-meta (prepare-stake.sh writes it), so --p2p-committee auto has nothing to follow; ...`, `... is set more than once ...` or `... is not an address ...` (`firewall-setup.sh --p2p-committee auto` or `tick`, exit 1) | Correct `VALIDATOR_ADDRESS` in `.node-meta` (`prepare-stake.sh` writes it), or use `--p2p-committee on` or `off` by hand. |
+| `The validator's status could not be read from the ConsensusRegistry over the local RPC (<answer>); P2P committee mode stays as it is, and the next auto run tries again.` (`firewall-setup.sh --p2p-committee auto` or a tick, exit 1) | Nothing for one run: the next timer run tries again. If it repeats, check the node and its local RPC with `check-node.sh`. |
+| `The installed tn-p2p-allow-sync reports "<version>", not the pin <pin> of this engine copy, so this tick changed nothing; run: sudo bash <dir>/firewall-setup.sh --p2p-committee auto` (a timer run, exit 1; the `Auto:` line of `--p2p-committee status` then says `mode tool-mismatch`) | Run the command it names. `auto` from the checkout installs the checkout's pinned tool, or refreshes an engine copy older than the installed tool. |
+| `The installed tn-p2p-allow-sync reports "<version>", not the pin <pin>, so the timer's runs will not turn P2P committee mode on or resync it until the tool is the pinned version; run: sudo bash <dir>/firewall-setup.sh --p2p-committee auto` (`firewall-setup.sh --p2p-committee auto`, exit 1 where it would be 0) | The pinned tool could not be installed, and a line above says why. Fix that and run the command again. |
+| `tn-p2p-committee-auto: <path> is not root-owned, so --p2p-committee tick was not run; run firewall-setup.sh --p2p-committee auto from the scripts checkout`, or `... is not a real directory`, `... is group- or world-writable` or `... is a symlink, not root-owned, or group- or world-writable` (the runner, in `journalctl -u telcoin-p2p-committee.service`; `auto` quotes it in `... --check refused the engine copy (...), so the P2P committee auto timer was not installed.`) | An unexpected symlink, owner or write bit under a root-owned directory can be a sign of tampering: find out who made the change before you remove or change anything. For the copy or a file in it, remove the copy with exactly `sudo rm -rf /usr/local/libexec/telcoin/tn-p2p-committee-engine` (no trailing slash: with one, a symlink at that path would have the files of its target removed) and run `auto` from the checkout to build a new one: `auto` leaves a copy with the same bytes as it is, whatever its owner or mode. For a directory above the copy, such as `/usr/local`, change that one directory only, so that root owns it and it has no group or world write bit (`sudo chown root <dir>`, `sudo chmod go-w <dir>`, never with `-R`); if it is a symlink, find out why before you change it. |
+| An error about the engine copy that ends `was not installed`, most often `<path> <reason>, so the engine copy was not installed` (`firewall-setup.sh --p2p-committee auto`, exit 1 where it would be 0) | The line names the path and the reason: `/usr/local/libexec/telcoin` is not a root-owned directory with no group or world write bit up to `/`, the copy's path is not a real directory, a file of the checkout is not a regular file, or the copy could not be made, copied or moved there. That run installed neither the copy nor the timer; a timer that an earlier `auto` installed stays, with the copy that is already there. An unexpected symlink, owner or write bit under a root-owned directory can be a sign of tampering: find out who made the change before you remove or change anything. When the line names `/usr/local/libexec/telcoin`, `ls -ld /usr/local/libexec/telcoin /usr/local/libexec /usr/local /usr /` shows which of them is a symlink, not root's, or writable by others. Correct what the line names, then run `auto` again. |
+| `This checkout's path is not recorded for the timer's runs, so the commands they print name ~/telcoin-node-scripts instead. ...` (`firewall-setup.sh --p2p-committee auto`, information) | The commands the timer's runs print then name `~/telcoin-node-scripts`: run them with this checkout's path in its place (in quotes, when it holds a space). For them to name this checkout, keep it at a path the line allows, and run `auto` from it again. |
 | `--install-method <method> cannot install a mainnet node yet: before genesis no mainnet release, image or source tag can be verified. ...` (mainnet keygen) | Generate the keys with `--install-method existing --binary-path <binary>` (OPERATOR.md section 2.12). |
 | `Refusing the node binary at <path>: it is not a mainnet build (This build has the features <features>; a mainnet build has none.) ...` | Build `telcoin-network` with no build features (`cargo build -p telcoin-network --bin telcoin-network --release --locked`) and pass that binary. |
 | `This host is recorded for mainnet (NETWORK=mainnet in <.node-meta>, written before keygen makes mainnet keys), and a mainnet BLS key must never be used on another network, so a <network> node is refused here. ...` | Finalize this host with `--network mainnet`; set up the testnet or devnet node on another host. |
@@ -310,6 +364,11 @@ OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is lef
   passes the duplicate check.
 - `--json --status` reports `tool-missing` for an `off` that did not finish; the text output names
   the state.
+- While the installed `tn-p2p-allow-sync` is not the pin, a tick does not turn the mode on, so a
+  validator whose mode is off stays off until `auto` or `on` is run by hand.
+- Straight after an `auto` that resynced a mode that was on with a tool that is not the pin, and
+  so exits 1, the `Auto:` line of `--p2p-committee status` still shows `mode on, exit 0`; the next
+  timer run records `tool-mismatch`.
 - A `setup-node.sh` re-run still restarts the node without a rollback of its config. The checks
   above run before the restart; `edit-config.sh`, which does roll back, is the safer way to
   change hubs or peers on a running validator.
