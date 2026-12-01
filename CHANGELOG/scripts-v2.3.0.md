@@ -41,6 +41,7 @@ and the Node Manager UI stay refused on mainnet.
 | check-node | 2.2.2 |
 | install-caddy | 2.2.2 |
 | migrate-node-naming | 2.0.1 |
+| update-scripts | 2.2.2 |
 | lib/common (`COMMON_VERSION`) | 2.2.8 |
 
 Every other script, library and UI file keeps its version. setup-node 2.1.7 and edit-config 2.2.4
@@ -190,6 +191,12 @@ need lib/common 2.2.8, which the release installs with them.
   The alphabet is spelled out rather than written as bracket ranges, so the locale cannot widen it.
   setup-node lists it, with `tn_node_info_field` and `tn_node_info_rpc`, in its library check; check-node calls it only when the library has it.
 
+### install.sh and update-scripts 2.2.2
+
+- After it verifies the release, `install.sh` compares its serial with the installed `~/telcoin-node-scripts/MANIFEST`. It refuses an older serial, the same serial with a different manifest (the message then names support@telcoin.org) and an installed record without a readable serial, with a message that names both releases and serials and says `Nothing was changed.`; `--allow-older` (or `TN_ALLOW_OLDER=1`) installs with a warning instead. A newer serial, or the same release again, installs as before; with no installed record it says so and installs.
+- `update-scripts.sh` warns when there is no installed `MANIFEST` to compare the serial with; it passed without a word before.
+- When this release is published, `https://install.telcoin.network/<tag>/install.sh` serves it and every earlier signed release, each with its `MANIFEST` and `MANIFEST.asc` at `/<tag>/`. The publish workflows refuse a tag that no release key signed, an expired release and a serial below the live site's, and never overwrite a published AWS template (this repository's #94).
+
 ## New keys, flags and exit codes
 
 | Key, flag or exit code | What it is |
@@ -201,6 +208,7 @@ need lib/common 2.2.8, which the release installs with them.
 | `TN_MAINNET_KEYGEN_ENABLED` in `lib/common.sh` | 1: opens setup-node's mainnet keygen, and nothing else, while `TN_MAINNET_ENABLED` is 0 |
 | `.node-meta` `RPC_ADVERTISED_VIA=gateway` from key generation | A mainnet keygen writes it with the default name, or in validator posture with the operator's own gateway name; before, only `rpc-advertise` wrote it. Setup leaves it and the `PUBLIC_RPC_*` and `PUBLIC_WS_URL` keys alone when it writes the service |
 | Keygen `done` field `advertised_rpc` | `{"http":"<url>","via":"gateway","default":true\|false}`, on a mainnet keygen that recorded a URL for the worker gateway; `default` is false for the operator's own name |
+| `install.sh --allow-older`, or `TN_ALLOW_OLDER=1` | Installs a release the serial check refuses (an older serial, the same serial with a different manifest, or an installed record without a readable serial), with a warning instead of the refusal |
 
 ## Refusals and warnings you may now see
 
@@ -217,6 +225,7 @@ need lib/common 2.2.8, which the release installs with them.
 | `this host serves the public RPC site (install-caddy.sh rpc-enable), and on mainnet ...` (`edit-config.sh --set gateway_upstream=`) | `install-caddy.sh --phase=rpc-disable` first. |
 | `https://<name>/ is not verified: ...` (`install-caddy.sh rpc-advertise` on a mainnet host with no node service, warning) | Run `check-node.sh` once the node and its gateway run. |
 | `This validator now advertises no RPC URL, ...` (`install-caddy.sh rpc-unadvertise`, warning) | Advertise a name again with `rpc-advertise --rpc-domain <name>`. |
+| The installer names the installed and the downloaded release and their serials, then says `Nothing was changed.` and names `--allow-older` | Nothing was installed. For the same serial with a different manifest, write to support@telcoin.org. To go back to an older release on purpose, run the installer again with `--allow-older`. |
 
 OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is left out of
 `committee_peers` and the refusals of a trusted nodes map.

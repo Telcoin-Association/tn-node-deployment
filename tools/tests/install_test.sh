@@ -318,8 +318,10 @@ expect_refusal "no release key listed" "$GOOD"
 check_has "no release key listed: says why" "  [ERROR] MANIFEST does not list a release key (lib/release-keys/*.asc)." "$(printf '%s\n' "$OUT" | sed "s/$(printf '\033')\[[0-9;]*m//g")"
 
 # --- a release that adds a key: the embedded key verifies it, both keys install ------------
+# Serial 101 and up from here on: each release with another manifest installs
+# over the record of the one before, so its serial must be higher.
 AK="$T/rel-addkey"
-make_release "$TAG" 100 "$AK"
+make_release "$TAG" 101 "$AK"
 cp "$T/key2.asc" "$AK/lib/release-keys/key2.asc"
 printf 'sha256  %s  lib/release-keys/key2.asc\n' "$(_h "$AK/lib/release-keys/key2.asc")" >> "$AK/MANIFEST"
 sign_file "$AK/MANIFEST" key1
@@ -368,7 +370,7 @@ plain() {
 }
 EXPIRED_LINE="  [WARN] Script release $TAG expired on 2027-02-01; a newer signed release is overdue. Installing it anyway."
 E="$T/rel-expires"
-make_release "$TAG" 100 "$E" date=2026-11-03 expires=2027-02-01
+make_release "$TAG" 102 "$E" date=2026-11-03 expires=2027-02-01
 check "expires: fixture header" "$(printf 'min_updater=1.0.0\ndate=2026-11-03\nexpires=2027-02-01')" "$(sed -n '4,6p' "$E/MANIFEST")"
 pack "$E" "$TAG"
 TODAY=2026-11-03 run_installer "$GOOD" --yes
@@ -384,11 +386,11 @@ check "expired: installed anyway" "$(_h "$E/setup-node.sh")" "$(_h "$DEST/setup-
 check "expired: warned before installing" "yes" \
     "$(plain "$OUT" | awk -v w="$EXPIRED_LINE" '$0 == w {seen = 1} /Installing to / && seen {print "yes"; exit}')"
 # Far-off dates under this host's real date (GNU, busybox or macOS).
-make_release "$TAG" 100 "$E" expires=2019-12-31
+make_release "$TAG" 103 "$E" expires=2019-12-31
 pack "$E" "$TAG"
 run_installer "$GOOD" --yes
 check_has "real date, expired 2019-12-31: the warning" "  [WARN] Script release $TAG expired on 2019-12-31; a newer signed release is overdue. Installing it anyway." "$(plain "$OUT")"
-make_release "$TAG" 100 "$E" expires=2999-12-31
+make_release "$TAG" 104 "$E" expires=2999-12-31
 pack "$E" "$TAG"
 run_installer "$GOOD" --yes
 check_rc "real date, expires 2999-12-31: exits 0" 0 "$RC"
@@ -412,6 +414,103 @@ bad_headers "expires twice" "MANIFEST repeats expires=." expires=2027-02-01 expi
 bad_headers "date twice" "MANIFEST repeats date=." date=2026-11-03 date=2026-11-04
 bad_headers "a blank before =" "MANIFEST line is malformed: expires =2027-02-01" "expires =2027-02-01"
 TODAY=""
+
+# --- the serial of the installed record (REL, serial 100, is the new release) ---------------
+# An installed record is a MANIFEST in DEST. A refusal must come before the
+# existing install is moved aside: its marker file stays and no release file
+# arrives.
+export TN_ALLOW_OLDER=""
+pack "$REL" "$TAG"
+REC="$DEST/MANIFEST"
+FLAG_LINE="  [ERROR] Nothing was changed. Pass --allow-older (or set TN_ALLOW_OLDER=1) to install it anyway."
+# old_install [RECORD_LINE...] -- DEST as an earlier install: a marker file and,
+# when lines are given, a MANIFEST record made of them.
+old_install() {
+    rm -rf "${DEST:?}"
+    mkdir -p "$DEST"
+    printf 'operator file\n' > "$DEST/marker"
+    if [[ $# -gt 0 ]]; then printf '%s\n' "$@" > "$REC"; fi
+}
+# expect_serial_refusal NAME -- exits 1 before the install step, says nothing
+# was changed, and DEST is the earlier install as it was.
+expect_serial_refusal() {
+    local rec_before
+    rec_before="$(_h "$REC" 2>/dev/null)"
+    run_installer "$GOOD" "${@:2}"
+    check_rc "$1: exits 1" 1 "$RC"
+    check_has "$1: nothing was changed, names the flag" "$FLAG_LINE" "$(plain "$OUT")"
+    check_lacks "$1: stops before the install step" "Installing to" "$OUT"
+    check "$1: the marker file survives" "operator file" "$(cat "$DEST/marker" 2>/dev/null)"
+    check "$1: no release file arrives" "absent" "$([[ -e "$DEST/setup-node.sh" ]] && echo present || echo absent)"
+    check "$1: the record is unchanged" "$rec_before" "$(_h "$REC" 2>/dev/null)"
+    check "$1: no staging dir left" "0" "$(staged_left)"
+}
+# expect_installed NAME -- exits 0 and DEST is the release.
+expect_installed() {
+    check_rc "$1: exits 0" 0 "$RC"
+    check "$1: the record is the release MANIFEST" "$(_h "$REL/MANIFEST")" "$(_h "$REC" 2>/dev/null)"
+    check "$1: the release replaces the earlier install" "absent" "$([[ -e "$DEST/marker" ]] && echo present || echo absent)"
+}
+
+old_install format=1 release=scripts-v0.9.0 serial=99
+run_installer "$GOOD" --yes
+expect_installed "serial, installed 99"
+check_has "serial, installed 99: names both releases" "  ->  Release $TAG (serial 100) is newer than the installed release scripts-v0.9.0 (serial 99)." "$(plain "$OUT")"
+
+old_install format=1 release=scripts-v1.1.0 serial=101
+expect_serial_refusal "serial, installed 101" --yes
+check_has "serial, installed 101: names both releases" "  [ERROR] Release $TAG (serial 100) is older than the installed release scripts-v1.1.0 (serial 101)." "$(plain "$OUT")"
+
+old_install
+cp "$REL/MANIFEST" "$REC"
+run_installer "$GOOD" --yes
+expect_installed "serial, installed 100, same manifest"
+check_has "serial, installed 100, same manifest: a reinstall" "  ->  Release $TAG (serial 100) is the installed release $TAG (serial 100) with the same manifest. Installing it again." "$(plain "$OUT")"
+
+old_install format=1 "release=$TAG" serial=100
+expect_serial_refusal "serial, installed 100, other manifest" --yes
+check_has "serial, installed 100, other manifest: says so" "  [ERROR] Release $TAG (serial 100) reuses serial 100 with a different manifest than the installed release $TAG (serial 100)." "$(plain "$OUT")"
+check_has "serial, installed 100, other manifest: the tampering hint" "  ->  Two manifests with one serial can mean tampering: tell support@telcoin.org." "$(plain "$OUT")"
+
+ALLOW_WARN="  [WARN] Release $TAG (serial 100) is older than the installed release scripts-v1.1.0 (serial 101)."
+old_install format=1 release=scripts-v1.1.0 serial=101
+run_installer "$GOOD" --yes --allow-older
+expect_installed "serial, --allow-older"
+check_has "serial, --allow-older: the warning" "$ALLOW_WARN" "$(plain "$OUT")"
+check_has "serial, --allow-older: installs anyway" "  [WARN] Installing it anyway (--allow-older / TN_ALLOW_OLDER)." "$(plain "$OUT")"
+check_lacks "serial, --allow-older: no refusal" "Nothing was changed" "$OUT"
+
+old_install format=1 release=scripts-v1.1.0 serial=101
+TN_ALLOW_OLDER=1 run_installer "$GOOD" --yes
+expect_installed "serial, TN_ALLOW_OLDER=1"
+check_has "serial, TN_ALLOW_OLDER=1: the warning" "$ALLOW_WARN" "$(plain "$OUT")"
+check_lacks "serial, TN_ALLOW_OLDER=1: no refusal" "Nothing was changed" "$OUT"
+
+old_install format=1 "release=$TAG" serial=100
+TN_ALLOW_OLDER=1 run_installer "$GOOD" --yes
+expect_installed "serial, other manifest, TN_ALLOW_OLDER=1"
+check_has "serial, other manifest, TN_ALLOW_OLDER=1: the tampering hint as a warning" "  [WARN] Two manifests with one serial can mean tampering: tell support@telcoin.org." "$(plain "$OUT")"
+
+NOSERIAL="The installed release record $REC has no readable serial, so the serial of release $TAG (serial 100) cannot be compared."
+old_install format=1 release=scripts-v0.9.0
+expect_serial_refusal "serial, record without serial=" --yes
+check_has "serial, record without serial=: says why" "  [ERROR] $NOSERIAL" "$(plain "$OUT")"
+old_install format=1 release=scripts-v0.9.0 serial=99 serial=99
+expect_serial_refusal "serial, record with two serial= lines" --yes
+check_has "serial, record with two serial= lines: says why" "  [ERROR] $NOSERIAL" "$(plain "$OUT")"
+old_install format=1 release=scripts-v0.9.0 serial=0x63
+expect_serial_refusal "serial, record with a serial that is not a number" --yes
+check_has "serial, record with a serial that is not a number: says why" "  [ERROR] $NOSERIAL" "$(plain "$OUT")"
+old_install format=1 release=scripts-v0.9.0
+run_installer "$GOOD" --yes --allow-older
+expect_installed "serial, record without serial=, --allow-older"
+check_has "serial, record without serial=, --allow-older: the warning" "  [WARN] $NOSERIAL" "$(plain "$OUT")"
+
+# Last, so DEST is REL's install for the sections below.
+old_install
+run_installer "$GOOD" --yes
+expect_installed "serial, no installed record"
+check_has "serial, no installed record: says the serial is not compared" "  ->  There is no installed release record at $REC, so the serial of the new release is not compared." "$(plain "$OUT")"
 
 # --- an installer whose embedded key has CR line endings verifies as one with LF ---------------
 awk '{ printf "%s\r\n", $0 }' "$T/key1.asc" > "$T/key1crlf"
