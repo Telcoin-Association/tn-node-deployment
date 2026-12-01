@@ -7,6 +7,29 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### Health and stake verdicts follow what the tools found, December 2026 -- check-node 2.3.0, prepare-stake 2.1.0, lib/tn-heartbeat 2.2.0
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). `check-node.sh` now counts as issues a
+network comparison that did not run (a reference RPC on another chain or a failed probe, unless
+`--no-network`), more than 5 service restarts, a local RPC that is `DOWN` or has `eth_chainId`
+`DISABLED`, and a consensus tip older than the stale threshold. A reference RPC that serves
+another chain is refused with an error; until mainnet launches `https://rpc.telcoin.network`
+serves chain 2017, so a mainnet run needs `--network-rpc <mainnet RPC>` or `--no-network`. The
+full check exits 1 when it found issues and 0 when it found none, where it exited with 0 whatever
+it found; `--audit` keeps its exit status. The new `--json` sends the report to stderr and prints
+one JSON object on stdout at the end, with `verdict` `healthy`, `catching-up`, `issues` or
+`aborted`. `prepare-stake.sh` takes `--network <testnet|mainnet|devnet>`: with neither the flag
+nor a `NETWORK` record it exits 1, where it took testnet; a flag that differs from the record
+exits 1, and a host recorded for mainnet refuses another network. `--rotate-address` reads the
+registry of the recorded network. It compares the local node's `eth_chainId` with the network's
+(another chain exits 2; a silent local RPC is a warning). A `stake()` simulation that did not run
+ends `Not ready: the simulation did not run` with exit 3, where it warned and ended `Ready to
+stake`; the new `--skip-simulation` skips it with a warning. Its JSON adds `local_chain_id`, and
+`simulation` can be `skipped`. `lib/tn-heartbeat.sh` adds ` (consensus check unavailable)` to an
+up reason, and to the webhook's `mode`, when the RPC answers but `tn_nodeMode` or
+`tn_latestConsensusHeader` is missing or unreadable; down reasons and the state file do not
+change (this repository's #95).
+
 ### Finalize checks what keygen left and waits for the node, November 2026 -- setup-node 2.1.8, install-ui 2.1.1, telcoin-ui 2.1.4
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). A `--json --phase=finalize` checks what
