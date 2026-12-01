@@ -238,16 +238,20 @@ rm -f "$T/root/etc/telcoin/.node-meta"
 # (tn_docker_image_for_tag, stubbed: TAG_IMG, or a refusal when that is empty),
 # the pull, the digest check,
 # every .node-meta write ("record", through
-# tn_write_root_file), the config (which also keeps the DOCKER_IMAGE line
-# .node-meta holds at that moment), the unit and the start. FIN_LP replaces the
-# primary listener.
+# tn_write_root_file), the keys check and the chain-config fetch ("keys" and
+# "chain", stubbed; finalize_keys_test.sh runs the real ones), the config (which
+# also keeps the DOCKER_IMAGE line .node-meta holds at that moment), the unit and
+# the start. FIN_LP replaces the primary listener. fin_meta records the stdin
+# passphrase form, or the form named second: the mainnet cases record credential,
+# the only form finalize_install_inputs takes there.
 printf 'stored\n' > "$T/root/etc/telcoin/bls-passphrase"
+: > "$T/root/etc/telcoin/bls-passphrase.cred"
 FMETA="$T/root/etc/telcoin/.node-meta"
-fin_meta() { printf 'PASSPHRASE_METHOD=stdin\nINSTALL_METHOD=docker\nDOCKER_IMAGE=%s\n' "$1" > "$FMETA"; }
+fin_meta() { printf 'PASSPHRASE_METHOD=%s\nINSTALL_METHOD=docker\nDOCKER_IMAGE=%s\n' "${2:-stdin}" "$1" > "$FMETA"; }
 # shellcheck disable=SC2016
 FIN_WRAP='eval "$(declare -f tn_docker_resolve_ref | sed "1s/^tn_docker_resolve_ref /real_resolve_ref /")"; tn_docker_resolve_ref() { printf "resolve %s\n" "$2" >> "$T/docker.log"; real_resolve_ref "$@"; }'
 # shellcheck disable=SC2016
-FIN='CONFIG_DIR="$T/root/etc/telcoin" JSON_MODE=true INSTALL_METHOD= BINARY_PATH=; PRIMARY_LISTENER_MULTIADDR=${FIN_LP:-/ip4/127.0.0.1/udp/49590/quic-v1}; WORKER_LISTENER_MULTIADDR=/ip4/127.0.0.1/udp/49594/quic-v1; json_event() { :; }; finalize_node_extra_flags() { echo flags >> "$T/docker.log"; [ "${EXTRA_RC:-0}" = 0 ] || setup_fail "a node flag refused"; }; setup_release_lock() { :; }; step_host_baseline() { :; }; docker() { printf "%s\n" "$*" >> "$T/docker.log"; }; tn_docker_holds_digest() { echo held >> "$T/docker.log"; return 0; }; tn_docker_release_tag_for() { echo "lookup $2" >> "$T/docker.log"; [ -n "${LOOKUP_TAG:-}" ] && printf "%s\n" "$LOOKUP_TAG"; }; tn_docker_image_for_tag() { echo "image-for $1 $2" >> "$T/docker.log"; [ -n "${TAG_IMG:-}" ] && printf "%s\n" "$TAG_IMG"; }; tn_write_root_file() { echo record >> "$T/docker.log"; cat > "$1"; }; step_write_config() { echo config >> "$T/docker.log"; grep "^DOCKER_IMAGE=" "$T/root/etc/telcoin/.node-meta" > "$T/meta-at-config"; }; step_create_service() { echo service >> "$T/docker.log"; }; json_done() { echo done >> "$T/docker.log"; }; '"${FIN_WRAP}"'; json_phase_finalize'
+FIN='CONFIG_DIR="$T/root/etc/telcoin" JSON_MODE=true INSTALL_METHOD= BINARY_PATH=; PRIMARY_LISTENER_MULTIADDR=${FIN_LP:-/ip4/127.0.0.1/udp/49590/quic-v1}; WORKER_LISTENER_MULTIADDR=/ip4/127.0.0.1/udp/49594/quic-v1; json_event() { :; }; finalize_node_extra_flags() { echo flags >> "$T/docker.log"; [ "${EXTRA_RC:-0}" = 0 ] || setup_fail "a node flag refused"; }; setup_release_lock() { :; }; step_host_baseline() { :; }; finalize_keys_ready() { echo keys >> "$T/docker.log"; }; finalize_chain_configs() { echo chain >> "$T/docker.log"; }; docker() { printf "%s\n" "$*" >> "$T/docker.log"; }; tn_docker_holds_digest() { echo held >> "$T/docker.log"; return 0; }; tn_docker_release_tag_for() { echo "lookup $2" >> "$T/docker.log"; [ -n "${LOOKUP_TAG:-}" ] && printf "%s\n" "$LOOKUP_TAG"; }; tn_docker_image_for_tag() { echo "image-for $1 $2" >> "$T/docker.log"; [ -n "${TAG_IMG:-}" ] && printf "%s\n" "$TAG_IMG"; }; tn_write_root_file() { echo record >> "$T/docker.log"; cat > "$1"; }; step_write_config() { echo config >> "$T/docker.log"; grep "^DOCKER_IMAGE=" "$T/root/etc/telcoin/.node-meta" > "$T/meta-at-config"; }; step_create_service() { echo service >> "$T/docker.log"; }; json_done() { echo done >> "$T/docker.log"; }; '"${FIN_WRAP}"'; json_phase_finalize'
 fin_calls() { uniq "$T/docker.log" | tr '\n' '|' | sed 's/|$//'; }
 meta_same() { cmp -s "$FMETA" "$T/meta.before" && echo same || echo changed; }
 fin_meta "${GH}@sha256:${D64}"
@@ -260,7 +264,7 @@ fin_meta "${R}@sha256:${D64}"
 : > "$T/docker.log"
 rc="$(sn "NETWORK=testnet; $FIN")"
 check "finalize, testnet: a good recorded image is checked, then config, unit and start" \
-    "0 flags|check testnet ${R}@sha256:${D64}|config|service|done" "$rc $(fin_calls)"
+    "0 flags|check testnet ${R}@sha256:${D64}|keys|chain|config|service|done" "$rc $(fin_calls)"
 : > "$T/docker.log"
 rc="$(sn "NETWORK=testnet; FEAT_RC=1; $FIN")"
 check "finalize, the feature check refuses: nothing after it" "1 flags|check testnet ${R}@sha256:${D64}" "$rc $(fin_calls)"
@@ -270,7 +274,7 @@ fin_meta "${GD}@sha256:${D64}"
 : > "$T/docker.log"
 rc="$(sn "NETWORK=devnet; $FIN")"
 check "finalize, devnet: a dev package image is asked for devnet, then config, unit and start" \
-    "0 flags|check devnet ${GD}@sha256:${D64}|config|service|done" "$rc $(fin_calls)"
+    "0 flags|check devnet ${GD}@sha256:${D64}|keys|chain|config|service|done" "$rc $(fin_calls)"
 fin_meta "${GH}@sha256:${D64}"
 : > "$T/docker.log"
 rc="$(sn "NETWORK=devnet; $FIN")"
@@ -288,7 +292,7 @@ printf 'DOCKER_IMAGE_DIGEST=sha256:%s\nRELEASE_TAG=v0.16.0-adiri\n' "$D64" >> "$
 : > "$T/docker.log"; rm -f "$T/meta-at-config"
 rc="$(sn "NETWORK=testnet; DOCKER_IMAGE='${OV}'; $FIN")"
 check "finalize --docker-image: resolve, pull, digest check, feature check, record, then config, unit and start" \
-    "0 flags|resolve ${OV}|lookup ${OV}|pull ${OV}|held|check testnet ${OV}|record|config|service|done" "$rc $(fin_calls)"
+    "0 flags|resolve ${OV}|lookup ${OV}|pull ${OV}|held|check testnet ${OV}|record|keys|chain|config|service|done" "$rc $(fin_calls)"
 check "finalize --docker-image: .node-meta names the new image when the config is written" \
     "DOCKER_IMAGE=${OV}" "$(cat "$T/meta-at-config" 2>/dev/null)"
 check_has "finalize --docker-image: the new digest recorded" "DOCKER_IMAGE_DIGEST=${OV##*@}" "$(cat "$FMETA")"
@@ -313,7 +317,7 @@ check "finalize --docker-image, the feature check refuses: says .node-meta was n
 : > "$T/docker.log"
 rc="$(sn "NETWORK=testnet; DOCKER_IMAGE='${R}@sha256:${D64}'; $FIN")"
 check "finalize --docker-image equal to the recorded image: no override, as without the flag" \
-    "0 flags|check testnet ${R}@sha256:${D64}|config|service|done same" "$rc $(fin_calls) $(meta_same)"
+    "0 flags|check testnet ${R}@sha256:${D64}|keys|chain|config|service|done same" "$rc $(fin_calls) $(meta_same)"
 # A digest given alone gets keygen's release lookup before the oldest-release
 # check: a digest the registry names as a release below it is refused like
 # keygen refuses it, before the pull; one it names as a newer release is
@@ -374,7 +378,7 @@ check "finalize --docker-image, a node flag refused: .node-meta as it was" same 
 : > "$T/docker.log"; rm -f "$T/meta-at-config"
 rc="$(sn "NETWORK=testnet; RELEASE_TAG=v0.17.0-adiri; TAG_IMG='${OV}'; $FIN")"
 check "finalize --release-tag: resolve, the release's image, pull, digest check, feature check, record, then config, unit and start" \
-    "0 flags|resolve v0.17.0-adiri|image-for testnet v0.17.0-adiri|pull ${OV}|held|check testnet ${OV}|record|config|service|done" "$rc $(fin_calls)"
+    "0 flags|resolve v0.17.0-adiri|image-for testnet v0.17.0-adiri|pull ${OV}|held|check testnet ${OV}|record|keys|chain|config|service|done" "$rc $(fin_calls)"
 check "finalize --release-tag: .node-meta names the release's image when the config is written" \
     "DOCKER_IMAGE=${OV}" "$(cat "$T/meta-at-config" 2>/dev/null)"
 check "finalize --release-tag: the digest and the release recorded together" "DOCKER_IMAGE_DIGEST=${OV##*@} RELEASE_TAG=v0.17.0-adiri" \
@@ -392,7 +396,17 @@ check "finalize --release-tag refused: names the release and the flag, says .nod
 # image is named by --release-tag only, so that is the way out a refusal of the
 # recorded image names; a digest alone of no recorded mainnet release is refused.
 MRE="${MR}@sha256:$(printf '%s' "$D64" | tr 0 e)"
+# A recorded plaintext passphrase file is refused on mainnet before the image check.
 fin_meta "${MR}@sha256:${D64}"
+printf 'DOCKER_IMAGE_DIGEST=sha256:%s\nRELEASE_TAG=v1.0.0\n' "$D64" >> "$FMETA"
+cp "$FMETA" "$T/meta.before"
+: > "$T/docker.log"
+rc="$(sn "NETWORK=mainnet; $FIN")"
+check "finalize, mainnet: a recorded PASSPHRASE_METHOD=stdin refused before the image check, nothing changed" \
+    "1 flags same" "$rc $(fin_calls) $(meta_same)"
+check "finalize, mainnet: the stdin refusal names the record and the credential way out" yes \
+    "$(grep -qF "PASSPHRASE_METHOD=stdin is recorded in ${FMETA}, and a plaintext passphrase file is not taken on mainnet" "$T/sn.err" && grep -qF 'OPERATOR.md section 2.12' "$T/sn.err" && echo yes || echo no)"
+fin_meta "${MR}@sha256:${D64}" credential
 printf 'DOCKER_IMAGE_DIGEST=sha256:%s\nRELEASE_TAG=v1.0.0\n' "$D64" >> "$FMETA"
 cp "$FMETA" "$T/meta.before"
 : > "$T/docker.log"
@@ -412,10 +426,10 @@ check "finalize --docker-image, mainnet: the resolve says to give the release ta
 : > "$T/docker.log"
 rc="$(sn "NETWORK=mainnet; RELEASE_TAG=v1.1.0; TAG_IMG='${MRE}'; $FIN")"
 check "finalize --release-tag, mainnet: the release's image replaces the recorded one" \
-    "0 flags|resolve v1.1.0|image-for mainnet v1.1.0|pull ${MRE}|held|check mainnet ${MRE}|record|config|service|done" "$rc $(fin_calls)"
+    "0 flags|resolve v1.1.0|image-for mainnet v1.1.0|pull ${MRE}|held|check mainnet ${MRE}|record|keys|chain|config|service|done" "$rc $(fin_calls)"
 check "finalize --release-tag, mainnet: recorded with its release" "DOCKER_IMAGE=${MRE} DOCKER_IMAGE_DIGEST=${MRE##*@} RELEASE_TAG=v1.1.0" \
     "$(grep '^DOCKER_IMAGE=' "$FMETA") $(grep '^DOCKER_IMAGE_DIGEST=' "$FMETA") $(grep '^RELEASE_TAG=' "$FMETA")"
-rm -f "$FMETA" "$T/root/etc/telcoin/bls-passphrase" "$T/meta.before" "$T/meta-at-config"
+rm -f "$FMETA" "$T/root/etc/telcoin/bls-passphrase" "$T/root/etc/telcoin/bls-passphrase.cred" "$T/meta.before" "$T/meta-at-config"
 unset -f fin_meta fin_calls meta_same
 unset FIN FIN_WRAP FMETA OV OLDPKG MRE
 
