@@ -2589,7 +2589,9 @@ See [Private alerts](#private-alerts-every-network) and
 ### lib/common.sh v2.1.0 — mainnet switch, release floor everywhere, epoch-length margins, host baseline
 - `readonly TN_MAINNET_ENABLED=0` gates mainnet (`tn_mainnet_enabled`). While it is 0 the network
   menu loops on "Mainnet has not launched yet." and a `--json` setup on mainnet is refused before
-  anything changes; the release that pins the mainnet chain configs flips it (#45).
+  anything changes; the release that pins the mainnet chain configs flips it (#45). That release
+  also sets `MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MIN_SOURCE_VERSION_MAINNET` and the worker-gateway
+  pin in `lib/gateway.sh`; `ui/test_mainnet_flag.py` fails when the flag is 1 and any is empty (#93).
 - `tn_ref_min_check`, the release floor, now runs on update and image-change paths too (#51).
 - Each network has its own image package (#46): `TN_MAINNET_IMAGE_REPO` is
   `ghcr.io/telcoin-association/tn-mainnet` (tags `vX.Y.Z`), `TN_TESTNET_IMAGE_REPO`
