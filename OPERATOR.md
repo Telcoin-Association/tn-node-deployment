@@ -20,6 +20,8 @@ When you need every option of a script, follow the links into the [README](READM
 > - On a node that advertises a worker gateway (`RPC_ADVERTISED_VIA=gateway`), `check-node.sh` probes the Caddy site of section 5, which the node does not have, and names `rpc-enable`, which refuses there; check the gateway with `setup-gateway.sh --status` on its host. A setup run that writes the service over such a node rewrites `PUBLIC_RPC_DOMAIN`, `PUBLIC_RPC_URL` and `PUBLIC_WS_URL` from its own flags, so run `rpc-advertise` again after it.
 > - `check-node.sh` exits 0 whatever it finds and skips the network comparison with a warning when the reference RPC serves another chain. `prepare-stake.sh` takes testnet when `.node-meta` records no `NETWORK`, and ends `Ready to stake` when its simulation did not run. An up heartbeat does not say that the consensus check could not run.
 > - The installer does not compare serials and has no `--allow-older`, and `https://install.telcoin.network/<tag>/install.sh` does not exist yet (section 2.1).
+> - `setup-gateway.sh` has neither `--no-redirect-queries` nor `--rate-limit-submissions` (section 4.15): `--enable` needs `--redirect-queries <url>`, and the gateway runs without the submission reservation.
+> - `lib/common.sh` pins `tn-p2p-allow-sync` v0.1.2, so `--p2p-committee sync` and `on` install v0.1.2; `main` pins v0.1.3.
 
 Contents:
 
@@ -655,7 +657,7 @@ The firewall does not depend on the admission mode, though: it filters by the sn
 - The firewall is on (`ufw` active, section 2.6) and `nftables` is installed (`sudo apt-get install nftables`), which puts `nft` at `/usr/sbin/nft`, the path the tool runs.
 - The node runs a release that serves `tn_admissionSnapshot`, is synced, and holds an authoritative snapshot: right after a restart it may not have its committee window yet, and `on` refuses until it has.
 - The host is x86_64, the one architecture the tool is published for.
-- These scripts pin the tool's release: `TN_P2P_ALLOW_VERSION` (`v0.1.2`) and `TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh`.
+- These scripts pin the tool's release: `TN_P2P_ALLOW_VERSION` (`v0.1.3`) and `TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh`.
   Both are set; a later script release moves them together.
 
 ```bash
@@ -673,7 +675,7 @@ Then it enables the boot unit and the timer, keeps the open P2P `ufw` rules, rem
 Every refusal changes nothing and exits 1, with a message that says why.
 
 - No node, `ufw` not active, no executable `/usr/sbin/nft` (the path the tool runs; the message names it), no `nft` on `PATH`, no `systemctl` or `flock`, a bad `TN_P2P_NEW_FLOW_RATE` or `TN_P2P_NEW_FLOW_BURST`, an unusable `P2P_ALLOW_FROM`, or the update lock held by another script.
-- The tool could not be installed: `tn-p2p-allow-sync v0.1.2 is not installed, so P2P committee mode was not turned on; nothing was changed.`, after the reason (no pin, another architecture, a bad signature, a sums, pin, member or `--version` mismatch); a failed download exits 2.
+- The tool could not be installed: `tn-p2p-allow-sync v0.1.3 is not installed, so P2P committee mode was not turned on; nothing was changed.`, after the reason (no pin, another architecture, a bad signature, a sums, pin, member or `--version` mismatch); a failed download exits 2.
   An installed binary stays as it was.
 - The snapshot is not authoritative: `P2P committee mode was not turned on: <reason>. Nothing was changed.`
   The first table must come from a full view of the committee, because there is no last-good set to fall back on yet.
@@ -2009,6 +2011,8 @@ A transaction submission (`eth_sendRawTransaction`, `eth_sendRawTransactionSync`
 Every other call, reads and `tn_*` calls included, goes to a query endpoint you name with `--redirect-queries`, such as a public RPC node: the gateway proxies the call there itself and never sends the client a redirect.
 Two kinds of read stay with the worker: `eth_getTransactionCount` for `"pending"`, and a transaction or receipt lookup for a hash this gateway submitted a short while ago.
 A batch that mixes submissions with other calls goes whole to the query endpoint.
+A query endpoint is the usual setup.
+A gateway host that cannot reach one runs the gateway with `--no-redirect-queries` instead, and then the worker gets every call (see Without a query endpoint below).
 
 What it is not.
 It has no TLS, no WebSocket and no authentication of its own.
@@ -2032,7 +2036,38 @@ And a front with `--front`:
 The gateway has two more listeners, on `127.0.0.1` only: the probe listener on 8656 (`/health`, `/ready`, `/ready/any`) and the metrics listener on 9655.
 `--listen-port`, `--probe-port` and `--metrics-port` change the three; they must differ from each other and, on a node host, from the node's RPC and health ports.
 `--redirect-queries` takes `http(s)://host[:port][/path]` with a hostname or an IPv4 address, and is refused when it points at the worker's RPC or readiness port, or at one of the gateway's own ports on this host, because the gateway refuses to start with such a URL.
+`--no-redirect-queries` takes no value and enables the gateway with no query endpoint.
+Give one of the two.
+With neither, the enable refuses with `give --redirect-queries <url> (where the gateway sends every call that is not a submission), or --no-redirect-queries to send every call to the worker`; with both, it refuses with `give --redirect-queries <url> or --no-redirect-queries, not both`.
 `--rate-limit-submissions N` takes a whole number of submissions a second, `0` to `999999`; the default is 300.
+
+Without a query endpoint.
+Use `--no-redirect-queries` when the gateway host cannot reach a query endpoint, for example the gateway of a validator that sits behind a firewall and takes bridge transactions.
+It is accepted on every network.
+The gateway then forwards every call to the node's worker, reads included, and a batch that mixes submissions with reads goes whole to the worker.
+It refuses methods that start with `tn_`, `debug_`, `trace_` or `admin_` with `403` and JSON-RPC error `-32011` (`method not allowed through this gateway`).
+The prefix match is case-sensitive, and a batch that holds one such call is refused whole.
+While the worker is not ready, every call gets `503` with JSON-RPC error `-32000` (`no upstream worker is ready`), reads included, not only submissions.
+The gateway keeps a fifth of its worker slots for submissions: of 100 requests in flight to the worker, at most 80 are reads.
+The enable warns about it in the summary it prints before it asks; `--yes` prints the summary and goes on, and with `--json` the summary is one `warn` event:
+
+```bash
+sudo bash ~/telcoin-node-scripts/setup-gateway.sh --enable --mode standalone --network devnet \
+  --upstream 10.0.0.12 --front none \
+  --image us-docker.pkg.dev/telcoin-network/tn-public/worker-gateway@sha256:<digest> \
+  --no-redirect-queries --yes
+```
+
+```
+[WARN] The worker gateway answers JSON-RPC from anyone who reaches port 8655 on any address of this host, over plain HTTP (no TLS); this script changes no firewall rule.
+[WARN] No query is redirected (--no-redirect-queries): the worker gateway forwards every request to the node's worker at http://10.0.0.12:8545, reads included. It still refuses tn_, debug_, trace_ and admin_ methods.
+[WARN] There is no auth: each client IP gets at most 100 requests a second and 32 connections. The node is not stopped or restarted.
+```
+
+Every `--refresh` that goes through prints the `No query is redirected ...` warning again, also when nothing had to change.
+The first line of `--status`, and the last lines of an enable or a refresh that changed something, describe the gateway as `worker http://10.0.0.12:8545 for every call (no query redirect)` where a gateway with a query endpoint has `queries to <url>`, and the `done` line of `--status --json` carries `"redirect_queries":null`.
+`gateway.meta` keeps the line `REDIRECT_QUERIES=` with an empty value, and the unit passes no `--redirect-queries`.
+To go back to a query endpoint, run `setup-gateway.sh --enable` again with `--redirect-queries <url>` and the full set of options; it rewrites the unit and restarts the gateway, never the node.
 
 Images.
 The gateway runs from a Docker image given by digest, `<repository>@sha256:<64 lowercase hex>`; a tag is refused.
@@ -2101,7 +2136,7 @@ Same host, behind Caddy.
      --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' https://gw.example.org/
    ```
 
-   The query endpoint answers the `eth_chainId` call.
+   The query endpoint answers the `eth_chainId` call, or the node's worker with `--no-redirect-queries`.
 6. Advertise the gateway in the node's record (below) only now: `rpc-advertise` refuses until `https://gw.example.org/health` answers 200 from this host.
 
 The node's RPC port defaults to the node's `--http.port`, else `RPC_PORT` in `.node-meta`, else 8545, and the health port to the node's own; `--rpc-port` and `--health-port` override them.
@@ -2262,8 +2297,8 @@ It exits 0 whenever it could read the state; with `--json` its `done` line carri
 | Field | True when | What it tells you |
 |---|---|---|
 | `health` | The gateway answers `GET /health` with 200 on its probe listener. | The gateway process runs. |
-| `ready` | `GET /ready` answers 200: the node's `/health/workers` has said `accepting_transactions: true` for worker 0 on two polls in a row. | Submissions can go through. The gateway polls every 5 seconds and turns not ready after three failed polls. While not ready, a submission gets `503` with JSON-RPC error `-32000`, and other calls still go to the query endpoint. |
-| `ready_any` | `GET /ready/any` answers 200: `ready` is true, or the query endpoint answers. | At least one of the two routes works. |
+| `ready` | `GET /ready` answers 200: the node's `/health/workers` has said `accepting_transactions: true` for worker 0 on two polls in a row. | Submissions can go through. The gateway polls every 5 seconds and turns not ready after three failed polls. While not ready, a submission gets `503` with JSON-RPC error `-32000`, and other calls still go to the query endpoint. With no query endpoint (`--no-redirect-queries`) every call gets that `503`, and `--status` says `every call gets 503 until it is.` |
+| `ready_any` | `GET /ready/any` answers 200: `ready` is true, or the query endpoint answers. With no query endpoint it equals `ready`. | At least one of the two routes works. |
 
 `ready` false is not counted as an issue: the node may be down or restarting, and the gateway keeps running and recovers on its own when the node accepts transactions again.
 
@@ -2290,7 +2325,7 @@ sudo docker logs telcoin-gateway
 ```
 
 The metrics listener answers on `127.0.0.1:9655` only, such as `curl -s http://127.0.0.1:9655/metrics`.
-Its names begin with `tn_worker_gateway_`: `tn_worker_gateway_upstream_ready` is 1 while the worker is ready, `tn_worker_gateway_routed_requests_total` counts calls by `route` (`worker` or `query`), and `tn_worker_gateway_rejections_total` counts refusals by `reason`, such as `rate_limited` or `no_upstream_ready`.
+Its names begin with `tn_worker_gateway_`: `tn_worker_gateway_upstream_ready` is 1 while the worker is ready, `tn_worker_gateway_routed_requests_total` counts calls by `route` (`worker` or `query`; only `worker` with no query endpoint), and `tn_worker_gateway_rejections_total` counts refusals by `reason`, such as `rate_limited`, `no_upstream_ready` or `method_not_allowed`.
 No add-on of these scripts scrapes it.
 
 Refresh, and what a scripts update does.
@@ -2349,7 +2384,7 @@ The files:
 | File | Owner, mode | What |
 |---|---|---|
 | `/etc/telcoin/gateway/` | root 0755 | Holds `gateway.meta`. |
-| `/etc/telcoin/gateway/gateway.meta` | root 0600 | The gateway's settings, one `KEY=value` per line: the network, the mode, the front, the domain, the image, the upstream host and ports, the gateway's own ports, the query endpoint and the trusted proxies; on a host with no node also the firewall's SSH list (`SSH_ALLOW_FROM`). `--refresh` renders the unit from it. |
+| `/etc/telcoin/gateway/gateway.meta` | root 0600 | The gateway's settings, one `KEY=value` per line: the network, the mode, the front, the domain, the image, the upstream host and ports, the gateway's own ports, the query endpoint (`REDIRECT_QUERIES`, empty when the gateway has none) and the trusted proxies; on a host with no node also the firewall's SSH list (`SSH_ALLOW_FROM`). `--refresh` renders the unit from it. |
 | `/etc/systemd/system/telcoin-gateway.service` | root 0644 | Runs `docker run --rm --name telcoin-gateway --network=host --user 1101:1101 --read-only --cap-drop ALL --security-opt no-new-privileges --pull=never --stop-timeout 60 <image> <flags>`, with `Restart=on-failure` and `TimeoutStopSec=75`. |
 | The `tn-gateway` block of `/etc/caddy/Caddyfile` | | With front `caddy` only; `install-caddy.sh` writes and removes it. |
 | `GATEWAY_ALLOW_FROM`, `GATEWAY_UPSTREAM`, `GATEWAY_PREV_HEALTHCHECK` in the validator's `.node-meta` | | Written by `firewall-setup.sh --gateway-from` and `edit-config.sh --set gateway_upstream` in standalone mode. |
@@ -2364,14 +2399,14 @@ Troubleshooting.
 
 | What you see | Cause | Fix |
 |---|---|---|
-| `/ready` answers `503` and submissions get `503` / `-32000` | The node is down or restarting. | Start the node; the gateway turns ready about two polls after the node accepts transactions. |
+| `/ready` answers `503` and submissions get `503` / `-32000` (reads too, with no query endpoint) | The node is down or restarting. | Start the node; the gateway turns ready about two polls after the node accepts transactions. |
 | The same, with the node running | The node does not report worker 0 as accepting transactions. | `curl -s http://127.0.0.1:43174/health/workers` on the node host shows the `accepting_transactions` value the gateway reads. |
 | The same, and `check-node.sh` says the node's `--healthcheck` is on another port than the gateway's readiness URL | The gateway polls the wrong health port. | Run `setup-gateway.sh --enable` again (with `--health-port` in standalone mode). |
 | The same, and `check-node.sh` says the node's launch line has no `--healthcheck` | The node serves no health endpoint. | Add `--healthcheck 43174` to the node command (step 1 of the same-host steps). |
 | The same, standalone | The validator's health check or RPC listens on `127.0.0.1`, or `ufw` does not admit the gateway host. | On the validator: `check-node.sh`, then the `firewall-setup.sh --gateway-from` and `edit-config.sh --set gateway_upstream` steps. |
 | Reads get `502` (`-32001`) or `504` (`-32002`) while submissions work | The query endpoint is down or unreachable from the gateway host. | Check the `--redirect-queries` URL from the gateway host; change it with `setup-gateway.sh --enable` and the full set of options. |
 | `429` (`-32006`) | A client went over 100 requests a second, or behind a load balancer every client looks like the balancer. Submissions alone get it when they went over the reservation (300 a second by default) while queries still pass. | Spread the load, or with `--front none` give the balancer's range with `--trusted-proxies`. For submissions alone, raise `--rate-limit-submissions` with `setup-gateway.sh --enable`. |
-| A `tn_*` call gets `403` (`-32011`, `method not allowed through this gateway`) | The gateway runs without a query endpoint. A gateway these scripts install always has one and sends `tn_*` calls there. | Check that `telcoin-gateway.service` is the unit these scripts wrote (`setup-gateway.sh --status`, issue lines). |
+| A `tn_*`, `debug_*`, `trace_*` or `admin_*` call gets `403` (`-32011`, `method not allowed through this gateway`) | The gateway runs without a query endpoint and refuses those methods. That is expected for a gateway enabled with `--no-redirect-queries`. | `setup-gateway.sh --status` tells which it is: its first line says `for every call (no query redirect)`, and `--json` gives `"redirect_queries":null`. To serve those calls, run `setup-gateway.sh --enable` again with `--redirect-queries <url>` and the full set of options. When `--status` names a query endpoint, check that `telcoin-gateway.service` is the unit these scripts wrote (the issue lines of `--status`). |
 | `405` | A `GET` or a WebSocket upgrade. | Send JSON-RPC as `POST`; the gateway has no WebSocket. |
 | `413` | The request body is too large. | Send smaller requests. |
 | The certificate does not issue | The A record does not point at this host, or 80 and 443 are closed in a firewall in front of it. | `install-caddy.sh --phase=gateway-check-dns --gateway-domain <name>`, open 80 and 443 in the cloud firewall, then `sudo journalctl -u caddy -n 50`. |

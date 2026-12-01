@@ -621,6 +621,19 @@ validator side. Rules:
   has no line, loads with the default (`GW_RATE_LIMIT_SUBMISSIONS_DEFAULT`, 300), and
   `--refresh` writes the line and the `--rate-limit-submissions` flag. A flag added to the
   unit goes into `GW_REQUIRED_FLAGS` too, so `gw_image_probe` refuses an image without it.
+- An empty `REDIRECT_QUERIES` in `gateway.meta` means no query endpoint
+  (`setup-gateway.sh --no-redirect-queries`): the gateway sends every call to the worker. The key
+  stays mandatory (a file without the line is refused as one that lacks it), no key is added and
+  `GATEWAY_META_VERSION` stays 1. `--no-redirect-queries` and a `--redirect-queries` URL are
+  exclusive: `gw_validate_inputs` refuses a run that gives both, and one that gives neither.
+  `gw_render_args` leaves the flag out when the URL is empty, and must keep the line with a URL
+  byte-identical, so `--refresh` does not restart an installed gateway. `GW_REQUIRED_FLAGS` is
+  every flag a unit can pass, so it still lists `--redirect-queries`. The warning comes from
+  `gw_routing_text`, which `sg_summary_enable` prints before the consent and
+  `_gw_refresh_locked` after every refresh that went through; `gateway_require_lib` lists it.
+  The unit does not pass `--denied-method-prefixes`: the gateway's default
+  (`tn_,debug_,trace_,admin_`) applies, and the second phase of `gateway_smoke.sh` pins that on
+  the real image.
 - On a host with a gateway and no node, the firewall's state (`SSH_ALLOW_FROM`) lives in
   `gateway.meta` too: `firewall-setup.sh` writes it with `meta_set`, and `lib/gateway.sh` writes
   that file key by key (`meta_set`), so each keeps the other's keys.
