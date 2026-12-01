@@ -3,9 +3,10 @@
 # lib/gateway.sh -- the worker gateway: telcoin-network's worker-gateway image,
 # run by docker under systemd, as the public JSON-RPC front of a node's worker.
 # Submissions go to the worker (on this host, or a validator's private address);
-# every other call goes to the --redirect-queries URL. HTTP only, no TLS: with
-# front "caddy" it listens on 127.0.0.1 behind the Caddy edge, with front "none"
-# on 0.0.0.0.
+# every other call goes to the --redirect-queries URL, or to the worker too when
+# the gateway has none (--no-redirect-queries). HTTP only, no TLS: with front
+# "caddy" it listens on 127.0.0.1 behind the Caddy edge, with front "none" on
+# 0.0.0.0.
 #
 # Sourced at the end of lib/common.sh, so every script that sources the library
 # gets the gw_* functions. Function definitions and plain variables only; no
@@ -49,7 +50,7 @@
 #
 # Version (tracked by update-scripts.sh). Plain, not readonly, so re-sourcing
 # common.sh cannot trip on a readonly redefinition.
-GATEWAY_VERSION="2.3.0"
+GATEWAY_VERSION="2.4.0"
 
 # Image trust (contract 3.4). Only <repository>@sha256:<64 lowercase hex>.
 # The package every signed telcoin-network release publishes its worker-gateway
@@ -78,7 +79,7 @@ GW_DEVNET_IMAGE_REPOS="us-docker.pkg.dev/telcoin-network/tn-public/worker-gatewa
 GW_TESTNET_IMAGE_PIN="ghcr.io/telcoin-association/tn-worker-gateway@sha256:efed742a8a32db4f71b397d17ac448bcd98dcc0d14083197c1f7cecbc72bcffb" GW_TESTNET_PIN_RELEASE="v0.18.0-adiri"
 # network-gated: the mainnet pin and its release (vX.Y.Z); gw_image_allowed reads them for mainnet only
 GW_MAINNET_IMAGE_PIN="" GW_MAINNET_PIN_RELEASE=""
-# Every flag the unit passes; gw_image_probe needs each in the image's --help.
+# Every flag the unit can pass; gw_image_probe needs each in the image's --help.
 GW_REQUIRED_FLAGS="--listen-addr --probe-addr --metrics --upstream-rpc-url --upstream-readiness-url --worker-id --redirect-queries --rate-limit-submissions --trusted-proxies"
 # docker for the unit text when `command -v docker` gives no absolute path.
 GW_DOCKER_FALLBACK="/usr/bin/docker"
@@ -89,11 +90,13 @@ GW_DOCKER_FALLBACK="/usr/bin/docker"
 # setup-gateway.sh --rate-limit-submissions sets another value, 0 included.
 GW_RATE_LIMIT_SUBMISSIONS_DEFAULT="300"
 
-# Inputs the script sets (empty = not given).
+# Inputs the script sets (empty = not given). GW_IN_NO_REDIRECT is 1 for
+# --no-redirect-queries: no query endpoint, in place of a GW_IN_REDIRECT URL.
 : "${GW_IN_MODE:=}" "${GW_IN_NETWORK:=}" "${GW_IN_IMAGE:=}" "${GW_IN_DOMAIN:=}" "${GW_IN_FRONT:=}"
 : "${GW_IN_UPSTREAM:=}" "${GW_IN_RPC_PORT:=}" "${GW_IN_HEALTH_PORT:=}" "${GW_IN_REDIRECT:=}"
 : "${GW_IN_LISTEN_PORT:=}" "${GW_IN_PROBE_PORT:=}" "${GW_IN_METRICS_PORT:=}" "${GW_IN_TRUSTED_PROXIES:=}"
 : "${GW_IN_RATE_LIMIT_SUBMISSIONS:=}"
+: "${GW_IN_NO_REDIRECT:=}"
 # install-caddy.sh's path; empty skips the Caddy step with a warning.
 : "${GW_CADDY_SCRIPT:=}"
 # Seconds gw_enable and gw_refresh wait for GET /health after a (re)start.
@@ -106,7 +109,8 @@ GW_RATE_LIMIT_SUBMISSIONS_DEFAULT="300"
 #   GW_V_*       gw_validate_inputs (or gateway.meta): MODE NETWORK IMAGE DOMAIN
 #                FRONT UPSTREAM RPC_PORT HEALTH_PORT REDIRECT LISTEN_PORT
 #                PROBE_PORT METRICS_PORT TRUSTED_PROXIES RATE_LIMIT_SUBMISSIONS,
-#                plus UPSTREAM_HOST
+#                plus UPSTREAM_HOST. REDIRECT "" = no query endpoint: the gateway
+#                sends every call to the worker
 #   GW_ST_*      gw_status, one per status field: INSTALLED ENABLED ACTIVE
 #                IMAGE_HELD HEALTH READY READY_ANY (true|false); MODE FRONT DOMAIN
 #                IMAGE LISTEN PROBE METRICS UPSTREAM_RPC UPSTREAM_READINESS
@@ -343,7 +347,8 @@ _gw_chain_check() {
 # gw_validate_inputs [FN] -- resolve the GW_IN_* inputs and their defaults into
 # GW_V_* and refuse (rc 1, GW_ERR, said through FN) everything contract 3.1
 # lists: mode against this host, network, upstream, front and domain, ports,
-# the redirect URL, the image trust rule, docker. Changes nothing.
+# the redirect URL or GW_IN_NO_REDIRECT (exactly one of the two; the flag leaves
+# GW_V_REDIRECT empty), the image trust rule, docker. Changes nothing.
 gw_validate_inputs() {
     local fn="${1:-}" node=0 nnet="" net rc bind="" launch="" target="" p v
     GW_ERR=""
@@ -442,12 +447,16 @@ gw_validate_inputs() {
         done
     fi
 
-    [[ -n "$GW_IN_REDIRECT" ]] || { _gw_refuse "give --redirect-queries <url> (where the gateway sends every call that is not a submission)" "$fn" || return 1; }
-    _gw_redirect_ok "$GW_IN_REDIRECT" || { _gw_refuse "--redirect-queries must be http(s)://host[:port][/path] (a hostname or IPv4 address, a port 1-65535, and letters, digits and . - _ ~ / in the path)" "$fn" || return 1; }
-    if _gw_redirect_loops "$GW_IN_REDIRECT"; then
-        _gw_refuse "--redirect-queries ${GW_IN_REDIRECT} points at ${_GW_LOOP_WHAT}, and the gateway refuses to start with that: give a node that answers queries" "$fn" || return 1
+    if [[ -n "$GW_IN_NO_REDIRECT" ]]; then
+        [[ -z "$GW_IN_REDIRECT" ]] || { _gw_refuse "give --redirect-queries <url> or --no-redirect-queries, not both" "$fn" || return 1; }
+    else
+        [[ -n "$GW_IN_REDIRECT" ]] || { _gw_refuse "give --redirect-queries <url> (where the gateway sends every call that is not a submission), or --no-redirect-queries to send every call to the worker" "$fn" || return 1; }
+        _gw_redirect_ok "$GW_IN_REDIRECT" || { _gw_refuse "--redirect-queries must be http(s)://host[:port][/path] (a hostname or IPv4 address, a port 1-65535, and letters, digits and . - _ ~ / in the path)" "$fn" || return 1; }
+        if _gw_redirect_loops "$GW_IN_REDIRECT"; then
+            _gw_refuse "--redirect-queries ${GW_IN_REDIRECT} points at ${_GW_LOOP_WHAT}, and the gateway refuses to start with that: give a node that answers queries" "$fn" || return 1
+        fi
+        GW_V_REDIRECT="$GW_IN_REDIRECT"
     fi
-    GW_V_REDIRECT="$GW_IN_REDIRECT"
 
     if [[ -n "$GW_IN_TRUSTED_PROXIES" ]]; then
         _gw_proxies_ok "$GW_IN_TRUSTED_PROXIES" || { _gw_refuse "--trusted-proxies takes a comma list of addresses or CIDRs" "$fn" || return 1; }
@@ -604,7 +613,8 @@ gw_image_probe() {
 # Rendering (from GW_V_*)
 # -----------------------------------------------------------------------------
 
-# gw_render_args -- the gateway's argument line, one line.
+# gw_render_args -- the gateway's argument line, one line. No --redirect-queries
+# when GW_V_REDIRECT is empty.
 gw_render_args() {
     local a="127.0.0.1:${GW_V_LISTEN_PORT}"
     [[ "$GW_V_FRONT" != "none" ]] || a="0.0.0.0:${GW_V_LISTEN_PORT}"
@@ -612,8 +622,9 @@ gw_render_args() {
         " --metrics 127.0.0.1:${GW_V_METRICS_PORT}" \
         " --upstream-rpc-url http://${GW_V_UPSTREAM_HOST}:${GW_V_RPC_PORT}" \
         " --upstream-readiness-url http://${GW_V_UPSTREAM_HOST}:${GW_V_HEALTH_PORT}/health/workers" \
-        " --worker-id 0 --redirect-queries ${GW_V_REDIRECT}" \
-        " --rate-limit-submissions ${GW_V_RATE_LIMIT_SUBMISSIONS}"
+        " --worker-id 0"
+    [[ -z "$GW_V_REDIRECT" ]] || printf ' --redirect-queries %s' "$GW_V_REDIRECT"
+    printf ' --rate-limit-submissions %s' "$GW_V_RATE_LIMIT_SUBMISSIONS"
     [[ -z "$GW_V_TRUSTED_PROXIES" ]] || printf ' --trusted-proxies %s' "$GW_V_TRUSTED_PROXIES"
     printf '\n'
 }
@@ -671,7 +682,8 @@ _gw_meta_diff() {
 }
 
 # _gw_load_meta -- GW_V_* from gateway.meta. rc 0; 1 a key is missing or a value
-# is not one this library writes; 2 a key is on more than one line (GW_ERR).
+# is not one this library writes; 2 a key is on more than one line (GW_ERR). An
+# empty REDIRECT_QUERIES is a gateway with no query endpoint.
 _gw_load_meta() {
     local k v rc s missing=""
     for k in NETWORK MODE FRONT DOMAIN IMAGE UPSTREAM_HOST RPC_PORT HEALTH_PORT LISTEN_PORT \
@@ -711,7 +723,7 @@ _gw_load_meta() {
         _gw_port_ok "$v" || { GW_ERR="${TN_GATEWAY_META} holds an invalid port (${v})"; return 1; }
     done
     if ! _gw_network_ok "$GW_V_NETWORK" || ! _tn_ipv4_strict "$GW_V_UPSTREAM_HOST" \
-        || ! _gw_redirect_ok "$GW_V_REDIRECT" \
+        || { [[ -n "$GW_V_REDIRECT" ]] && ! _gw_redirect_ok "$GW_V_REDIRECT"; } \
         || { [[ -n "$GW_V_TRUSTED_PROXIES" ]] && ! _gw_proxies_ok "$GW_V_TRUSTED_PROXIES"; } \
         || ! _gw_rate_ok "$GW_V_RATE_LIMIT_SUBMISSIONS"; then
         GW_ERR="${TN_GATEWAY_META} holds a value this release does not write"
@@ -1031,9 +1043,20 @@ _gw_caddy_block_present() {
 
 # _gw_summary -- one line of what runs, from GW_V_*.
 _gw_summary() {
-    local a="127.0.0.1"
+    local a="127.0.0.1" q=", queries to ${GW_V_REDIRECT}"
     [[ "$GW_V_FRONT" != "none" ]] || a="0.0.0.0"
-    printf '%s\n' "listen ${a}:${GW_V_LISTEN_PORT}${GW_V_DOMAIN:+ (https://${GW_V_DOMAIN}/ through Caddy)}, worker http://${GW_V_UPSTREAM_HOST}:${GW_V_RPC_PORT}, queries to ${GW_V_REDIRECT}"
+    [[ -n "$GW_V_REDIRECT" ]] || q=" for every call (no query redirect)"
+    printf '%s\n' "listen ${a}:${GW_V_LISTEN_PORT}${GW_V_DOMAIN:+ (https://${GW_V_DOMAIN}/ through Caddy)}, worker http://${GW_V_UPSTREAM_HOST}:${GW_V_RPC_PORT}${q}"
+}
+
+# gw_routing_text -- one line, from GW_V_*: where the gateway sends a call. With
+# no redirect URL it is the warning that the worker gets every call.
+gw_routing_text() {
+    if [[ -n "${GW_V_REDIRECT:-}" ]]; then
+        printf '%s\n' "Transaction submissions go to the node's worker at http://${GW_V_UPSTREAM_HOST:-?}:${GW_V_RPC_PORT:-?}; every other call is proxied to ${GW_V_REDIRECT:-?}."
+    else
+        printf '%s\n' "No query is redirected (--no-redirect-queries): the worker gateway forwards every request to the node's worker at http://${GW_V_UPSTREAM_HOST:-?}:${GW_V_RPC_PORT:-?}, reads included. It still refuses tn_, debug_, trace_ and admin_ methods."
+    fi
 }
 
 # -----------------------------------------------------------------------------
@@ -1144,6 +1167,7 @@ _gw_refresh_locked() {
     gw_image_probe "$GW_V_IMAGE" "$fn" || { _gw_refuse "$GW_ERR" "$fn" || return 1; }
     _gw_apply "$fn" refreshed || return $?
     _gw_reset_undo
+    [[ -n "$GW_V_REDIRECT" ]] || _gw_say warn "$(gw_routing_text)" "$fn"
     if [[ -z "$GW_APPLIED" ]]; then
         _gw_say ok "The worker gateway is current; nothing had to change." "$fn"
         return 0
@@ -1251,7 +1275,7 @@ _gw_issue() {
 # values then come from the unit file and the checks that need root (image held
 # when docker refuses, drift against gateway.meta) are skipped, which is said.
 gw_status() {
-    local fn="${1:-}" unit lrc=0 root=0 a text nnet=""
+    local fn="${1:-}" unit lrc=0 root=0 a text nnet="" who rknown=1
     GW_ERR=""
     _GW_NISSUES=0
     GW_ST_INSTALLED="false" GW_ST_ENABLED="false" GW_ST_ACTIVE="false" GW_ST_MODE="" GW_ST_FRONT=""
@@ -1278,12 +1302,12 @@ gw_status() {
         _gw_load_meta || lrc=$?
         if [[ "$lrc" -ne 0 ]]; then
             _gw_issue "${GW_ERR}: run setup-gateway.sh --enable again with the settings you want" "$fn"
-            _gw_load_unit || true
+            _gw_load_unit || rknown=0
         fi
     else
         lrc=3
         _gw_say log "Not root: ${TN_GATEWAY_META} cannot be read, so these values come from the unit file and the drift check is skipped." "$fn"
-        _gw_load_unit || true
+        _gw_load_unit || rknown=0
     fi
     GW_ST_NETWORK="$GW_V_NETWORK" GW_ST_MODE="$GW_V_MODE" GW_ST_FRONT="$GW_V_FRONT"
     GW_ST_DOMAIN="$GW_V_DOMAIN" GW_ST_IMAGE="$GW_V_IMAGE" GW_ST_REDIRECT_QUERIES="$GW_V_REDIRECT"
@@ -1318,7 +1342,11 @@ gw_status() {
         _gw_issue "The gateway runs but GET /health on ${GW_ST_PROBE:-its probe port} does not answer 200 (see journalctl -u ${TN_GATEWAY_UNIT})" "$fn"
     fi
     if [[ "$GW_ST_HEALTH" == "true" && "$GW_ST_READY" != "true" ]]; then
-        _gw_say log "The gateway's /ready is not 200: the worker at ${GW_ST_UPSTREAM_READINESS:-its upstream} is not accepting transactions (the node may be down or catching up); submissions get 503 until it is." "$fn"
+        # With no query endpoint a read gets 503 too. rknown=0: neither
+        # gateway.meta nor the unit said whether there is one.
+        who="submissions get"
+        [[ "$rknown" == 0 || -n "$GW_V_REDIRECT" ]] || who="every call gets"
+        _gw_say log "The gateway's /ready is not 200: the worker at ${GW_ST_UPSTREAM_READINESS:-its upstream} is not accepting transactions (the node may be down or catching up); ${who} 503 until it is." "$fn"
     fi
 
     if [[ -n "$GW_V_IMAGE" ]]; then

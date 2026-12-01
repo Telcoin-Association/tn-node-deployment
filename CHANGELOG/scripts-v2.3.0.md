@@ -48,7 +48,9 @@ and the Node Manager UI stay refused on mainnet.
 | install-caddy | 2.2.2 |
 | migrate-node-naming | 2.0.1 |
 | update-scripts | 2.2.2 |
+| setup-gateway | 2.4.0 |
 | lib/common (`COMMON_VERSION`) | 2.2.10 |
+| lib/gateway (`GATEWAY_VERSION`) | 2.4.0 |
 | telcoin-ui (`UI_VERSION`) | 2.1.4 |
 | install-ui | 2.1.1 |
 
@@ -244,6 +246,21 @@ release installs with them.
 - `update-scripts.sh` warns when there is no installed `MANIFEST` to compare the serial with; it passed without a word before.
 - When this release is published, `https://install.telcoin.network/<tag>/install.sh` serves it and every earlier signed release, each with its `MANIFEST` and `MANIFEST.asc` at `/<tag>/`. The publish workflows refuse a tag that no release key signed, an expired release and a serial below the live site's, and never overwrite a published AWS template (this repository's #94).
 
+### setup-gateway 2.4.0
+
+- `setup-gateway.sh --enable --no-redirect-queries`, on every network, enables a worker gateway with no query endpoint, for a gateway host that cannot reach one, such as the gateway of a validator that sits behind a firewall and takes bridge transactions (OPERATOR.md section 4.15).
+  `--enable` needed `--redirect-queries <url>` before; it now takes one of the two, never both.
+  The gateway then forwards every call to the node's worker, reads included, and a batch that mixes submissions with reads goes whole to the worker.
+  It refuses methods that start with `tn_`, `debug_`, `trace_` or `admin_` with `403` and JSON-RPC error `-32011` (`method not allowed through this gateway`), and while the worker is not ready every call gets `503` / `-32000`, not only submissions.
+- The scripts warn that no query is redirected: `No query is redirected (--no-redirect-queries): the worker gateway forwards every request to the node's worker at http://<host>:<port>, reads included. It still refuses tn_, debug_, trace_ and admin_ methods.`
+  The enable prints it in the summary before it asks, with `--yes` too, and in `--json` mode inside the summary's one `warn` event; every `--refresh` that goes through prints it again, also when nothing had to change.
+  The first line of `--status`, and the last lines of an enable or a refresh that changed something, say `for every call (no query redirect)` where a gateway with a query endpoint has `queries to <url>`, and the `--status` line for a worker that is not ready ends `every call gets 503 until it is.`
+- `gateway.meta` keeps `REDIRECT_QUERIES=` with an empty value (no new key: `GATEWAY_META_VERSION` stays 1, and a file without the line is still refused), the unit passes no `--redirect-queries`, and `--status --json` gives `"redirect_queries":null`.
+  To go back to a query endpoint, run `--enable` again with `--redirect-queries <url>` and the full set of options.
+- A gateway enabled with `--redirect-queries` sees no change: its unit is byte for byte what it was, so `--refresh` does not restart it.
+- `lib/gateway.sh` 2.4.0 holds the change, and `setup-gateway.sh` 2.4.0 needs it: against an older library it stops with exit 2 and names `update-scripts.sh`.
+- `setup-gateway.sh` 2.3.0 and `lib/gateway.sh` 2.3.0, also in this release, added `--rate-limit-submissions N`, the submissions a second the gateway keeps for single `eth_sendRawTransaction` calls out of its global bucket (300 by default, `0` turns the reservation off; OPERATOR.md section 4.15).
+
 ## New keys, flags and exit codes
 
 | Key, flag or exit code | What it is |
@@ -259,6 +276,8 @@ release installs with them.
 | `TN_CRED_HEALTH_SECS` at finalize | Seconds a `--json` finalize waits after the start for the unit to be active and its RPC to answer (default 300) |
 | UI finalize field `genesis_dir`, helper variable `TN_SETUP_GENESIS_DIR` | The directory the helper passes to finalize as `--genesis-dir`; install-ui keeps the variable through sudo |
 | `install.sh --allow-older`, or `TN_ALLOW_OLDER=1` | Installs a release the serial check refuses (an older serial, the same serial with a different manifest, or an installed record without a readable serial), with a warning instead of the refusal |
+| `setup-gateway.sh --enable --no-redirect-queries` | Enables the worker gateway with no query endpoint: the worker gets every call, reads included, and `tn_`, `debug_`, `trace_` and `admin_` methods get `403` (`-32011`). Takes no value; given in place of `--redirect-queries <url>`, never with it |
+| `gateway.meta` `REDIRECT_QUERIES=` with an empty value; `--status --json` `"redirect_queries":null` | A gateway with no query endpoint. The key is still required, and `GATEWAY_META_VERSION` stays 1 |
 
 ## Refusals and warnings you may now see
 
@@ -284,6 +303,9 @@ release installs with them.
 | `The <network> chain configs were refused (see above); nothing was copied. Finalize can also take --genesis-dir <dir>, ...` or `Could not get the <network> chain configs (see above). Finalize can also take --genesis-dir <dir> ...` (finalize) | Fix the cause the warning above names, or pass `--genesis-dir <dir>` with the three files at the pinned tag. |
 | `<service> did not hold after the start (stopped)` or `(no RPC within <N> s)` (finalize) | Read `journalctl -u <service> --no-pager -n 50`. The unit stays installed and enabled. |
 | The installer names the installed and the downloaded release and their serials, then says `Nothing was changed.` and names `--allow-older` | Nothing was installed. For the same serial with a different manifest, write to support@telcoin.org. To go back to an older release on purpose, run the installer again with `--allow-older`. |
+| `No query is redirected (--no-redirect-queries): the worker gateway forwards every request to the node's worker at ..., reads included. ...` (`setup-gateway.sh --enable` and `--refresh`, warning) | Nothing, when the gateway is meant to run without a query endpoint. To give it one, run `setup-gateway.sh --enable` again with `--redirect-queries <url>` and the full set of options. |
+| `give --redirect-queries <url> or --no-redirect-queries, not both` (`setup-gateway.sh --enable`) | Give one of the two. |
+| `give --redirect-queries <url> (where the gateway sends every call that is not a submission), or --no-redirect-queries to send every call to the worker` (`setup-gateway.sh --enable`; it used to name `--redirect-queries` alone) | Give `--redirect-queries <url>`, or `--no-redirect-queries` for a gateway with no query endpoint (OPERATOR.md section 4.15). |
 
 OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is left out of
 `committee_peers` and the refusals of a trusted nodes map.
