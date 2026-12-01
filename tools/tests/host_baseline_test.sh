@@ -595,6 +595,7 @@ setup_take_lock() { rec lock; }
 setup_release_lock() { rec unlock; }
 for f in setup_read_passphrase init_public_rpc_flags init_install_flags init_node_inputs init_node_extra_flags \
          json_check_install_flags json_refuse_installed finalize_install_inputs finalize_node_extra_flags \
+         finalize_keys_ready finalize_chain_configs \
          step_welcome step_preflight step_config step_create_infrastructure step_generate_keys \
          step_write_config step_create_service step_public_rpc step_testnet_addons step_alerts step_final_summary; do
     eval "${f}() { rec ${f}; return 0; }"

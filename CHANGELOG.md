@@ -7,6 +7,31 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### Finalize checks what keygen left and waits for the node, November 2026 -- setup-node 2.1.8, install-ui 2.1.1, telcoin-ui 2.1.4
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). A `--json --phase=finalize` checks what
+keygen left before it writes the configuration (this repository's #91). The new
+`finalize_network_check` refuses a `--network` other than the `NETWORK` keygen recorded, right
+after the root check; before, only a mainnet record refused another network. The new
+`finalize_keys_ready` requires `node-keys/bls.kw` and `node-info.yaml` in the data directory,
+decrypts the stored passphrase and has the release's `keytool verify` open the BLS key with it. A
+credential that does not decrypt on the host, a passphrase that does not open the key and a keytool
+that cannot run are refused before anything is written; a release with no `keytool verify` is
+logged and not refused. The passphrase stays in an unexported shell variable, never on a command
+line or in a message. On mainnet, finalize holds an existing binary to the build-feature rule of
+the mainnet keygen (`check_binary_mainnet`) and refuses a plaintext passphrase file, given with
+`--passphrase-method stdin` or recorded as `PASSPHRASE_METHOD=stdin`; finalize stays refused on
+mainnet until a release enables it. The new `finalize_chain_configs` gets the pinned chain configs
+before the configuration is written, or takes `--genesis-dir <dir>` and fetches nothing, and the
+non-interactive refusal for missing files names the files, the directory and `--genesis-dir`. After
+the start, the new `setup_confirm_started` polls every 3 seconds, up to `TN_CRED_HEALTH_SECS`
+(default 300), until the unit is active and `eth_chainId` answers on `127.0.0.1`; a unit that
+stops, or no answer in that time, fails the run with `... did not hold after the start (...)`, so
+`"ok":true` now means the node runs and read its key. Interactive setup keeps its 3-second check.
+The Node Manager UI's finalize request takes an optional `genesis_dir` (an absolute path, no `..`),
+which the server passes to the helper as `TN_SETUP_GENESIS_DIR` and the helper to finalize as
+`--genesis-dir`; install-ui adds the variable to the sudoers `env_keep` list.
+
 ### Serial check in install.sh and release gates in the publish workflows, November 2026 -- update-scripts 2.2.2, install.sh, publish-installer.yml, publish-aws-templates.yml
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). After it verifies a release,
