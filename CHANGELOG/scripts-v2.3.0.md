@@ -8,8 +8,9 @@ may still change.
 
 So far it holds five fixes for what could cut a mainnet validator off, or stop it, on genesis day,
 a way to generate mainnet keys before the mainnet genesis exists, an RPC URL for a mainnet
-validator's worker gateway from those keys on, and a finalize that checks those keys before it
-writes anything. Mainnet starts with ten staked validators on a
+validator's worker gateway from those keys on, a finalize that checks those keys before it
+writes anything, and an update that starts the node again when its run is cut short after the
+stop. Mainnet starts with ten staked validators on a
 closed subnet that the rest of the network reaches through trusted observer hubs, and a validator
 that cannot be reached at genesis cannot be fixed in time.
 
@@ -35,6 +36,13 @@ that cannot be reached at genesis cannot be fixed in time.
    `--genesis-dir`, and reports done only once the node answers RPC (see [setup-node
    2.1.8](#setup-node-218) and [Node Manager UI 2.1.4](#node-manager-ui-214-and-install-ui-211);
    OPERATOR.md section 7.1).
+8. update-node starts the node again when its run ends between the stop and the start, refuses an
+   unknown running release on mainnet, checks the floor and the downgrade again at apply, and
+   leaves room for the restart in the epoch margin; a failed start of the node unit reaches the
+   alerts add-on at once (see [update-node 2.2.0](#update-node-220),
+   [lib/common 2.2.10](#libcommon-2210) and
+   [lib/alerts 2.1.1 and lib/tn-heartbeat 2.1.1](#libalerts-211-and-libtn-heartbeat-211);
+   OPERATOR.md sections 4.2 and 9).
 
 Nothing here enables mainnet: `TN_MAINNET_ENABLED` stays 0, and finalize, the interactive install
 and the Node Manager UI stay refused on mainnet.
@@ -48,13 +56,16 @@ and the Node Manager UI stay refused on mainnet.
 | install-caddy | 2.2.2 |
 | migrate-node-naming | 2.0.1 |
 | update-scripts | 2.2.2 |
-| lib/common (`COMMON_VERSION`) | 2.2.8 |
+| lib/common (`COMMON_VERSION`) | 2.2.10 |
 | telcoin-ui (`UI_VERSION`) | 2.1.4 |
 | install-ui | 2.1.1 |
+| update-node | 2.2.0 |
+| lib/alerts (`ALERTS_VERSION`) | 2.1.1 |
+| lib/tn-heartbeat (`HEARTBEAT_VERSION`) | 2.1.1 |
 
 Every other script, library and UI file keeps its version; `ui/telcoin-ui-helper.sh` has no
-version line of its own. setup-node 2.1.8 and edit-config 2.2.4 need lib/common 2.2.8, which the
-release installs with them.
+version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2.0 need lib/common
+2.2.10, which the release installs with them.
 
 ## What changed
 
@@ -238,6 +249,36 @@ release installs with them.
 - `update-scripts.sh` warns when there is no installed `MANIFEST` to compare the serial with; it passed without a word before.
 - When this release is published, `https://install.telcoin.network/<tag>/install.sh` serves it and every earlier signed release, each with its `MANIFEST` and `MANIFEST.asc` at `/<tag>/`. The publish workflows refuse a tag that no release key signed, an expired release and a serial below the live site's, and never overwrite a published AWS template (this repository's #94).
 
+### update-node 2.2.0
+
+- From the stop of the node unit (`wait_for_service_stopped`) to its start (`start_service`), update-node ignores a terminal hang-up (SIGHUP, a dropped SSH session), so the run completes (#96).
+  When the run still ends in that window (TERM, INT, an internal failure), the EXIT trap puts the previous binary and launch files back from the backups the run took, reloads systemd and starts the unit before it writes any output, then prints `<unit> was stopped by this run, which ended before starting it again (rc N); it is started again on the previous files. The pending update is kept: run sudo ./update-node.sh again to apply it.` (an `error` event before `done` with `--json`; the exit code does not change).
+  When the previous binary cannot be put back, the unit stays stopped, as a rollback leaves it, and the error reads `<unit> was stopped by this run and the previous binary could not be put back, so it stays stopped. Recover manually: <restore commands> && sudo systemctl start <unit>`.
+  When a launch file cannot be put back, a warning says that the unit may run with a launch file this run wrote.
+  After a one-way update reached its first start (the storage migration marker), nothing is put back and the new release's files are started. The pending update is kept in every case.
+- New `installed_binary_version`: with no version marker, update-node runs `/opt/telcoin/telcoin-network --version` (under `timeout 20` where `timeout` exists), takes the release from its `Version:` field, else the first `x.y.z` it prints, and logs `No version marker is recorded; the installed binary reports vX.Y.Z.`
+  When the running release is still unknown, mainnet refuses the update for a binary and a Docker install (`The running release is not recorded and could not be read from the installed binary, so whether <new> is older cannot be checked; on mainnet that is refused. Nothing was changed.`, for Docker `The running release is not recorded (no release tag for the running image), ...`) and prints a line that says how to record the release; `--allow-downgrade` does not lift it. Testnet and devnet keep the warning and go on.
+  With `--json` the refusal is an `error` event, then one `done` with the phase, `"downgrade":false` and `"storage_downgrade":false`.
+- New `apply_recheck`: every apply path (interactive source and Docker, `--json` source and Docker) runs the floor check and the downgrade check again first, before any backup, epoch wait or stop, since a scripts update can raise the floor after prepare and another apply can change the running release.
+  A refusal keeps the pending update and prints the same message as prepare; with `--json`, one `error` event and one `done` with `"phase":"apply"`.
+  A testnet downgrade prepared with `--allow-downgrade` needs `--allow-downgrade` again at apply.
+- The source apply paths back up the launch files before the epoch wait and the stop, so the stopped window holds only the install, the re-render and the start.
+
+### lib/common 2.2.10
+
+- Both node unit forms of `_tn_node_unit_text` (binary and Docker) carry `OnFailure=telcoin-heartbeat.service` directly after `StartLimitBurst=5`.
+  A start-limit hit (five failed starts in 60 s) or any other failed stop starts the alerts add-on's heartbeat run at once, which pushes the node's state and the unit's `Result`.
+  Without the alerts add-on that unit does not exist: systemd logs one `Failed to enqueue OnFailure= job` line per failure, and nothing else happens.
+  An installed node gets the line the next time update-node applies an update, since apply writes the unit again from `.node-meta`.
+- New `_tn_epoch_stop_allowance`: `TN_EPOCH_STOP_ALLOWANCE` when it is a whole number of 1-9 digits, else 180. `_tn_epoch_timing` adds it to a derived or default margin for the stop itself (`TimeoutStopSec` up to 120 s), the post-stop backup and re-render, and the data dir open; a `TN_EPOCH_MARGIN` from the environment gets none, and `TN_EPOCH_STOP_ALLOWANCE=0` restores the bare margin.
+  The 6 h epoch of mainnet and testnet gives a margin of 480 s (was 300), a 12 h epoch 780 (was 600), a 7-day epoch 1080 (was 900), and no epoch length 480 (was 300); settle is unchanged.
+  When the allowance applies, the timing sentences end `The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).` (`_tn_epoch_allowance_text`).
+
+### lib/alerts 2.1.1 and lib/tn-heartbeat 2.1.1
+
+- The heartbeat runner's state read (the `ExecStartPre` that lib/alerts writes) adds `-p Result`, so the state carries the node unit's `Result`.
+- lib/tn-heartbeat names that result in its down reasons when it is set and is not `success`: `service telcoin restarted after a failure (NRestarts N, result start-limit-hit)` and `service telcoin inactive (failed, result start-limit-hit)`. A `Result` of `success` adds nothing.
+
 ## New keys, flags and exit codes
 
 | Key, flag or exit code | What it is |
@@ -253,6 +294,7 @@ release installs with them.
 | `TN_CRED_HEALTH_SECS` at finalize | Seconds a `--json` finalize waits after the start for the unit to be active and its RPC to answer (default 300) |
 | UI finalize field `genesis_dir`, helper variable `TN_SETUP_GENESIS_DIR` | The directory the helper passes to finalize as `--genesis-dir`; install-ui keeps the variable through sudo |
 | `install.sh --allow-older`, or `TN_ALLOW_OLDER=1` | Installs a release the serial check refuses (an older serial, the same serial with a different manifest, or an installed record without a readable serial), with a warning instead of the refusal |
+| `TN_EPOCH_STOP_ALLOWANCE` | Seconds a derived or default restart margin adds for the restart itself (default 180; `0` turns it off); a `TN_EPOCH_MARGIN` you set gets none |
 
 ## Refusals and warnings you may now see
 
@@ -278,6 +320,11 @@ release installs with them.
 | `The <network> chain configs were refused (see above); nothing was copied. Finalize can also take --genesis-dir <dir>, ...` or `Could not get the <network> chain configs (see above). Finalize can also take --genesis-dir <dir> ...` (finalize) | Fix the cause the warning above names, or pass `--genesis-dir <dir>` with the three files at the pinned tag. |
 | `<service> did not hold after the start (stopped)` or `(no RPC within <N> s)` (finalize) | Read `journalctl -u <service> --no-pager -n 50`. The unit stays installed and enabled. |
 | The installer names the installed and the downloaded release and their serials, then says `Nothing was changed.` and names `--allow-older` | Nothing was installed. For the same serial with a different manifest, write to support@telcoin.org. To go back to an older release on purpose, run the installer again with `--allow-older`. |
+| `The running release is not recorded and could not be read from the installed binary, so whether <new> is older cannot be checked; on mainnet that is refused. Nothing was changed.` or `The running release is not recorded (no release tag for the running image), ...` (update-node, mainnet) | Binary or source install: write one line `vX.Y.Z`, the running release, to `/opt/telcoin/telcoin-network.version` (root, 0644). Docker: set `RELEASE_TAG` and a matching `DOCKER_IMAGE_DIGEST` in `.node-meta`, or run the image by a `<repository>:<release tag>` reference. Then run the update again. |
+| `<ref> is older than v<floor>, ...` or `... is older than the running ...: downgrades are refused.`, now also at apply (update-node) | The prepared update is kept. Discard it and prepare a supported release, or on testnet pass `--allow-downgrade` at apply too. |
+| `<unit> was stopped by this run, which ended before starting it again (rc N); it is started again on the previous files. The pending update is kept: run sudo ./update-node.sh again to apply it.` (update-node, warning; an `error` event with `--json`) | Nothing for the node, which runs the previous files. Run the update again to apply it. |
+| `<unit> was stopped by this run and the previous binary could not be put back, so it stays stopped. Recover manually: ...` (update-node) | Run the commands the message names; they put the backed-up binary back and start the unit. |
+| `service telcoin inactive (failed, result start-limit-hit)` (alerts add-on push) | The node failed five starts within 60 s. Fix the cause from `journalctl -u telcoin`, then `sudo systemctl reset-failed telcoin && sudo systemctl start telcoin` (OPERATOR.md section 9). |
 
 OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is left out of
 `committee_peers` and the refusals of a trusted nodes map.

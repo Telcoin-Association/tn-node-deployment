@@ -309,16 +309,22 @@ seconds, it waits for the epoch to close and then `TN_EPOCH_SETTLE` seconds, nev
 `TN_EPOCH_WAIT_MAX` (1800; 0 turns the wait off). `TN_SKIP_EPOCH_WAIT=1`, and
 `--no-epoch-wait` where a script offers it, skip the wait.
 
-Margin and settle follow the epoch length (`epochDuration` of `tn_getCurrentEpochInfo`, read
-with the boundary): margin is epochDuration / 72 held to 300-900 s, settle epochDuration / 240
-held to 90-300 s (`_tn_epoch_timing`, integer division). The 6 h epoch of mainnet and testnet
-gives 300 and 90, a 12 h epoch 600 and 180, a 7-day epoch 900 and 300. A whole number of seconds
-in `TN_EPOCH_MARGIN` or `TN_EPOCH_SETTLE` is used as given and never clamped. The messages end
-with one sentence naming the values and where they came from ("Margin 300s and settle 90s,
-derived from a 21600 s epoch."). A `TN_EPOCH_WAIT_MAX` set in the environment is kept as set,
+Margin and settle follow the epoch length (`epochDuration` of `tn_getCurrentEpochInfo`, read with
+the boundary): margin is epochDuration / 72 held to 300-900 s plus the stop-and-start allowance,
+settle epochDuration / 240 held to 90-300 s (`_tn_epoch_timing`, integer division). The allowance
+(`_tn_epoch_stop_allowance`: `TN_EPOCH_STOP_ALLOWANCE` when it is 1-9 digits, else 180) covers the
+stop itself (`TimeoutStopSec` up to 120 s), the post-stop backup and re-render, and the data dir
+open; it is added only to a derived or default margin, never to a `TN_EPOCH_MARGIN` from the
+environment. The 6 h epoch of mainnet and testnet gives 480 and 90, a 12 h epoch 780 and 180, a
+7-day epoch 1080 and 300, an unknown length 480 and 90. A whole number of seconds in
+`TN_EPOCH_MARGIN` or `TN_EPOCH_SETTLE` is used as given and never clamped. The messages end with one
+sentence naming the values and where they came from ("Margin 480s and settle 90s, derived from a
+21600 s epoch."), then the allowance sentence of `_tn_epoch_allowance_text` ("The margin includes
+the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).") unless the margin came from the
+environment or the allowance is 0. A `TN_EPOCH_WAIT_MAX` set in the environment is kept as set,
 never raised: when it is shorter than margin + settle + two polls (`TN_EPOCH_POLL`, 15, held to
 5-20), the script warns that the restart may land before the epoch has settled and suggests a
-larger cap or `TN_SKIP_EPOCH_WAIT=1`. The default 1800 covers the largest derived sum, 1240.
+larger cap or `TN_SKIP_EPOCH_WAIT=1`. The default 1800 covers the largest derived sum, 1420.
 Mainnet's epoch is 6 h, equal to telcoin-network's `MAINNET_EPOCH_DURATION_SECS` (#49), so the
 shares and clamps stand. Each network's epoch length is a constant at the top of `lib/common.sh`
 (`MAINNET_EPOCH_DURATION` and `TESTNET_EPOCH_DURATION`, 21600; `DEVNET_EPOCH_DURATION` empty,
@@ -355,6 +361,16 @@ code that stops or restarts the node runs the guard, then the wait, right before
 "wait first, then stop" is about the stop, not about every file edit. A script that owns its
 EXIT trap sets `TN_EXIT_TRAP_OWNED=1` before `tn_acquire_update_lock` and calls
 `tn_release_update_lock` from that trap.
+
+update-node.sh ignores HUP (`trap '' HUP`) only between the stop of the node unit and its start:
+`wait_for_service_stopped` sets it, with `UPDATE_STOPPED_NODE`, before the stop, and `start_service`
+clears both. Its EXIT trap (`update_on_exit`) owns the restart in that window: when the run ends
+between the two, it puts the previous binary and launch files back (nothing after a one-way update's
+first start), reloads systemd and starts the unit before it writes any output, keeps the pending
+state and leaves the exit code as it was. Both node unit forms of `_tn_node_unit_text` keep
+`OnFailure=telcoin-heartbeat.service` directly after `StartLimitBurst=5`; on a host without the
+alerts add-on systemd logs one "Failed to enqueue OnFailure= job" line per failure, which is
+expected.
 
 ## Node admission settings
 

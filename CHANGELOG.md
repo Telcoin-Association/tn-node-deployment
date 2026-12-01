@@ -7,6 +7,37 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### Restart safety in update-node and an alert on a failed start, December 2026 -- update-node 2.2.0, lib/common 2.2.10, lib/alerts 2.1.1, lib/tn-heartbeat 2.1.1
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). update-node.sh no longer leaves the node
+stopped when its run ends between the stop of the node unit and its start (this repository's #96).
+It ignores a terminal hang-up (SIGHUP, a dropped SSH session) in that window, so the run completes.
+When the run still ends there (TERM, INT, an internal failure), the EXIT trap puts the previous
+binary and launch files back from the backups the run took, reloads systemd, starts the unit and
+prints
+`<unit> was stopped by this run, which ended before starting it again (rc N); it is started again on the previous files. The pending update is kept: run sudo ./update-node.sh again to apply it.`
+(an `error` event before `done` with `--json`). When the previous binary cannot be put back, the
+unit stays stopped and the error ends with the manual recovery
+(`... could not be put back, so it stays stopped. Recover manually: ...`). After the first start of
+a one-way update (the storage migration marker) nothing is put back and the new release's files are
+started. The pending update is kept either way.
+With no version marker, the new `installed_binary_version` runs the installed binary with
+`--version` (20 s at most where `timeout` exists), and update-node logs
+`No version marker is recorded; the installed binary reports vX.Y.Z.` A running release that is
+still unknown is refused on mainnet, for binary and Docker installs, with a message that ends
+`Nothing was changed.` and a line that says how to record the release; `--allow-downgrade` does not
+lift it, and testnet and devnet keep the warning. The new `apply_recheck` runs the floor check and
+the downgrade check again first in every apply path, before any backup, epoch wait or stop, so a
+testnet downgrade prepared with `--allow-downgrade` needs the flag again at apply.
+Both node unit forms carry `OnFailure=telcoin-heartbeat.service` after `StartLimitBurst=5`, so a
+start-limit hit starts the alerts add-on's heartbeat run at once, and the pushed reason names the
+unit's result, for example `service telcoin inactive (failed, result start-limit-hit)`; without the
+add-on systemd logs one `Failed to enqueue OnFailure= job` line per failure. A derived or default
+epoch margin gets a stop-and-start allowance, `TN_EPOCH_STOP_ALLOWANCE` (180 s by default, 0 turns
+it off): the 6-hour epoch gives 480 s (was 300), a 12-hour epoch 780 and a 7-day epoch 1080, and a
+`TN_EPOCH_MARGIN` you set gets none. The source apply paths back up the launch files before the
+epoch wait and the stop.
+
 ### Finalize checks what keygen left and waits for the node, November 2026 -- setup-node 2.1.8, install-ui 2.1.1, telcoin-ui 2.1.4
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). A `--json --phase=finalize` checks what
