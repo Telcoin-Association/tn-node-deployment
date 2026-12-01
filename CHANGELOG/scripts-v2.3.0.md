@@ -7,8 +7,9 @@ merged into `main` since `scripts-v2.2.0`; `update-scripts.sh` and the installer
 may still change.
 
 So far it holds five fixes for what could cut a mainnet validator off, or stop it, on genesis day,
-a way to generate mainnet keys before the mainnet genesis exists, and an RPC URL for a mainnet
-validator's worker gateway from those keys on. Mainnet starts with ten staked validators on a
+a way to generate mainnet keys before the mainnet genesis exists, an RPC URL for a mainnet
+validator's worker gateway from those keys on, and a finalize that checks those keys before it
+writes anything. Mainnet starts with ten staked validators on a
 closed subnet that the rest of the network reaches through trusted observer hubs, and a validator
 that cannot be reached at genesis cannot be fixed in time.
 
@@ -29,6 +30,11 @@ that cannot be reached at genesis cannot be fixed in time.
    mainnet the node-side public RPC site and a worker gateway no longer front one node together
    (see [setup-node 2.1.7](#setup-node-217) and [install-caddy 2.2.2](#install-caddy-222);
    OPERATOR.md sections 2.12 and 4.15).
+7. A `--json` finalize checks the network keygen recorded, the keys and the stored passphrase
+   before it writes the configuration, gets the pinned chain configs itself or takes
+   `--genesis-dir`, and reports done only once the node answers RPC (see [setup-node
+   2.1.8](#setup-node-218) and [Node Manager UI 2.1.4](#node-manager-ui-214-and-install-ui-211);
+   OPERATOR.md section 7.1).
 
 Nothing here enables mainnet: `TN_MAINNET_ENABLED` stays 0, and finalize, the interactive install
 and the Node Manager UI stay refused on mainnet.
@@ -36,16 +42,19 @@ and the Node Manager UI stay refused on mainnet.
 | Component | Version |
 |---|---|
 | firewall-setup | 2.2.1 |
-| setup-node | 2.1.7 |
+| setup-node | 2.1.8 |
 | edit-config | 2.2.4 |
 | check-node | 2.2.2 |
 | install-caddy | 2.2.2 |
 | migrate-node-naming | 2.0.1 |
 | update-scripts | 2.2.2 |
 | lib/common (`COMMON_VERSION`) | 2.2.10 |
+| telcoin-ui (`UI_VERSION`) | 2.1.4 |
+| install-ui | 2.1.1 |
 
-Every other script, library and UI file keeps its version. setup-node 2.1.7 and edit-config 2.2.4
-need lib/common 2.2.8, which the release installs with them.
+Every other script, library and UI file keeps its version; `ui/telcoin-ui-helper.sh` has no
+version line of its own. setup-node 2.1.8 and edit-config 2.2.4 need lib/common 2.2.8, which the
+release installs with them.
 
 ## What changed
 
@@ -131,6 +140,28 @@ need lib/common 2.2.8, which the release installs with them.
   With `--rpc-domain <d>` over such a record, or on a mainnet validator, setup enables no public RPC site: it says that `https://<d>/` is advertised for the gateway, or warns that the record is kept and names the way to `<d>` (on a validator, and on testnet and devnet, `rpc-advertise --rpc-domain <d>`; on a mainnet node that is not a validator `rpc-unadvertise`, then `rpc-enable --rpc-domain <d>`), and the closing summary shows the gateway's URL in place of the https and wss endpoints, with those two commands for a mainnet node that is not a validator.
 - On mainnet the interactive RPC prompt says that Enter accepts the default name, shown after key generation; on a mainnet validator it asks for the worker gateway's name, with no inbound IP question.
 
+### setup-node 2.1.8
+
+- Fix for `--json --phase=finalize` on a host whose keys, stored passphrase or network record do not match what finalize is given (this repository's #91).
+  Finalize checked only that a stored passphrase file was there, wrote the configuration and the unit, started the node and reported `"ok":true` after one `systemctl is-active` 3 seconds later, so a node that stopped after that was still reported as finalized.
+  Before it writes the configuration, finalize now checks that `node-keys/bls.kw` and `node-info.yaml` are regular files in the data directory, decrypts the stored passphrase, and has the release's `keytool verify` open the BLS key with it.
+  A missing file (`finalize needs the keys keygen made, and <path> is missing ...`), a credential that does not decrypt on the host (`The stored passphrase credential <cred> does not decrypt on this host, ...`), a passphrase that does not open the key (`The stored passphrase does not open the BLS key in <data dir> (keytool verify, exit <N>). ...`) and a keytool that cannot start (`keytool verify could not run (exit <N>: <first line>); nothing was written.`) stop it.
+  A release with no `keytool verify` is not refused: the run logs `keytool verify is not in this release; the stored passphrase is not checked against the key before the start.` and goes on.
+  The passphrase stays in an unexported shell variable: it is never on a command line or in a message.
+- After the start, finalize waits until the unit is active and its RPC answers `eth_chainId` on `127.0.0.1`, every 3 seconds for up to `TN_CRED_HEALTH_SECS` seconds (default 300).
+  A unit that stops, or no answer in that time, ends the run with `"ok":false` and `<service> did not hold after the start (<reason>). It stays installed and enabled; finalize is not reported as done. ...`, so a `done` event that says finalized now means the node runs and read its key.
+  An interactive install keeps its 3-second check.
+- Finalize gets the chain configs itself.
+  It ran no fetch, so a finalize whose `/etc/telcoin/chain-configs/<network>/` did not hold the pinned files stopped with `Chain config files missing and cannot prompt in non-interactive mode.` and no way out in the message.
+  It now gets the pinned files before it writes the configuration, as keygen does, and names `--genesis-dir` when it cannot (`The <network> chain configs were refused (see above); nothing was copied. Finalize can also take --genesis-dir <dir>, ...`).
+  With `--genesis-dir <dir>` it fetches nothing and checks that directory's files against the pins, as before.
+  The refusal for missing files now names the files, the directory to copy them to and `--genesis-dir <dir>`.
+- Finalize holds to the network keygen recorded.
+  Only a host recorded for mainnet refused another network, so a finalize for another network went ahead over keys made for testnet or devnet.
+  A `--network` other than the recorded `NETWORK` is now refused right after the root check: `--network <network> differs from NETWORK=<recorded>, which keygen recorded in <.node-meta>: the keys on this host were made for <recorded>. ...`.
+- On mainnet, finalize holds an existing binary to the build-feature rule of the mainnet keygen (`Refusing the node binary at <path>: it is not a mainnet build ...`), and refuses a plaintext passphrase file: `--passphrase-method stdin` at finalize as at keygen, and a recorded `PASSPHRASE_METHOD=stdin` (`PASSPHRASE_METHOD=stdin is recorded in <.node-meta>, and a plaintext passphrase file is not taken on mainnet: ...`).
+  Finalize stays refused on mainnet while `TN_MAINNET_ENABLED` is 0, so these two checks run once a release enables it.
+
 ### edit-config 2.2.4
 
 - With P2P committee mode on, an edit that changed the trusted nodes map (`--set trusted_nodes=`, or the menu) resyncs the allowlist once the node came back from its restart, as an edit of the bootstrap peers already did, so the floor holds the new hubs at once instead of after the next timer run.
@@ -197,6 +228,16 @@ need lib/common 2.2.8, which the release installs with them.
   v0.1.3 keeps the keys a swarm with a bad key omits, fails a far-regressed epoch instead of keeping it stale, marks every early exit and bounds the `nft` child, and validates only the snapshot fields the decision reads (tn-p2p-allow-sync #21, #20, #15 and #14).
   Its `SHA256SUMS.asc` is signed by the key in `lib/release-keys/MavenRain.asc`; `firewall-setup.sh --p2p-committee sync` and `on` install it on a validator that runs v0.1.2.
 
+### Node Manager UI 2.1.4 and install-ui 2.1.1
+
+- The setup wizard's finalize request takes an optional `genesis_dir`: an absolute path of letters, digits, `.`, `_`, `/` and `-`, with no `..`, checked as `data_dir` is.
+  An empty value counts as absent; a value that breaks the rule is refused with HTTP 400.
+  The server passes it to the helper as `TN_SETUP_GENESIS_DIR`, for finalize only; keygen ignores it.
+- The helper checks the value with the same rule (`invalid genesis directory: ...`) and passes `--genesis-dir <dir>` to finalize when setup-node takes the flag.
+- install-ui adds `TN_SETUP_GENESIS_DIR` to the `env_keep` list of the sudoers file it writes, so the value reaches the helper.
+  Run `sudo bash ui/install-ui.sh --update` when update-scripts prints it.
+- `ui/telcoin-ui-helper.sh` has no version line of its own; it changes with the UI.
+
 ### install.sh and update-scripts 2.2.2
 
 - After it verifies the release, `install.sh` compares its serial with the installed `~/telcoin-node-scripts/MANIFEST`. It refuses an older serial, the same serial with a different manifest (the message then names support@telcoin.org) and an installed record without a readable serial, with a message that names both releases and serials and says `Nothing was changed.`; `--allow-older` (or `TN_ALLOW_OLDER=1`) installs with a warning instead. A newer serial, or the same release again, installs as before; with no installed record it says so and installs.
@@ -214,6 +255,9 @@ need lib/common 2.2.8, which the release installs with them.
 | `TN_MAINNET_KEYGEN_ENABLED` in `lib/common.sh` | 1: opens setup-node's mainnet keygen, and nothing else, while `TN_MAINNET_ENABLED` is 0 |
 | `.node-meta` `RPC_ADVERTISED_VIA=gateway` from key generation | A mainnet keygen writes it with the default name, or in validator posture with the operator's own gateway name; before, only `rpc-advertise` wrote it. Setup leaves it and the `PUBLIC_RPC_*` and `PUBLIC_WS_URL` keys alone when it writes the service |
 | Keygen `done` field `advertised_rpc` | `{"http":"<url>","via":"gateway","default":true\|false}`, on a mainnet keygen that recorded a URL for the worker gateway; `default` is false for the operator's own name |
+| `setup-node.sh --json --phase=finalize --genesis-dir <dir>` | Finalize takes its chain configs from `<dir>`, checked against the pins, and fetches nothing; without it finalize gets the pinned files itself |
+| `TN_CRED_HEALTH_SECS` at finalize | Seconds a `--json` finalize waits after the start for the unit to be active and its RPC to answer (default 300) |
+| UI finalize field `genesis_dir`, helper variable `TN_SETUP_GENESIS_DIR` | The directory the helper passes to finalize as `--genesis-dir`; install-ui keeps the variable through sudo |
 | `install.sh --allow-older`, or `TN_ALLOW_OLDER=1` | Installs a release the serial check refuses (an older serial, the same serial with a different manifest, or an installed record without a readable serial), with a warning instead of the refusal |
 
 ## Refusals and warnings you may now see
@@ -231,6 +275,14 @@ need lib/common 2.2.8, which the release installs with them.
 | `this host serves the public RPC site (install-caddy.sh rpc-enable), and on mainnet ...` (`edit-config.sh --set gateway_upstream=`) | `install-caddy.sh --phase=rpc-disable` first. |
 | `https://<name>/ is not verified: ...` (`install-caddy.sh rpc-advertise` on a mainnet host with no node service, warning) | Run `check-node.sh` once the node and its gateway run. |
 | `This validator now advertises no RPC URL, ...` (`install-caddy.sh rpc-unadvertise`, warning) | Advertise a name again with `rpc-advertise --rpc-domain <name>`. |
+| `--network <network> differs from NETWORK=<recorded>, which keygen recorded in <.node-meta>: ...` (finalize) | Finalize with `--network <recorded>`. |
+| `finalize needs the keys keygen made, and <path> is missing ...` (finalize) | Put the keys back from your backup, or run `--phase=keygen` first. |
+| `The stored passphrase credential <cred> does not decrypt on this host, ...` (finalize) | Store the passphrase again (OPERATOR.md section 2.12), then run finalize again. |
+| `The stored passphrase does not open the BLS key in <data dir> (keytool verify, exit <N>). ...` (finalize) | Store the passphrase the keys were made with, or put back the keys that go with the stored one. |
+| `keytool verify could not run (exit <N>: <first line>); nothing was written.` (finalize) | Fix what the first line names, then run finalize again. |
+| `PASSPHRASE_METHOD=stdin is recorded in <.node-meta>, and a plaintext passphrase file is not taken on mainnet: ...` (finalize) | Store the passphrase as an encrypted credential (OPERATOR.md section 2.12), then run finalize again. |
+| `The <network> chain configs were refused (see above); nothing was copied. Finalize can also take --genesis-dir <dir>, ...` or `Could not get the <network> chain configs (see above). Finalize can also take --genesis-dir <dir> ...` (finalize) | Fix the cause the warning above names, or pass `--genesis-dir <dir>` with the three files at the pinned tag. |
+| `<service> did not hold after the start (stopped)` or `(no RPC within <N> s)` (finalize) | Read `journalctl -u <service> --no-pager -n 50`. The unit stays installed and enabled. |
 | The installer names the installed and the downloaded release and their serials, then says `Nothing was changed.` and names `--allow-older` | Nothing was installed. For the same serial with a different manifest, write to support@telcoin.org. To go back to an older release on purpose, run the installer again with `--allow-older`. |
 
 OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is left out of

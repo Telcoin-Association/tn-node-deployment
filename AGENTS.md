@@ -183,6 +183,24 @@ a pull to the testnet or mainnet path; devnet, which has no pins, still pulls.
 - setup-node and edit-config list the chain-config helpers they call in their `tn_require_fns`
   checks.
 
+A `--json` finalize checks what keygen left before it writes the configuration.
+`finalize_network_check`, right after `setup_keys_network_check` and before the lock, refuses a
+`--network` other than the `NETWORK` in `.node-meta`. On mainnet, `finalize_install_inputs` runs
+`check_binary_mainnet` on an existing binary and refuses a recorded `PASSPHRASE_METHOD=stdin`, and
+`json_check_keygen_inputs` refuses `--passphrase-method stdin` in both phases.
+`finalize_keys_ready` requires `node-keys/bls.kw` and `node-info.yaml` as regular files, reads the
+stored passphrase into the unexported `TN_KEYTOOL_PASS` (unset on every path, never on argv or in a
+message) and runs `keytool verify` with it; a release without `verify` is logged and passed, as in
+`edit_keytool_verify`. `finalize_chain_configs` then calls `ensure_chain_configs_available` under
+the lock when the network has pins and no `--genesis-dir` is given; the UI's `genesis_dir` reaches
+finalize as `TN_SETUP_GENESIS_DIR`, which the helper turns into `--genesis-dir`. After the start,
+`setup_confirm_started` polls every 3 s, up to `TN_CRED_HEALTH_SECS` (default 300), until the unit
+is active and `eth_chainId` answers on `127.0.0.1:${RPC_PORT}`; a stopped unit or no answer fails
+the run, so finalize's `done` with `"ok":true` means the node read its key. It does not call
+`_tn_cred_confirm`, which takes its URL from `tn_local_rpc_url`. Interactive setup keeps its
+3-second check. `tools/tests/finalize_inputs_test.sh` and `tools/tests/finalize_keys_test.sh` cover
+these.
+
 ## Ownership: root owns the install
 
 On a node host the service account (`telcoin` by default) owns one tree: the data dir

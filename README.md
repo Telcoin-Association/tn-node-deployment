@@ -308,7 +308,8 @@ Each script walks through numbered steps:
 - Creates a dedicated system user and group (default: telcoin/telcoin, customisable) with no login shell, and the `telcoin-log` group for accounts that may read the node's log files. An existing account is accepted only with a `nologin` or `false` shell and no admin group
 - Creates the directories with the owners and modes in [System Layout](#system-layout): everything root's except the data directory, which belongs to the service user
 - Verifies the binary is valid and executable
-- Records the install method, the release tag and the Docker image (by digest) or binary path in `.node-meta`, so a later `--json --phase=finalize` can read them back
+- Records the install method, the release tag and the Docker image (by digest) or binary path in `.node-meta`, so a later `--json --phase=finalize` can read them back.
+  Before it writes the configuration, that finalize checks `--network` against the recorded `NETWORK`, the keys and `node-info.yaml` in the data directory, that the stored passphrase opens the BLS key (`keytool verify`, when the release has it) and, on mainnet, the binary's build features; it reports done only once the node answers RPC (OPERATOR.md section 7.1).
 - With `--bootstrap-peers`, `--enable-state-export` or `--state-export-keep`, asks the release whether it has each flag and stops, before any key is made, when it does not. A bootstrap peers map is checked with the release's own parser and installed as `/etc/telcoin/bootstrap-peers.yaml` (see [Bootstrap peers](#bootstrap-peers))
 - With `--admission`, checks that the release is `MIN_ADMISSION_VERSION` (0.17.0) or later and stops when it is older.
   A `--trusted-nodes` map is installed as `/etc/telcoin/trusted-nodes.yaml` (see [Node admission settings](#node-admission-settings))
@@ -320,6 +321,7 @@ Each script walks through numbered steps:
   A path there that is not a checkout is refused before the question (`/opt/telcoin-source exists but is not a git checkout; move it aside first.`).
   A refusal stops setup with `The testnet chain configs were refused (see above); nothing was copied.`, and a failed clone, fetch or install with `Could not get the testnet chain configs (see above).`
   `--genesis-dir <dir>` replaces all of this: the files in that directory are checked against the pins, with no git and no prompt.
+  `--json --phase=finalize` runs this step too, before it writes the configuration, and with `--genesis-dir <dir>` it fetches nothing; the Node Manager UI passes a finalize's `genesis_dir` as that flag.
   Mainnet has no tag or pins yet, so a mainnet install stops here until a script release publishes them.
   Devnet has neither: it still pulls or clones the checkout's default branch and uses its files unchecked
 
@@ -2162,6 +2164,18 @@ prints the exact fix command.
 - Pins `tn-p2p-allow-sync` v0.1.3: `TN_P2P_ALLOW_VERSION` moves from v0.1.2 and `TN_P2P_ALLOW_TARBALL_SHA256` to `bb5e28e8e46f7b62ded70e10d02a90e6ac31e168d3b28ae45b6613efd6a15531`, the hash on the tarball's line of the release's signed `SHA256SUMS`. v0.1.3 keeps the keys a swarm with a bad key omits, fails a far-regressed epoch instead of keeping it stale, marks every early exit and bounds the `nft` child, and validates only the snapshot fields the decision reads (tn-p2p-allow-sync #21, #20, #15 and #14). Its `SHA256SUMS.asc` is signed by the key in `lib/release-keys/MavenRain.asc`. `--p2p-committee sync` and `on` install it on a validator that runs v0.1.2.
 
 Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
+
+### setup-node v2.1.8 -- finalize checks the keys, the passphrase and the network before it writes, and waits for the node
+
+- A `--json --phase=finalize` checks, before it writes the configuration, that `--network` is the `NETWORK` keygen recorded, that `node-keys/bls.kw` and `node-info.yaml` are in the data directory, and that the stored passphrase decrypts and opens the BLS key (`keytool verify`, when the release has it). A failed check stops the run there.
+- After the start, finalize waits until the unit is active and its RPC answers on `127.0.0.1`, every 3 seconds for up to `TN_CRED_HEALTH_SECS` seconds (default 300). A unit that stops, or no answer in that time, ends the run with `... did not hold after the start (...)` and `"ok":false`. Interactive setup keeps its 3-second check.
+- Finalize gets the pinned chain configs itself, or takes `--genesis-dir <dir>` and fetches nothing. The non-interactive refusal for missing files now names the files, the directory and `--genesis-dir`.
+- On mainnet, finalize holds an existing binary to the build-feature rule and refuses a plaintext passphrase file (`--passphrase-method stdin`, or a recorded `PASSPHRASE_METHOD=stdin`).
+- Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
+
+### telcoin-ui v2.1.4 -- the finalize request takes a chain config directory
+The setup wizard's finalize request takes an optional `genesis_dir`, an absolute path, which the helper passes to finalize as `--genesis-dir` (through `TN_SETUP_GENESIS_DIR`).
+install-ui v2.1.1 adds `TN_SETUP_GENESIS_DIR` to the `env_keep` list of the sudoers file it writes; run `sudo bash ui/install-ui.sh --update` when update-scripts prints it.
 
 ### update-scripts v2.2.2 -- install.sh refuses an older release; the publish workflows check the signed tag, its expiry and the live serial
 
