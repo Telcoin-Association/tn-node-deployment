@@ -1299,6 +1299,7 @@ Give it to a new node with `setup-node.sh --bootstrap-peers FILE`, or to a runni
 - `.node-meta` records the installed path as `BOOTSTRAP_PEERS_FILE`. `bootstrap_peers=none` removes the flag and the file.
 - A node started straight from its systemd unit is refused, because systemd cannot run the `$(cat ...)`. Convert it first with `edit-config.sh --migrate-credential` (next section).
 - Without `--bootstrap-peers`, a node dials the bootstrap servers of its genesis `committee.yaml`. telcoin-network #1848 moved the testnet servers into `chain-configs/testnet/bootstrap_servers.yaml`, which a node started as these scripts start it (without `--chain`) does not read. Once a scripts release pins a tag that carries that file (`TESTNET_BOOTSTRAP_SERVERS_SHA256` in `lib/common.sh`, empty while the tag is `v0.16.0-adiri`), setup checks the file against the pin and installs it as the map of a testnet node given none, by the rules above; a map you give, or one the host recorded, wins. Mainnet has that pin (`MAINNET_BOOTSTRAP_SERVERS_SHA256`, the file at `v1.0.0`), so a mainnet node given no map gets the pinned `chain-configs/mainnet/bootstrap_servers.yaml` the same way.
+- A genesis validator of a closed install takes the genesis validators' peer map instead, so it dials the other validators at start. When the network pins `committee_peers.yaml` (mainnet does: `MAINNET_COMMITTEE_PEERS_SHA256` is the file at `v1.0.0`; `TESTNET_COMMITTEE_PEERS_SHA256` is empty while the tag is `v0.16.0-adiri`), the run has `--admission closed` and no map given or recorded, and the `bls_public_key` of the node's `node-info.yaml` is one of the `authorities` of the pinned `committee.yaml`, setup checks `committee_peers.yaml` beside the other chain configs against its pin, installs it as the map by the rules above and says `Bootstrap peers: the <network> genesis validators at <tag> (committee_peers.yaml): this node is one of them and no --bootstrap-peers was given`. It is then written into `network-config` as `committee_peers` (next section). A missing or changed file stops setup before the chain configs are copied: `The <network> chain configs at <tag> publish the genesis validators' peer map in committee_peers.yaml, and <dir> has no pinned copy of it (see above). Put chain-configs/<network>/committee_peers.yaml of <tag> there, or pass --bootstrap-peers FILE; nothing was copied.` Every other node, and any node in mode open or grace, keeps the bootstrap servers.
 
 ### Node admission settings
 
@@ -1310,13 +1311,39 @@ The scripts write the three together, as the service user, and replace the entri
   Closed admits only the previous, current and next committees, the trusted nodes and the bootstrap peers.
   Grace enforces nothing beyond Open and differs only in the status the node reports, for a rollout towards Closed.
   A `snapshot_max_age_secs` the entry already holds is kept.
-- `trusted_nodes`: the trusted hubs, from the installed map `/etc/telcoin/trusted-nodes.yaml` (root, mode 0644), or left out.
+- `trusted_nodes`: the trusted nodes, from the installed map `/etc/telcoin/trusted-nodes.yaml` (root, mode 0644), which setup merges from your hubs and, on a closed install, the published trusted nodes and bootstrap servers (below), or left out when that map is empty.
 - `committee_peers`: the installed bootstrap peers map `/etc/telcoin/bootstrap-peers.yaml` when the node runs with one (see [Bootstrap peers](#bootstrap-peers)) and it lists every validator of the genesis committee, or left out.
 
-Set them on a new node with `setup-node.sh --admission open|grace|closed`, with `--trusted-nodes FILE` for the hubs, or on a running one with `edit-config.sh --set admission=...` and `--set trusted_nodes=FILE|none` (menu items 11 and 12).
+Set them on a new node with `setup-node.sh --admission open|grace|closed`, with `--trusted-nodes FILE|default|none` for the hubs, or on a running one with `edit-config.sh --set admission=...` and `--set trusted_nodes=FILE|none` (menu items 11 and 12).
 Without `--admission`, and with no earlier choice recorded, setup leaves the admission entries of `network-config` alone on every network, mainnet validators included.
-Mainnet validators are expected to run `--admission closed --trusted-nodes <hubs>`; on mainnet, closed without a trusted nodes map gets a warning: `Admission closed without --trusted-nodes: the node admits only the previous, current and next committees and the bootstrap peers.`
+Mainnet validators are expected to run `--admission closed`, with their own hubs added by `--trusted-nodes`.
+On mainnet, setup warns when a closed install ends up trusting no node at all: `Admission closed with no trusted nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to trust the published trusted nodes and bootstrap servers: run with --trusted-nodes default, or --trusted-nodes <hubs>.`
 There is no `admission=none`: `open` is what the node does without the entry.
+
+Setup merges the map the node trusts each time it writes these entries, from up to three sources in this order: your hubs (`--trusted-nodes FILE`), then, on a closed install only, the network's pinned `trusted_nodes.yaml` and then its pinned `bootstrap_servers.yaml`.
+It reads the two published files from the chain-config directory it copies the chain configs from, checks each against its pin (`MAINNET_TRUSTED_NODES_SHA256` and `MAINNET_BOOTSTRAP_SERVERS_SHA256` in `lib/common.sh`, the files at `v1.0.0`; the testnet pair is empty while the tag is `v0.16.0-adiri`, so on testnet the map is your file alone for now), and stops when one is missing or changed there.
+A key an earlier source names keeps that entry, so your entry wins over a published one with the same key; this node's own `bls_public_key` is left out of every source, with a line that says so.
+A bootstrap server's entry is written with worker ids (list item `i` becomes worker `i`) and without `rpc: ~`.
+A published entry with more workers than this node runs keeps workers `0` up to the node's number less one, with a line; one with fewer is left out with a warning, because the node refuses a trusted entry without every worker id it runs.
+Setup stops before the map or `network-config` is written when the sources contradict each other in a way the node refuses at start: one key with two network keys, one network key under two keys, or another key with one of this node's own network keys.
+When the bootstrap peers map is the published `committee_peers.yaml` (a genesis validator's, above), it is compared too, never merged; a map given with `--bootstrap-peers` is not compared.
+The refusal names the key, both files and the swarm: `Trusted nodes: <key>… has network key <a>… for its primary in <file1> and <b>… in <file2>; the node refuses to start with both. Correct or remove the entry in <file1>.`
+The merged map is then checked as your file is (below: the 64 KiB limit, the shape, the addresses, the node binary's parser), and a refusal names the files it was merged from.
+Setup prints what went in, leaving out a source it did not use: `Trusted nodes: <n> installed in /etc/telcoin/trusted-nodes.yaml: <o> from /etc/telcoin/trusted-nodes.local.yaml, <p> from trusted_nodes.yaml and <b> bootstrap servers at <tag>`; the closing summary's `Trusted nodes:` line names the map with `(<o> yours, <p> published, <b> bootstrap servers)`.
+When nothing went in, `/etc/telcoin/trusted-nodes.yaml` is removed and `network-config` has no `trusted_nodes`.
+With nothing published to add and no entry left out (an open or grace install, or a network that pins neither file), the map is your file byte for byte.
+A map whose bytes did not change is not written again.
+
+Your file is kept apart, as `/etc/telcoin/trusted-nodes.local.yaml` (root, mode 0644), and setup merges again from it at every re-run and `--json` finalize, so the map follows the published files after a scripts update moves the pinned tag and keeps your entries; a re-run with nothing new leaves both maps, `network-config` and `.node-meta` byte-identical.
+`--trusted-nodes default` drops your entries (the copy is removed) and keeps the published ones; `--trusted-nodes none` trusts no node at all, the published ones included, removes both maps, and stays in effect at later runs until you pass a file or `default`.
+A file or `default` needs an admission mode, given or recorded; `none` does not.
+
+On a closed install setup then counts the privileged peers on each swarm: the genesis validators besides this node (`<data dir>/genesis/committee.yaml`) and the trusted nodes, a key in both counted once.
+Up to 25 it says nothing.
+Past 25 it prints an ordinary line: `<P> privileged peers on each swarm: <v> genesis validators besides this node and <t> trusted nodes (<d> of them validators too). The node reserves 50 connections per swarm for privileged peers, sized for 25 at two connections each; past that they also use the connections public peers share, up to 128 in all. Every entry is kept.`
+With ten genesis validators, seven published trusted nodes and ten bootstrap servers that is 26 on a genesis validator and 27 on any other node.
+Past 64 it is a warning: `<P> privileged peers on each swarm: <v> genesis validators besides this node and <t> trusted nodes (<d> of them validators too). At two connections each that is more than the 128 connections a swarm holds, so the node cannot keep all of them connected at once. Every entry is kept; consider removing some of your own trusted nodes.`
+Nothing is left out for the count.
 
 A trusted nodes map is keyed by each hub's BLS public key, as in its `node-info.yaml`; each entry holds the hub's `primary` and its `workers`, keyed by worker id (a map, where the bootstrap peers map has a list).
 Do not paste an entry from a node-info file; workers are keyed by id.
@@ -1340,14 +1367,16 @@ Every `network_address` is an IP address, `/ip4/<address>/udp/<port>/quic-v1` or
 - Both scripts refuse a `/dns`, `/dns4`, `/dns6` or `/dnsaddr` address, a `/tcp` one and a value that is no such multiaddr, naming the line and the entry: `line <n>: the network_address of <key>... is a DNS name (...): the node does not resolve names, so it would never dial it. Give the IP address instead; ...`.
   The bootstrap peers map is held to the same address rule, before the node's own parser, which takes such an address.
 - The node itself wants the worker ids `0` up to its own number of workers less one (`0` alone with one worker) in every entry, and refuses to start otherwise.
-- `.node-meta` records `ADMISSION_MODE` (in lower case) and `TRUSTED_NODES_FILE` (the installed path, or empty).
-  A `--json` finalize reads both back from keygen's record, and an interactive re-run reads them back too, with `BOOTSTRAP_PEERS_FILE` when a mode is in effect, so a re-run keeps the settings it does not name.
+- `.node-meta` records `ADMISSION_MODE` (in lower case), `TRUSTED_NODES_LOCAL_FILE` (setup's copy of your file, `none`, or empty) and `TRUSTED_NODES_FILE` (the merged map, or empty), the last only where setup merges, so a `--json` keygen leaves it out.
+  A `--json` finalize reads `ADMISSION_MODE` and `TRUSTED_NODES_LOCAL_FILE` back from keygen's record, and an interactive re-run reads them back too, with `BOOTSTRAP_PEERS_FILE` when a mode is in effect or the network pins `bootstrap_servers.yaml` or `committee_peers.yaml`, so a re-run keeps the settings it does not name.
+  On a host set up by an older release, which records no `TRUSTED_NODES_LOCAL_FILE`, the map `TRUSTED_NODES_FILE` names is your file: setup takes it as the copy and merges it.
   `trusted_nodes=none` removes the installed map and empties `TRUSTED_NODES_FILE`.
 
 `committee_peers` is the node's launch inventory.
 A node that starts during epoch 0 with a nonempty map refuses to start unless the map lists every committee member with its primary and the on-chain number of workers; later a gap is only logged.
 At any epoch, the node also refuses an entry with an empty address, or one whose `/p2p/` part names another peer than its network key.
 The scripts take the map from the bootstrap peers file, and a new data dir starts at epoch 0 at any time, so they write it only when it lists every validator under `authorities` in the data dir's `genesis/committee.yaml`, this node included; keys beside them, such as hubs, are fine.
+The published `committee_peers.yaml` that a genesis validator of a closed install gets as its bootstrap peers map (see [Bootstrap peers](#bootstrap-peers)) lists them all; a map given with `--bootstrap-peers`, or the bootstrap servers of any other node, is held to the same check.
 Before every write (setup, and the `admission`, `trusted_nodes` and `bootstrap_peers` edits of `edit-config.sh`) `tn_committee_peers_check` compares the keys; a map that lists fewer, such as one of hubs alone or of the other validators without this node, is left out of `committee_peers` with a warning (`<map> lacks <n> of the <m> validators of the genesis committee in <file> (<the first three keys>), so it is not written to network-config as committee_peers: ...`), and the run goes on.
 The map stays installed and on the start line, so the node still dials it at start, and it stays in the floor of the [P2P committee allowlist](#p2p-committee-allowlist).
 Only the map's first-level keys count, as the node reads them: a validator's block indented under another entry, or a key inside a flow value or a quoted value, is none.

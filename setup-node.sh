@@ -125,9 +125,9 @@
 #                            --enable-state-export as well (v0.15.0-adiri and later).
 #   --admission open|grace|closed  The node's connection admission mode, written into the
 #                            data dir's network-config (admission.mode Open, Grace or
-#                            Closed) with trusted_nodes from --trusted-nodes and
-#                            committee_peers from the --bootstrap-peers map (each left
-#                            out when its flag is). The map goes in only when it lists
+#                            Closed) with trusted_nodes (see --trusted-nodes) and
+#                            committee_peers from the bootstrap peers map (left out
+#                            when there is none). The map goes in only when it lists
 #                            every validator of the genesis committee, this node
 #                            included, and its entry for this node holds the network
 #                            keys of node-info.yaml: the node would stop at start on
@@ -135,32 +135,54 @@
 #                            node still dials it. Closed admits only the previous,
 #                            current and next committees, the trusted nodes and the
 #                            bootstrap peers; Grace enforces nothing beyond Open and
-#                            differs only in the status the node reports. Needs a node
-#                            release 0.17.0 or later: setup stops on an older one. Without
-#                            --admission, and with no earlier choice recorded (see
-#                            below), setup leaves the admission settings of
+#                            differs only in the status the node reports. On a network
+#                            whose pinned chain-config tag publishes them (a pinned
+#                            sha256 in lib/common.sh), closed also trusts the nodes of
+#                            trusted_nodes.yaml and the bootstrap servers of
+#                            bootstrap_servers.yaml, and a genesis validator (its BLS
+#                            key under authorities in the pinned committee.yaml) given
+#                            no --bootstrap-peers takes committee_peers.yaml, the
+#                            genesis validators' peer map, as its bootstrap peers map,
+#                            so it dials the other validators at start and writes them
+#                            as committee_peers. Needs a node release 0.17.0 or later:
+#                            setup stops on an older one. Without --admission, and
+#                            with no earlier choice recorded (see below), setup leaves
+#                            the admission settings of
 #                            network-config alone on every network, mainnet validators
 #                            included. Mainnet validators are expected to run
-#                            --admission closed --trusted-nodes <hubs>; on mainnet,
-#                            closed without a trusted nodes map gets a warning.
-#   --trusted-nodes <file>   The trusted hubs, given with --admission or over a recorded
-#                            mode (see below): a YAML map keyed by BLS public key, each
-#                            entry the node's primary {network_address, network_key}
-#                            and its workers by id ({<id>: {network_address,
-#                            network_key}}). At most 64 KiB, and readable by other users
-#                            (chmod 644). Every network_address is an IP address (/ip4
-#                            or /ip6, UDP, QUIC v1): the node does not resolve DNS names.
-#                            Setup checks the map's shape before anything is written (an
-#                            entry pasted from a node-info.yaml, whose workers are a
-#                            list, is refused), installs it, world-readable, as
-#                            /etc/telcoin/trusted-nodes.yaml and writes it into
-#                            network-config under trusted_nodes.
+#                            --admission closed, with their own hubs added by
+#                            --trusted-nodes; on mainnet, closed with no trusted nodes
+#                            at all gets a warning.
+#   --trusted-nodes <file>|default|none  Your trusted hubs, given with --admission or over
+#                            a recorded mode (see below): a YAML map keyed by BLS public
+#                            key, each entry the node's primary {network_address,
+#                            network_key} and its workers by id ({<id>:
+#                            {network_address, network_key}}). At most 64 KiB, and
+#                            readable by other users (chmod 644). Every network_address
+#                            is an IP address (/ip4 or /ip6, UDP, QUIC v1): the node does
+#                            not resolve DNS names. Setup checks the map's shape before
+#                            anything is written (an entry pasted from a node-info.yaml,
+#                            whose workers are a list, is refused) and keeps it,
+#                            world-readable, as /etc/telcoin/trusted-nodes.local.yaml.
+#                            The map the node runs with is
+#                            /etc/telcoin/trusted-nodes.yaml, written into
+#                            network-config under trusted_nodes: your entries, then on a
+#                            closed install the published trusted nodes and bootstrap
+#                            servers that your map does not name (your entry wins for a
+#                            key in both), never this node's own key. Setup stops when
+#                            the maps give one key two network keys, or one network key
+#                            two keys, as the node would at start. default drops your
+#                            entries and keeps the published ones; none trusts no node
+#                            at all, the published ones included. Each is kept for the
+#                            runs after it.
 # In a --json finalize run, a flag left out is read back from what keygen recorded in
 # .node-meta: BOOTSTRAP_PEERS_FILE for --bootstrap-peers, STATE_EXPORT for the two state
-# export flags, ADMISSION_MODE for --admission and TRUSTED_NODES_FILE for
-# --trusted-nodes. An interactive run over an earlier install reads the last two back
-# the same way, and with an admission mode BOOTSTRAP_PEERS_FILE too (committee_peers
-# comes from that map), so a re-run keeps the admission settings it does not name.
+# export flags, ADMISSION_MODE for --admission and TRUSTED_NODES_LOCAL_FILE for
+# --trusted-nodes (a host set up by an older release records TRUSTED_NODES_FILE
+# instead, which is read once and then kept as TRUSTED_NODES_LOCAL_FILE). An
+# interactive run over an earlier install reads the last two back the same way, and
+# with an admission mode BOOTSTRAP_PEERS_FILE too (committee_peers comes from that
+# map), so a re-run keeps the admission settings it does not name.
 #
 # BLS KEY PASSPHRASE (key generation). Interactive setup asks for it twice. A --json
 # keygen takes it from standard input (--passphrase-stdin) or, as before, from the
@@ -243,6 +265,8 @@ if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/d
         tn_trusted_nodes_shape_ok tn_map_addr_check tn_trusted_nodes_node_check tn_local_worker_count \
         tn_chain_configs_tag tn_chain_configs_dir tn_chain_configs_from_tag tn_chain_config_pin_ok \
         tn_bootstrap_servers_pin tn_bootstrap_servers_check \
+        tn_trusted_nodes_pin tn_committee_peers_pin tn_chain_config_extra_pin tn_chain_config_extra_check \
+        tn_trusted_nodes_merge tn_genesis_authority tn_privileged_peers_check \
         tn_node_info_field tn_node_info_rpc tn_rpc_default_host >/dev/null; then
     _tn_old="lib/common.sh ${COMMON_VERSION:-unknown} is older than this setup-node.sh: run update-scripts.sh and try again."
     case " $* " in
@@ -303,7 +327,25 @@ STATE_EXPORT=""             # off | unlimited | N (keep the newest N); '' = no f
 # The node admission settings of network-config (--admission, --trusted-nodes), checked
 # by init_node_extra_flags and written by setup_admission_config.
 ADMISSION_MODE=""           # open | grace | closed; '' = no flag given
-TRUSTED_NODES_SRC=""        # --trusted-nodes FILE: the trusted hubs map to install ('' = none)
+# --trusted-nodes: '' (not given, or no entries of the operator's recorded), a path (the
+# operator's map; once installed, its copy), none (no trusted nodes at all) or default
+# (the operator's entries dropped, the published ones kept); trusted_nodes_is_file.
+TRUSTED_NODES_SRC=""
+# What setup_trusted_nodes_merge leaves for the render and the summary: the installed
+# trusted nodes map (none when it is empty; '' before the merge runs), and the entries
+# it holds from the operator's map, trusted_nodes.yaml and bootstrap_servers.yaml.
+SETUP_TRUSTED_MAP=""
+SETUP_TRUSTED_COUNTS=""
+# The chain-config directory step_write_config copied from, where the merge finds the
+# pinned trusted_nodes.yaml and bootstrap_servers.yaml.
+SETUP_CHAIN_CONFIGS_DIR=""
+# The pinned file setup_default_bootstrap_peers took as the run's bootstrap map (its
+# path in that directory), '' when it took none; install_bootstrap_peers checks that
+# the copy it installs still carries that file's pin.
+SETUP_DEFAULT_PEERS=""
+# The root-only directory that holds setup_trusted_nodes_merge's copies of the pinned
+# trusted_nodes.yaml and bootstrap_servers.yaml while it runs ('' otherwise).
+SETUP_MERGE_COPIES=""
 NODE_EXTRA_FLAGS=""
 NODE_EXTRA_FLAGS_SPEC=""    # the runner spec prepare_node_extra_flags last checked
 NODE_FLAG_WARNINGS=()       # notes on the node flags, printed by node_flag_warnings
@@ -1702,10 +1744,11 @@ init_install_flags() {
 # prepare_node_extra_flags, once the binary or image is known. Warnings wait in
 # NODE_FLAG_WARNINGS: --json prints them here, interactive setup after the welcome screen.
 # --admission takes open, grace or closed (or the node's own Open, Grace, Closed), kept
-# in lower case; --trusted-nodes names a file as --bootstrap-peers does and comes with
+# in lower case; --trusted-nodes names a file as --bootstrap-peers does, or is default
+# or none, which name no file and skip its checks. A file and default come with
 # --admission, except where the run can take a recorded mode (admission_read_back): a
 # --json finalize takes keygen's, an interactive run an earlier install's, and the pair
-# is checked after that read-back. A --release-tag known here is held to
+# is checked after that read-back; none needs no mode. A --release-tag known here is held to
 # MIN_ADMISSION_VERSION in this preflight, before a build or a download;
 # prepare_node_extra_flags asks again about the release the run installs.
 init_node_extra_flags() {
@@ -1724,11 +1767,12 @@ init_node_extra_flags() {
         tn_node_supports_admission "$RELEASE_TAG" || rc=$?
         [[ $rc -ne 1 ]] || admission_release_refused "$RELEASE_TAG"
     fi
-    if [[ -n "$TRUSTED_NODES_SRC" ]]; then
+    if trusted_nodes_is_file; then
         msg="$(trusted_nodes_file_ok "$TRUSTED_NODES_SRC")" || setup_fail "--trusted-nodes: ${msg}."
-        if [[ -z "$ADMISSION_MODE" ]] && json_mode && [[ "$JSON_PHASE" != "finalize" ]]; then
-            setup_fail "--trusted-nodes needs --admission open, grace or closed: the trusted nodes go into network-config together with the admission mode."
-        fi
+    fi
+    if { trusted_nodes_is_file || [[ "$TRUSTED_NODES_SRC" == default ]]; } \
+        && [[ -z "$ADMISSION_MODE" ]] && json_mode && [[ "$JSON_PHASE" != "finalize" ]]; then
+        setup_fail "--trusted-nodes needs --admission open, grace or closed: the trusted nodes go into network-config together with the admission mode."
     fi
     if [[ -n "$STATE_EXPORT_KEEP" ]]; then
         if [[ ! "$STATE_EXPORT_KEEP" =~ ^[1-9][0-9]{0,5}$ ]]; then
@@ -1783,6 +1827,15 @@ peers_file_ok() {
 trusted_nodes_file_ok() {
     _setup_map_file_ok "$1" "trusted nodes" "the installed copy is world-readable (0644)" || return 1
     tn_trusted_nodes_shape_ok "$1" "$(tn_local_worker_count "${DATA_DIR:-}")"
+}
+
+# 0 when TRUSTED_NODES_SRC names the operator's trusted nodes map, a file: not empty and
+# not one of the words none and default.
+trusted_nodes_is_file() {
+    case "$TRUSTED_NODES_SRC" in
+        ""|none|default) return 1 ;;
+    esac
+    return 0
 }
 
 # _setup_map_file_ok FILE KIND WHY -- the checks of peers_file_ok and
@@ -1866,17 +1919,22 @@ peers_read_back() {
 }
 
 # The admission flags a run leaves out come from .node-meta: ADMISSION_MODE (open,
-# grace or closed; empty or absent: none) and TRUSTED_NODES_FILE (the installed trusted
-# nodes map; empty or absent: none). A --json finalize reads what keygen recorded
-# (finalize_node_extra_flags); an interactive run reads what an earlier install wrote
-# into network-config (prepare_node_extra_flags), so a re-run never drops it without a
-# word. With a mode, the bootstrap peers map is read back too (peers_read_back; a
-# finalize has done so already): committee_peers comes from it, so a re-run that keeps
-# the mode keeps the committee peers it was written with. A recorded value that no
-# longer holds, or a trusted nodes map with no mode, stops the run before anything is
-# written.
+# grace or closed; empty or absent: none) and TRUSTED_NODES_LOCAL_FILE, the operator's
+# trusted nodes map as setup keeps it (a path, the copy; none, no trusted nodes at all;
+# empty, no entries of the operator's). A host set up by an older release has no
+# TRUSTED_NODES_LOCAL_FILE: there TRUSTED_NODES_FILE named the operator's map as it was
+# installed, so a path in it is read back as the operator's map, which
+# prepare_node_extra_flags then keeps as the copy (empty or absent: no entries). A
+# --json finalize reads what keygen recorded (finalize_node_extra_flags); an
+# interactive run reads what an earlier install wrote into network-config
+# (prepare_node_extra_flags), so a re-run never drops it without a word. With a mode,
+# the bootstrap peers map is read back too (peers_read_back; a finalize has done so
+# already): committee_peers comes from it, so a re-run that keeps the mode keeps the
+# committee peers it was written with. A recorded value that no longer holds, a key
+# set twice, or a trusted nodes map or default with no mode, stops the run before
+# anything is written; none needs no mode.
 admission_read_back() {
-    local meta="${CONFIG_DIR}/.node-meta" v msg=""
+    local meta="${CONFIG_DIR}/.node-meta" v="" msg="" key=TRUSTED_NODES_LOCAL_FILE rc=0
     if [[ -z "$ADMISSION_MODE" ]]; then
         setup_meta_read v ADMISSION_MODE "$meta"
         case "$v" in
@@ -1886,14 +1944,30 @@ admission_read_back() {
     fi
     [[ -z "$ADMISSION_MODE" ]] || peers_read_back
     if [[ -z "$TRUSTED_NODES_SRC" ]]; then
-        setup_meta_read v TRUSTED_NODES_FILE "$meta"
-        if [[ -n "$v" ]]; then
-            msg="$(trusted_nodes_file_ok "$v")" || setup_fail "TRUSTED_NODES_FILE in ${meta}: ${msg}. Put the file back, or pass --trusted-nodes FILE."
+        # meta_get, not setup_meta_read: an absent key (rc 1) is an older host's
+        # record, and an empty one is not.
+        v="$(meta_get TRUSTED_NODES_LOCAL_FILE "$meta" 2>/dev/null)" || rc=$?
+        case "$rc" in
+            0) ;;
+            1)
+                key=TRUSTED_NODES_FILE
+                setup_meta_read v TRUSTED_NODES_FILE "$meta"
+                ;;
+            *) setup_fail "TRUSTED_NODES_LOCAL_FILE is set more than once in ${meta}; remove the extra lines and run setup again." ;;
+        esac
+        if [[ "$key" == TRUSTED_NODES_LOCAL_FILE && "$v" == none ]]; then
+            TRUSTED_NODES_SRC=none
+        elif [[ -n "$v" ]]; then
+            msg="$(trusted_nodes_file_ok "$v")" || setup_fail "${key} in ${meta}: ${msg}. Put the file back, or pass --trusted-nodes FILE, default or none."
             TRUSTED_NODES_SRC="$v"
         fi
     fi
-    if [[ -n "$TRUSTED_NODES_SRC" && -z "$ADMISSION_MODE" ]]; then
-        setup_fail "A trusted nodes map (${TRUSTED_NODES_SRC}) but no admission mode: pass --admission open, grace or closed."
+    if [[ -z "$ADMISSION_MODE" ]]; then
+        if trusted_nodes_is_file; then
+            setup_fail "A trusted nodes map (${TRUSTED_NODES_SRC}) but no admission mode: pass --admission open, grace or closed."
+        elif [[ "$TRUSTED_NODES_SRC" == default ]]; then
+            setup_fail "--trusted-nodes default but no admission mode: pass --admission open, grace or closed."
+        fi
     fi
     return 0
 }
@@ -2963,7 +3037,7 @@ step_write_config() {
     # Each directory once, in that order: on a host the pinned directory is
     # CONFIG_DIR/chain-configs/<net> and TN_SOURCE_DIR is /opt/telcoin-source. A later
     # copy of a directory can never be the first match, so dropping it changes nothing.
-    local search_paths=() search_path seen found="" try
+    local search_paths=() search_path seen found="" try extras f n why
     for search_path in "${candidates[@]}"; do
         for seen in ${search_paths[@]+"${search_paths[@]}"}; do
             [[ "$seen" != "$search_path" ]] || continue 2
@@ -2988,6 +3062,43 @@ step_write_config() {
         if [[ -z "$BOOTSTRAP_PEERS_SRC" && -n "$(tn_bootstrap_servers_pin "$NETWORK" 2>/dev/null)" ]]; then
             print_info "Without --bootstrap-peers, copy bootstrap_servers.yaml from there too: it holds the node's bootstrap servers."
         fi
+        # A closed install reads the pinned trusted_nodes.yaml and bootstrap_servers.yaml
+        # for its trusted nodes (setup_trusted_nodes_merge), and a genesis validator with
+        # no --bootstrap-peers committee_peers.yaml (setup_default_bootstrap_peers).
+        if [[ "$ADMISSION_MODE" == "closed" ]]; then
+            # At most two: bootstrap_servers.yaml is named above when there is no
+            # --bootstrap-peers, and committee_peers.yaml only when there is none. The
+            # reason names what the files listed give: the trusted nodes
+            # (trusted_nodes.yaml, bootstrap_servers.yaml), a genesis validator's
+            # bootstrap peers (committee_peers.yaml).
+            extras=""
+            n=0
+            why=""
+            for f in bootstrap_servers.yaml trusted_nodes.yaml committee_peers.yaml; do
+                [[ -n "$(tn_chain_config_extra_pin "$NETWORK" "$f" 2>/dev/null)" ]] || continue
+                case "$f" in
+                    bootstrap_servers.yaml) [[ -n "$BOOTSTRAP_PEERS_SRC" ]] || continue ;;
+                    committee_peers.yaml) [[ -z "$BOOTSTRAP_PEERS_SRC" ]] || continue ;;
+                esac
+                extras="${extras:+${extras} and }${f}"
+                n=$((n + 1))
+                if [[ "$f" == committee_peers.yaml ]]; then
+                    why="${why:+${why}, and }a genesis validator's bootstrap peers"
+                else
+                    why="the node's trusted nodes"
+                fi
+            done
+            if [[ "$why" == *", and "* ]]; then
+                why="${why}, come from them"
+            elif [[ $n -eq 2 ]]; then
+                why="${why} come from them"
+            else
+                why="${why} come from it"
+            fi
+            if [[ -n "$extras" ]]; then
+                print_info "With --admission closed, copy ${extras} from there too: ${why}."
+            fi
+        fi
         echo ""
         if json_mode; then
             setup_fail "Chain config files missing and cannot prompt in non-interactive mode. Copy genesis.yaml, committee.yaml and parameters.yaml into ${CONFIG_DIR}/chain-configs/${chain_subdir}/, or run again with --genesis-dir <dir>."
@@ -2996,6 +3107,10 @@ step_write_config() {
     done
     [[ -n "$found" ]] || setup_fail "Chain config files not found in ${search_paths[*]}."
     print_ok "Found chain-configs at: ${found}"
+    # The pinned extra files of a closed install are read from here too, by
+    # setup_default_bootstrap_peers below and setup_trusted_nodes_merge in
+    # step_create_service.
+    SETUP_CHAIN_CONFIGS_DIR="$found"
     # The pinned hashes, before anything is copied.
     tn_chain_configs_check "$found" "$NETWORK" setup_progress \
         || setup_fail "The chain configs in ${found} do not match the ${NETWORK} pins (see above); nothing was copied."
@@ -3042,13 +3157,31 @@ _setup_copied_configs_ok() {
 # and pass peers_file_ok, and becomes the run's map: NODE_EXTRA_FLAGS_SPEC is cleared, so
 # prepare_node_extra_flags in step_create_service asks the release for the flag, checks
 # the map with its parser, installs it as CONFIG_DIR/bootstrap-peers.yaml and records it,
-# as it does an operator's map, and the start wrapper passes it. A file that is missing,
+# as it does an operator's map, and the start wrapper passes it. DIR may be one other
+# accounts can write (--genesis-dir), so the copy install_bootstrap_peers makes must
+# carry the pin too (SETUP_DEFAULT_PEERS names the file taken). A file that is missing,
 # changed or refused stops setup before anything is copied. No pin (devnet; testnet and
 # mainnet while their tag keeps the servers in committee.yaml, and mainnet until the
-# ceremony sets it): nothing happens.
+# ceremony sets it): nothing happens. A genesis validator of a closed install
+# (setup_genesis_peers_applies) takes DIR/committee_peers.yaml instead, the same way:
+# the genesis validators' peer map, which lets it dial the other validators at start
+# and which setup_admission_config writes as committee_peers.
 setup_default_bootstrap_peers() {
     local dir="$1" pin tag msg=""
     [[ -z "$BOOTSTRAP_PEERS_SRC" ]] || return 0
+    if setup_genesis_peers_applies "$dir"; then
+        tag="$(tn_chain_configs_tag "$NETWORK")"
+        if ! tn_chain_config_extra_check "$dir" "$NETWORK" committee_peers.yaml setup_progress; then
+            setup_fail "The ${NETWORK} chain configs at ${tag} publish the genesis validators' peer map in committee_peers.yaml, and ${dir} has no pinned copy of it (see above). Put chain-configs/${NETWORK}/committee_peers.yaml of ${tag} there, or pass --bootstrap-peers FILE; nothing was copied."
+        fi
+        msg="$(peers_file_ok "${dir}/committee_peers.yaml")" \
+            || setup_fail "The ${NETWORK} genesis validators' peer map: ${msg}; nothing was copied."
+        BOOTSTRAP_PEERS_SRC="${dir}/committee_peers.yaml"
+        SETUP_DEFAULT_PEERS="$BOOTSTRAP_PEERS_SRC"
+        NODE_EXTRA_FLAGS_SPEC=""
+        print_ok "Bootstrap peers: the ${NETWORK} genesis validators at ${tag} (committee_peers.yaml): this node is one of them and no --bootstrap-peers was given"
+        return 0
+    fi
     pin="$(tn_bootstrap_servers_pin "$NETWORK" 2>/dev/null)" || return 0
     [[ -n "$pin" ]] || return 0
     tag="$(tn_chain_configs_tag "$NETWORK")"
@@ -3058,9 +3191,37 @@ setup_default_bootstrap_peers() {
     msg="$(peers_file_ok "${dir}/bootstrap_servers.yaml")" \
         || setup_fail "The ${NETWORK} bootstrap servers: ${msg}; nothing was copied."
     BOOTSTRAP_PEERS_SRC="${dir}/bootstrap_servers.yaml"
+    SETUP_DEFAULT_PEERS="$BOOTSTRAP_PEERS_SRC"
     NODE_EXTRA_FLAGS_SPEC=""
     print_ok "Bootstrap peers: the ${NETWORK} bootstrap servers at ${tag} (no --bootstrap-peers given)"
     return 0
+}
+
+# setup_genesis_peers_applies DIR -- 0 when this node is a genesis validator of a closed
+# install whose network publishes the genesis validators' peer map: the admission mode
+# is closed, the network pins a committee_peers.yaml (tn_committee_peers_pin), and the
+# bls_public_key of DATA_DIR/node-info.yaml (step_generate_keys wrote it) is a key under
+# authorities of DIR/committee.yaml, the genesis committee this run copies
+# (tn_genesis_authority). 1 otherwise, a node-info.yaml or committee.yaml that cannot be
+# read included: such a node keeps the default of every other node.
+setup_genesis_peers_applies() {
+    local own
+    [[ "$ADMISSION_MODE" == "closed" ]] || return 1
+    [[ -n "$(tn_committee_peers_pin "$NETWORK" 2>/dev/null)" ]] || return 1
+    own="$(tn_node_info_field "${DATA_DIR}/node-info.yaml" bls_public_key 2>/dev/null)" || return 1
+    tn_genesis_authority "${1}/committee.yaml" "$own" || return 1
+    return 0
+}
+
+# setup_carries_pin FILE NAME -- 0 when NETWORK pins NAME, one of the published
+# chain-config files (tn_chain_config_extra_pin), and FILE is a readable regular file
+# with that sha256; 1 otherwise.
+setup_carries_pin() {
+    local want got
+    want="$(tn_chain_config_extra_pin "$NETWORK" "$2" 2>/dev/null)" || return 1
+    [[ -n "$want" && -f "$1" && -r "$1" ]] || return 1
+    got="$(sha256sum < "$1" 2>/dev/null)" || return 1
+    [[ "${got%% *}" == "$want" ]]
 }
 
 # Build NODE_EXTRA_FLAGS, the node flags for the launch line, and record the choices in
@@ -3075,14 +3236,16 @@ setup_default_bootstrap_peers() {
 # start wrapper is written (a --json finalize is a new process); a second run in one
 # process, for the same release, does nothing. The admission settings go the same way:
 # an interactive run first reads back the ones it was not given (admission_read_back),
-# the release must read them (require_admission_release), the trusted nodes map is
-# installed root-owned 0644 as CONFIG_DIR/trusted-nodes.yaml, and .node-meta records
-# ADMISSION_MODE and TRUSTED_NODES_FILE; setup_admission_config writes them into
-# network-config. Mainnet validators are expected to run --admission closed
-# --trusted-nodes <hubs>, so closed without a trusted nodes map on mainnet warns.
+# the release must read them (require_admission_release), the operator's trusted nodes
+# map is kept root-owned 0644 as CONFIG_DIR/trusted-nodes.local.yaml (none and default
+# remove it), and .node-meta records ADMISSION_MODE and TRUSTED_NODES_LOCAL_FILE (the
+# copy, none, or empty). The map the node runs with is merged from that copy by
+# setup_trusted_nodes_merge, which setup_admission_config runs before it writes
+# network-config: here there is no node-info.yaml yet on a first run, so nothing is
+# merged and TRUSTED_NODES_FILE is left to the merge.
 prepare_node_extra_flags() {
     local spec flags="" peers="${CONFIG_DIR}/bootstrap-peers.yaml" path_re='^/[A-Za-z0-9._/+-]+$' w
-    local trusted="${CONFIG_DIR}/trusted-nodes.yaml"
+    local trusted="${CONFIG_DIR}/trusted-nodes.local.yaml" rec="" pinned=""
     spec="$(node_runner_spec)"
     if [[ "$NODE_EXTRA_FLAGS_SPEC" == "$spec" ]]; then
         return 0
@@ -3090,17 +3253,15 @@ prepare_node_extra_flags() {
     node_flag_warnings
     json_mode || admission_read_back
     # Where setup_default_bootstrap_peers has a default to give (the network pins a
-    # bootstrap_servers.yaml), an interactive run over an earlier install keeps the
-    # peers map it recorded, with an admission mode or without: the host's own map
-    # wins over the default.
-    if ! json_mode && [[ -n "$(tn_bootstrap_servers_pin "$NETWORK" 2>/dev/null)" ]]; then
+    # bootstrap_servers.yaml or a committee_peers.yaml), an interactive run over an
+    # earlier install keeps the peers map it recorded, with an admission mode or
+    # without: the host's own map wins over the default.
+    if ! json_mode && { [[ -n "$(tn_bootstrap_servers_pin "$NETWORK" 2>/dev/null)" ]] \
+        || [[ -n "$(tn_committee_peers_pin "$NETWORK" 2>/dev/null)" ]]; }; then
         peers_read_back
     fi
     if [[ -n "$ADMISSION_MODE" ]]; then
         require_admission_release
-    fi
-    if [[ "$NETWORK" == "mainnet" && "$ADMISSION_MODE" == "closed" && -z "$TRUSTED_NODES_SRC" ]]; then
-        setup_warn "Admission closed without --trusted-nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to run --admission closed --trusted-nodes <hubs>."
     fi
     if [[ -n "$BOOTSTRAP_PEERS_SRC" ]]; then
         # The path lands in the wrapper unquoted, inside "$(cat ...)". Only a config
@@ -3140,16 +3301,26 @@ prepare_node_extra_flags() {
     fi
     # The release knows every flag in use; now the map itself.
     if [[ -n "$BOOTSTRAP_PEERS_SRC" ]]; then
-        install_bootstrap_peers "$spec" "$BOOTSTRAP_PEERS_SRC" "$peers"
+        # The default setup_default_bootstrap_peers took is installed only with its pin.
+        if [[ -n "$SETUP_DEFAULT_PEERS" && "$BOOTSTRAP_PEERS_SRC" == "$SETUP_DEFAULT_PEERS" ]]; then
+            pinned="${SETUP_DEFAULT_PEERS##*/}"
+        fi
+        install_bootstrap_peers "$spec" "$BOOTSTRAP_PEERS_SRC" "$peers" "$pinned"
         BOOTSTRAP_PEERS_SRC="$peers"
     fi
-    if [[ -n "$TRUSTED_NODES_SRC" ]]; then
+    # The operator's trusted nodes map, kept apart from the map the node runs with. No
+    # map (none, default, or no entries recorded): a copy an earlier run kept goes.
+    if trusted_nodes_is_file; then
         install_trusted_nodes "$spec" "$TRUSTED_NODES_SRC" "$trusted"
         TRUSTED_NODES_SRC="$trusted"
+        rec="$trusted"
+    else
+        rm -f -- "$trusted" || setup_fail "Could not remove ${trusted}."
+        [[ "$TRUSTED_NODES_SRC" != none ]] || rec=none
     fi
     NODE_EXTRA_FLAGS="$flags"
     write_node_meta "BOOTSTRAP_PEERS_FILE=${BOOTSTRAP_PEERS_SRC:+${peers}}" "STATE_EXPORT=${STATE_EXPORT:-off}" \
-        "ADMISSION_MODE=${ADMISSION_MODE}" "TRUSTED_NODES_FILE=${TRUSTED_NODES_SRC:+${trusted}}"
+        "ADMISSION_MODE=${ADMISSION_MODE}" "TRUSTED_NODES_LOCAL_FILE=${rec}"
     if [[ -n "$flags" ]]; then
         print_ok "Node flags: ${flags}"
         if json_mode; then
@@ -3221,11 +3392,14 @@ require_node_flag() {
 # checked again just before it is read (setup may have spent a long build since the
 # first check), then copied to a temp file next to DEST; that copy is what gets checked
 # and renamed into place, so the node reads exactly the bytes that were checked and an
-# existing DEST changes only after the check passes. A rejected map stops setup with the
-# library's one-line reason, in which the map itself is replaced by '…'. A check that
-# cannot run warns, and the map is installed unchecked.
+# existing DEST changes only after the check passes. PINNED, when given, is the
+# published file SRC is (committee_peers.yaml or bootstrap_servers.yaml, taken by
+# setup_default_bootstrap_peers): the copy must carry NETWORK's pin of it, or setup stops
+# and DEST is left as it was. A rejected map stops setup with the library's one-line
+# reason, in which the map itself is replaced by '…'. A check that cannot run warns, and
+# the map is installed unchecked.
 install_bootstrap_peers() {
-    local spec="$1" src="$2" dest="$3" tmp msg="" rc=0
+    local spec="$1" src="$2" dest="$3" pinned="${4:-}" tmp msg="" rc=0 got
     msg="$(peers_file_ok "$src")" || setup_fail "--bootstrap-peers: ${msg}."
     tmp="$(mktemp "${dest}.XXXXXX" 2>/dev/null)" || setup_fail "Could not create a temp file next to ${dest}."
     if ! { cat "$src" > "$tmp" && chmod 0644 "$tmp"; } 2>/dev/null; then
@@ -3236,6 +3410,11 @@ install_bootstrap_peers() {
     if ! msg="$(peers_file_ok "$tmp")"; then
         rm -f "$tmp"
         setup_fail "--bootstrap-peers: the copy of ${src} failed its check: ${msg}."
+    fi
+    if [[ -n "$pinned" ]] && ! setup_carries_pin "$tmp" "$pinned"; then
+        got="$(sha256sum < "$tmp" 2>/dev/null)" || got=""
+        rm -f "$tmp"
+        setup_fail "${src} changed after it was checked: sha256 ${got%% *}, expected $(tn_chain_config_extra_pin "$NETWORK" "$pinned" 2>/dev/null) (the ${NETWORK} pin of ${pinned}); the bootstrap peers map was not installed."
     fi
     msg="$(tn_node_parse_check "$spec" --bootstrap-peers "$(cat "$tmp")")" || rc=$?
     case "$rc" in
@@ -3328,11 +3507,12 @@ setup_committee_resync() {
     return 0
 }
 
-# Install the trusted nodes map SRC as DEST, root-owned 0644, with tn_write_root_file
-# (a temp file beside DEST, then one rename), so the service user can read it when
-# setup_admission_config writes it into network-config. SRC is checked again just
-# before it is read, and then by the release of runner SPEC
-# (tn_trusted_nodes_node_check): this is the first point of a run with a node binary
+# Install the operator's trusted nodes map SRC as DEST, the copy setup keeps
+# (CONFIG_DIR/trusted-nodes.local.yaml), root-owned 0644, with tn_write_root_file (a
+# temp file beside DEST, then one rename); setup_trusted_nodes_merge reads it from there
+# in this run and the runs after. SRC is checked again just before it is read, and then
+# by the release of runner SPEC (tn_trusted_nodes_node_check): this is the first point
+# of a run with a node binary
 # or image, and it comes before network-config is written and before a running node
 # is restarted. A map the release rejects stops setup with the node's reason; a check
 # that cannot run warns, and the map is installed unchecked. SRC that is DEST already
@@ -3352,36 +3532,246 @@ install_trusted_nodes() {
     if ! tn_write_root_file "$dest" 0644 < "$src"; then
         setup_fail "Could not install ${dest} (see the message above)."
     fi
-    print_ok "Trusted nodes map installed: ${dest}"
+    print_ok "Your trusted nodes map installed: ${dest}"
+    return 0
+}
+
+# setup_text_sub TEXT FROM TO -- TEXT with every FROM replaced by TO, both read as
+# plain text (no pattern characters), on stdout. An empty FROM changes nothing.
+setup_text_sub() {
+    local s="$1" out=""
+    if [[ -n "$2" ]]; then
+        while [[ "$s" == *"$2"* ]]; do
+            out="${out}${s%%"$2"*}${3}"
+            s="${s#*"$2"}"
+        done
+    fi
+    printf '%s\n' "${out}${s}"
+}
+
+# setup_merge_named TEXT -- TEXT with setup_trusted_nodes_merge's copies of the
+# published files (SETUP_MERGE_COPIES/<file>) named as the files they were copied
+# from (SETUP_CHAIN_CONFIGS_DIR/<file>), the ones the operator can look at.
+setup_merge_named() {
+    if [[ -n "$SETUP_MERGE_COPIES" ]]; then
+        setup_text_sub "$1" "${SETUP_MERGE_COPIES}/" "${SETUP_CHAIN_CONFIGS_DIR}/"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+# setup_merge_progress KIND MESSAGE -- setup_progress for tn_trusted_nodes_merge, its
+# message named by setup_merge_named.
+setup_merge_progress() {
+    setup_progress "${1:-}" "$(setup_merge_named "${2:-}")"
+}
+
+# setup_merge_copies_rm -- remove SETUP_MERGE_COPIES, the merge's copies of the
+# published files, when there is one.
+setup_merge_copies_rm() {
+    [[ -z "$SETUP_MERGE_COPIES" ]] || rm -rf -- "$SETUP_MERGE_COPIES"
+    SETUP_MERGE_COPIES=""
+}
+
+# setup_trusted_nodes_merge -- install the trusted nodes map the node runs with,
+# CONFIG_DIR/trusted-nodes.yaml, for setup_admission_config to write into
+# network-config (this repository's #105). tn_trusted_nodes_merge makes it from the
+# operator's map (TRUSTED_NODES_SRC, the copy prepare_node_extra_flags keeps) and, on a
+# closed install, the network's pinned trusted_nodes.yaml and bootstrap_servers.yaml in
+# the chain-config directory this run copied from (SETUP_CHAIN_CONFIGS_DIR): the
+# operator's entries, then the published ones they do not name, never this node's own
+# key. That directory may be one other accounts can write (--genesis-dir), so each
+# published file is copied into a directory only root can write (SETUP_MERGE_COPIES,
+# removed once the merge has run), its pin is checked on the copy, and the merge reads
+# the copy; the messages name the file the copy came from. The temp file the map is
+# merged into is TN_INFLIGHT_TMP while it exists, so a signal does not leave it behind.
+# The bootstrap peers map is compared too when it is the pinned committee_peers.yaml (a
+# genesis validator's), never merged. A contradiction the node would refuse at start
+# stops setup here, before network-config is written. An open or grace install, and a
+# network that pins neither file, get the operator's map alone, byte for byte; none
+# (--trusted-nodes none, or recorded) trusts no node at all. The merged map is checked
+# as the operator's is (trusted_nodes_file_ok, then the release:
+# tn_trusted_nodes_node_check) and installed root-owned 0644 when its bytes changed; an
+# empty one removes the file. Records TRUSTED_NODES_FILE (the map, or empty), sets
+# SETUP_TRUSTED_MAP (the map, or none) and SETUP_TRUSTED_COUNTS, and says what went in;
+# on a closed install it then gives the number of privileged peers when it is past the
+# node's reserve (tn_privileged_peers_check), and on mainnet warns when no node is
+# trusted at all. Any refusal stops setup.
+setup_trusted_nodes_merge() {
+    local dir="${SETUP_CHAIN_CONFIGS_DIR:-}" dest="${CONFIG_DIR}/trusted-nodes.yaml" tag f spec copy
+    local mine=none published=none servers=none peers=none pub_in=none srv_in=none tmp="" out="" msg="" rc=0
+    local o=0 p=0 b=0 merged_from="" list="" n=0
+    SETUP_TRUSTED_MAP=none
+    SETUP_TRUSTED_COUNTS="0 0 0"
+    tag="$(tn_chain_configs_tag "$NETWORK" 2>/dev/null)" || tag=""
+    if [[ "$TRUSTED_NODES_SRC" != none ]]; then
+        if trusted_nodes_is_file; then
+            mine="$TRUSTED_NODES_SRC"
+        fi
+        if [[ "$ADMISSION_MODE" == "closed" ]]; then
+            for f in trusted_nodes.yaml bootstrap_servers.yaml; do
+                [[ -n "$(tn_chain_config_extra_pin "$NETWORK" "$f" 2>/dev/null)" ]] || continue
+                if [[ -z "$SETUP_MERGE_COPIES" ]]; then
+                    SETUP_MERGE_COPIES="$(mktemp -d "${CONFIG_DIR}/trusted-nodes.published.XXXXXX" 2>/dev/null)" \
+                        || { SETUP_MERGE_COPIES=""; setup_fail "Could not create a temporary directory in ${CONFIG_DIR}."; }
+                fi
+                # A file that is missing, not a regular file or unreadable gives no copy,
+                # and the check below says so of the file in dir.
+                copy="${SETUP_MERGE_COPIES}/${f}"
+                if [[ -L "${dir}/${f}" || ! -f "${dir}/${f}" ]] || ! cat -- "${dir}/${f}" > "$copy" 2>/dev/null; then
+                    rm -f -- "$copy"
+                fi
+                if ! tn_chain_config_extra_check "$SETUP_MERGE_COPIES" "$NETWORK" "$f" setup_progress "${dir}/"; then
+                    setup_merge_copies_rm
+                    setup_fail "The ${NETWORK} chain configs at ${tag} publish ${f}, whose nodes a closed install trusts, and ${dir} has no pinned copy of it (see above). Put chain-configs/${NETWORK}/${f} of ${tag} there and run setup again; the trusted nodes map was not merged."
+                fi
+                if [[ "$f" == trusted_nodes.yaml ]]; then
+                    published="${dir}/${f}"
+                    pub_in="$copy"
+                else
+                    servers="${dir}/${f}"
+                    srv_in="$copy"
+                fi
+            done
+        fi
+        # The installed bootstrap peers map is the pinned committee_peers.yaml when it
+        # carries that pin, whichever run installed it.
+        if [[ -n "$BOOTSTRAP_PEERS_SRC" ]] && setup_carries_pin "${CONFIG_DIR}/bootstrap-peers.yaml" committee_peers.yaml; then
+            peers="${CONFIG_DIR}/bootstrap-peers.yaml"
+        fi
+        for f in "$mine" "$published" "$servers"; do
+            [[ "$f" == none ]] || merged_from="${merged_from:+${merged_from}, }${f}"
+        done
+        tmp="$(mktemp "${dest}.XXXXXX" 2>/dev/null)" || { setup_merge_copies_rm; setup_fail "Could not create a temp file next to ${dest}."; }
+        TN_INFLIGHT_TMP="$tmp"
+        out="$(tn_trusted_nodes_merge "$tmp" "$DATA_DIR" "$mine" "$pub_in" "$srv_in" "$peers" setup_merge_progress)" || rc=$?
+        out="$(setup_merge_named "$out")"
+        setup_merge_copies_rm
+        if [[ $rc -ne 0 ]]; then
+            rm -f -- "$tmp"
+            setup_fail "${out%.}."
+        fi
+        read -r o p b <<<"$out"
+        n=$(( o + p + b ))
+    fi
+    # Empty: none, or a union with no entry. A byte copy of the operator's map is never
+    # taken for empty, whatever the count: the checks below judge it.
+    if [[ -z "$tmp" || ! -s "$tmp" ]]; then
+        [[ -z "$tmp" ]] || rm -f -- "$tmp"
+        TN_INFLIGHT_TMP=""
+        if [[ -e "$dest" || -L "$dest" ]]; then
+            rm -f -- "$dest" || setup_fail "Could not remove ${dest}."
+            print_ok "Trusted nodes: none; ${dest} removed"
+        fi
+    else
+        # The temp file is gone when a refusal is read, so the messages call it the
+        # merged map.
+        if ! chmod 0644 "$tmp" 2>/dev/null || ! msg="$(trusted_nodes_file_ok "$tmp")"; then
+            rm -f -- "$tmp"
+            setup_fail "The trusted nodes map merged from ${merged_from}: $(setup_text_sub "${msg:-the merged map could not be made readable}" "$tmp" "the merged map"); it was not installed."
+        fi
+        spec="$(node_runner_spec)"
+        rc=0
+        msg="$(tn_trusted_nodes_node_check "$spec" "$tmp")" || rc=$?
+        msg="$(setup_text_sub "$msg" "$tmp" "the merged map")"
+        case "$rc" in
+            0) ;;
+            1)
+                rm -f -- "$tmp"
+                setup_fail "$(node_release_label) does not read the trusted nodes map merged from ${merged_from} (${msg}); it was not installed. Each network_key and network_address (its IP address and /p2p peer id) must be the node's own, as in its node-info.yaml."
+                ;;
+            *) setup_warn "Could not check the trusted nodes map merged from ${merged_from} with $(node_release_label) (${msg}); installing it unchecked." ;;
+        esac
+        # The same bytes are not written again, so a re-run with nothing new leaves
+        # the file as it was. (tn_write_root_file takes TN_INFLIGHT_TMP for its own
+        # temp file and clears it; the merge's is removed on the next line.)
+        if ! cmp -s "$tmp" "$dest"; then
+            if ! tn_write_root_file "$dest" 0644 < "$tmp"; then
+                rm -f -- "$tmp"
+                setup_fail "Could not install ${dest} (see the message above)."
+            fi
+        fi
+        rm -f -- "$tmp"
+        TN_INFLIGHT_TMP=""
+        SETUP_TRUSTED_MAP="$dest"
+        SETUP_TRUSTED_COUNTS="${o} ${p} ${b}"
+        [[ "$mine" == none ]] || list="${o} from ${mine}"
+        if [[ "$published" != none ]]; then
+            if [[ "$servers" != none ]]; then
+                list="${list:+${list}, }${p} from trusted_nodes.yaml"
+            else
+                list="${list:+${list} and }${p} from trusted_nodes.yaml"
+            fi
+        fi
+        [[ "$servers" == none ]] || list="${list:+${list} and }${b} bootstrap servers"
+        if [[ "$published" != none || "$servers" != none ]]; then
+            list="${list} at ${tag}"
+        fi
+        print_ok "Trusted nodes: ${n} installed in ${dest}: ${list}"
+        if json_mode; then
+            json_event log "Trusted nodes: ${n} installed in ${dest}: ${list}"
+        fi
+    fi
+    write_node_meta "TRUSTED_NODES_FILE=${SETUP_TRUSTED_MAP#none}"
+    if [[ "$ADMISSION_MODE" == "closed" ]]; then
+        rc=0
+        msg="$(tn_privileged_peers_check "$DATA_DIR" "$SETUP_TRUSTED_MAP")" || rc=$?
+        case "$rc" in
+            0) ;;
+            2) setup_warn "$msg" ;;
+            *) setup_progress log "$msg" ;;
+        esac
+        if [[ "$NETWORK" == "mainnet" && "$SETUP_TRUSTED_MAP" == none ]]; then
+            setup_warn "Admission closed with no trusted nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to trust the published trusted nodes and bootstrap servers: run with --trusted-nodes default, or --trusted-nodes <hubs>."
+        fi
+    fi
     return 0
 }
 
 # Write the admission settings into the data dir's network-config
-# (tn_network_config_render, as the service user): the mode, the installed trusted
-# nodes map under trusted_nodes, and the installed bootstrap peers map under
-# committee_peers; a map this run does not use is left out of the file. Runs after
-# prepare_node_extra_flags, which checked the release and installed both maps. No
-# admission mode: nothing is written, and network-config keeps what it holds. The
+# (tn_network_config_render, as the service user): the mode, the trusted nodes map
+# setup_trusted_nodes_merge installs under trusted_nodes, and the installed bootstrap
+# peers map under committee_peers; a map this run does not use is left out of the
+# file. Runs after prepare_node_extra_flags, which checked the release and installed
+# the operator's map and the peers map. No admission mode: nothing is merged or
+# written, and network-config keeps what it holds. The
 # peers map goes in only when it lists every validator of the genesis committee.yaml,
 # which step_write_config has copied into the data dir by now
 # (tn_committee_peers_check): a node whose committee_peers misses one does not start
 # at epoch 0. A map that does not is left out with a warning and stays installed,
-# on the launch line and in the allowlist floor.
+# on the launch line and in the allowlist floor; when that map is the published
+# bootstrap_servers.yaml (its pin), the expected case for every node outside the
+# genesis committee, with an ordinary line instead. A closed genesis validator whose
+# bootstrap map is not the published committee_peers.yaml gets a line on how to take it.
 setup_admission_config() {
-    local trusted=none committee=none rc=0 msg=""
+    local committee=none rc=0 msg=""
     [[ -n "$ADMISSION_MODE" ]] || return 0
-    [[ -z "$TRUSTED_NODES_SRC" ]] || trusted="${CONFIG_DIR}/trusted-nodes.yaml"
+    setup_trusted_nodes_merge
+    # A genesis validator whose bootstrap map is another one (recorded by an earlier
+    # run, or --bootstrap-peers) dials that map alone at start: the published one is a
+    # flag away.
+    if [[ -n "$SETUP_CHAIN_CONFIGS_DIR" ]] && setup_genesis_peers_applies "$SETUP_CHAIN_CONFIGS_DIR" \
+        && ! { [[ -n "$BOOTSTRAP_PEERS_SRC" ]] && setup_carries_pin "${CONFIG_DIR}/bootstrap-peers.yaml" committee_peers.yaml; }; then
+        setup_progress log "This node is a genesis validator: to dial the other validators at start and have committee_peers written, run again with --bootstrap-peers ${SETUP_CHAIN_CONFIGS_DIR}/committee_peers.yaml."
+    fi
     [[ -z "$BOOTSTRAP_PEERS_SRC" ]] || committee="${CONFIG_DIR}/bootstrap-peers.yaml"
     if [[ "$committee" != none ]] && ! msg="$(tn_committee_peers_check "$DATA_DIR" "$committee")"; then
-        setup_warn "$msg"
+        # The published bootstrap servers, the bootstrap map of every node outside the
+        # genesis committee, never list the genesis validators: an ordinary line, not
+        # the warning and its advice for an operator's own map.
+        if setup_carries_pin "$committee" bootstrap_servers.yaml; then
+            setup_progress log "committee_peers is not written: the bootstrap peers are the published bootstrap servers, not the genesis validators."
+        else
+            setup_warn "$msg"
+        fi
         committee=none
     fi
-    tn_network_config_render "$DATA_DIR" "$ADMISSION_MODE" "$trusted" "$committee" || rc=$?
+    tn_network_config_render "$DATA_DIR" "$ADMISSION_MODE" "$SETUP_TRUSTED_MAP" "$committee" || rc=$?
     if [[ $rc -ne 0 ]]; then
         setup_fail "The admission settings were not written to ${DATA_DIR}/network-config (see the message above), so setup stops before the node is started."
     fi
     if json_mode; then
-        json_event log "admission: ${ADMISSION_MODE}, trusted nodes ${trusted}, committee peers ${committee}"
+        json_event log "admission: ${ADMISSION_MODE}, trusted nodes ${SETUP_TRUSTED_MAP}, committee peers ${committee}"
     fi
     return 0
 }
@@ -3910,7 +4300,7 @@ setup_host_baseline_only() {
 step_final_summary() {
     # The P2P ports node-info.yaml advertises (keytool wrote them at keygen, one per
     # worker), or the configured ports when the file cannot be read.
-    local ni="${DATA_DIR}/node-info.yaml" p2p_port ports workers="" p worker_label="P2P worker port"
+    local ni="${DATA_DIR}/node-info.yaml" p2p_port ports workers="" p worker_label="P2P worker port" o b
     p2p_port="$(tn_node_info_field "$ni" primary_port 2>/dev/null)" || p2p_port="$P2P_PORT"
     ports="$(tn_node_info_worker_ports "$ni" 2>/dev/null)" || ports=""
     for p in $ports; do
@@ -3938,9 +4328,17 @@ step_final_summary() {
     if [[ -n "$ADMISSION_MODE" ]]; then
         node_flags+=("Admission=${ADMISSION_MODE}")
     fi
-    if [[ -n "$TRUSTED_NODES_SRC" ]]; then
-        node_flags+=("Trusted nodes=${TRUSTED_NODES_SRC}")
-    fi
+    # The trusted nodes map setup_trusted_nodes_merge installed, and where its entries
+    # came from; none when the node trusts no node. A run with no admission mode merges
+    # nothing and says nothing.
+    case "$SETUP_TRUSTED_MAP" in
+        "") ;;
+        none) node_flags+=("Trusted nodes=none") ;;
+        *)
+            read -r o p b <<<"$SETUP_TRUSTED_COUNTS"
+            node_flags+=("Trusted nodes=${SETUP_TRUSTED_MAP} (${o} yours, ${p} published, ${b} bootstrap servers)")
+            ;;
+    esac
 
     print_summary "Node Setup Complete" \
         "Network=${NETWORK} (Chain ID: ${CHAIN_ID})" \
