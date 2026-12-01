@@ -293,14 +293,57 @@ check_has "legacy key shredded" "shred -u -- $DATA/validator/node-keys/bls.key" 
 check_has "top-level credential shredded" "shred -u -- $ETC/bls-passphrase.cred" "$(calls)"
 gone "legacy config dir" "$ETC/validator"
 
-# --- remove_chain_data: the keys inside the data dir are shredded -------------
+# --- remove_chain_data: the chain data goes, the keys inside the data dir stay --
+mkfixture
+printf 'g\n' > "$DATA/genesis.yaml"
+CONFIRM_ANSWER=yes
+remove_chain_data > "$T/out" 2>&1
+CONFIRM_ANSWER=no
+gone "chain-data removal: the db" "$DATA/db"
+gone "chain-data removal: a file beside the db" "$DATA/genesis.yaml"
+kept "chain-data removal: the node key" "$DATA/node-keys/bls.key"
+kept "chain-data removal: the nested node key" "$DATA/node-keys/sub/worker.key"
+kept "chain-data removal: the data dir (it still holds the keys)" "$DATA"
+check_lacks "chain-data removal: nothing shredded" "shred" "$(calls)"
+check_has "chain-data removal: says the keys are kept" "yes" "$(grep -q "Node keys kept at $DATA/node-keys" "$T/out" && echo yes)"
+
+# Declined: nothing changes.
+mkfixture
+before="$(snapshot)"
+remove_chain_data > /dev/null 2>&1
+check "chain-data removal declined: nothing removed" "$before" "$(snapshot)"
+
+# Then the keys, with DELETE: node-keys and the now empty data dir go.
 mkfixture
 CONFIRM_ANSWER=yes
 remove_chain_data > /dev/null 2>&1
 CONFIRM_ANSWER=no
-gone "data dir" "$DATA"
-check_has "chain-data removal shreds node keys" "shred -u -- $DATA/node-keys/bls.key" "$(calls)"
-check_lacks "chain-data removal does not shred the db" "$DATA/db/data" "$(calls)"
+remove_keys <<< "DELETE" > /dev/null 2>&1
+check_has "chain data then keys: key shredded" "shred -u -- $DATA/node-keys/bls.key" "$(calls)"
+gone "chain data then keys: node-keys dir" "$DATA/node-keys"
+gone "chain data then keys: data dir" "$DATA"
+
+# The keys declined after the chain data: the data dir stays with the keys in it.
+mkfixture
+CONFIRM_ANSWER=yes
+remove_chain_data > /dev/null 2>&1
+CONFIRM_ANSWER=no
+remove_keys <<< "" > /dev/null 2>&1
+kept "chain data then keys declined: the node key" "$DATA/node-keys/bls.key"
+kept "chain data then keys declined: the data dir" "$DATA"
+
+# A data dir that is a symlink: the link goes, the target and its keys stay.
+mkfixture
+mkdir -p "$OUT/datadir/node-keys" "$OUT/datadir/db"
+printf 'k\n' > "$OUT/datadir/node-keys/bls.key"
+ln -s "$OUT/datadir" "$DATA/linked"
+printf 'DATA_DIR=%s\n' "$DATA/linked" >> "$ETC/.node-meta"
+CONFIRM_ANSWER=yes
+remove_chain_data > /dev/null 2>&1
+CONFIRM_ANSWER=no
+gone "symlinked data dir: the link" "$DATA/linked"
+kept "symlinked data dir: the target's key" "$OUT/datadir/node-keys/bls.key"
+kept "symlinked data dir: the target's db" "$OUT/datadir/db"
 
 # --- node keys: odd names, symlinks, and the account that shreds them ---------
 # mkkeys -- the fixture plus, inside node-keys, a file whose path carries a
@@ -323,11 +366,9 @@ decoys_intact() {
 # A data dir only this account can change: shredded here, by find.
 mkkeys
 if [[ -f "$DATA/node-keys/k${NL}${OUT}/decoy-nl" ]]; then
-    CONFIRM_ANSWER=yes
-    remove_chain_data tnrmtest tnrmtest > "$T/out" 2>&1
-    CONFIRM_ANSWER=no
+    remove_keys tnrmtest tnrmtest <<< "DELETE" > "$T/out" 2>&1
     decoys_intact "private tree"
-    gone "private tree: data dir" "$DATA"
+    gone "private tree: node-keys dir" "$DATA/node-keys"
     check_has "private tree: key shredded" "shred -u -- $DATA/node-keys/bls.key" "$(calls)"
     check_has "private tree: nested key shredded" "shred -u -- $DATA/node-keys/sub/worker.key" "$(calls)"
     check_lacks "private tree: no account switch" "setpriv" "$(calls)"
@@ -341,28 +382,24 @@ fi
 mkkeys
 chmod o+w "$DATA"
 KNOWN_USER=tnrmtest
-CONFIRM_ANSWER=yes
-remove_chain_data tnrmtest tnrmtest > "$T/out" 2>&1
-CONFIRM_ANSWER=no
+remove_keys tnrmtest tnrmtest <<< "DELETE" > "$T/out" 2>&1
 KNOWN_USER=""
 check_has "service-owned tree: find runs as the service account" \
     "setpriv --reuid 991 --regid 991 --clear-groups --no-new-privs -- find $DATA/node-keys -xdev -type f -exec shred -u -- {} ;" "$(calls)"
 check_has "service-owned tree: key shredded" "shred -u -- $DATA/node-keys/bls.key" "$(calls)"
 decoys_intact "service-owned tree"
-gone "service-owned tree: data dir" "$DATA"
+gone "service-owned tree: node-keys dir" "$DATA/node-keys"
 
 # The account is gone: nothing is overwritten as root in a tree it owned; the
 # files are still deleted and a note says so.
 mkkeys
 chmod o+w "$DATA"
-CONFIRM_ANSWER=yes
-remove_chain_data tnrmtest tnrmtest > "$T/out" 2>&1
-CONFIRM_ANSWER=no
-check_lacks "account gone: nothing shredded" "shred" "$(calls)"
+remove_keys tnrmtest tnrmtest <<< "DELETE" > "$T/out" 2>&1
+check_lacks "account gone: no key shredded" "$DATA/node-keys" "$(calls)"
 check_lacks "account gone: no account switch" "setpriv" "$(calls)"
 check_has "account gone: note printed" "yes" "$(grep -q 'deleted without being overwritten first' "$T/out" && echo yes)"
 decoys_intact "account gone"
-gone "account gone: data dir" "$DATA"
+gone "account gone: node-keys dir" "$DATA/node-keys"
 
 # --json --scope keys: the keys are shredded as the account before it is removed.
 mkkeys
@@ -774,6 +811,19 @@ kept "json service: passphrase" "$ETC/bls-passphrase.cred"
 kept "json service: start script" "$LX/tn-start"
 kept "json service: backups" "$BK/bls-passphrase.Ef34Gh"
 check_lacks "json service: no groupdel" "groupdel" "$(calls)"
+
+# --scope data removes the chain data and keeps the keys, the passphrase and the account.
+mkfixture
+( set -e; json_remove validator data ) 3> "$T/json" > "$T/out" 2>&1; rc=$?
+check_rc "json data rc 0" 0 "$rc"
+check_has "json data: done event" "yes" "$(grep -q '"event":"done","ok":true' "$T/json" && echo yes)"
+check_has "json data: the step says the keys stay" "yes" "$(grep -q 'Removing chain data .* (the node keys under it stay)' "$T/json" && echo yes)"
+gone "json data: the db" "$DATA/db"
+kept "json data: the node key" "$DATA/node-keys/bls.key"
+kept "json data: the data dir" "$DATA"
+kept "json data: the passphrase" "$ETC/bls-passphrase.cred"
+check_lacks "json data: nothing under node-keys shredded" "$DATA/node-keys" "$(calls)"
+check_lacks "json data: no userdel" "userdel" "$(calls)"
 
 # _rm_build_account: the build account's processes are stopped before userdel, and
 # OK is printed only when userdel succeeds.
