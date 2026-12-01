@@ -7,6 +7,31 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### Serial check in install.sh and release gates in the publish workflows, November 2026 -- update-scripts 2.2.2, install.sh, publish-installer.yml, publish-aws-templates.yml
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). After it verifies a release,
+`install.sh` compares its serial with the installed record, `~/telcoin-node-scripts/MANIFEST`: a
+newer serial installs, the same serial with the same manifest installs again, and an older serial,
+the same serial with a different manifest (the message then names support@telcoin.org) or a record
+without a readable serial is refused with a message that names both releases and serials, says
+`Nothing was changed.` and names `--allow-older`. `--allow-older` (or `TN_ALLOW_OLDER=1`) turns the
+refusal into a warning; with no installed record the installer prints a line that says so and
+installs. `update-scripts.sh` 2.2.2 warns in `check_serial` when there is no installed `MANIFEST`
+to compare with, where it passed without a word; the serial rule is unchanged.
+`publish-installer.yml` now checks that a key of `lib/release-keys` signed the tag (new
+`tools/check-release-tag.sh TAG`, which builds a private keyring from `lib/release-keys/*.asc` and
+runs `git verify-tag --raw`), runs `tools/release-scripts.sh --check --tag TAG --require-fresh`,
+which refuses an expired release, and builds the site with the new `tools/assemble-site.sh`. That
+script reads the `MANIFEST` the live site serves and refuses a serial lower than the live one, or
+equal to it with a different manifest; a re-run of the same release passes, and when the site has
+no `MANIFEST` yet it reads the tag from the live `install.sh` and takes that tag's serial from git.
+The site holds the installer at `/` and `/install.sh`, the release record at `/MANIFEST` and
+`/MANIFEST.asc`, and `/<tag>/install.sh`, `/<tag>/MANIFEST` and `/<tag>/MANIFEST.asc` for the
+published release and every earlier signed release on main. `publish-aws-templates.yml` runs the
+same tag and release checks before cfn-lint and uploads with `--if-none-match '*'`, so a published
+`templates/<tag>/node.yaml` is never overwritten; such a run fails and says so
+(this repository's #94).
+
 ### --p2p-committee auto follows the ConsensusRegistry, November 2026 -- firewall-setup 2.3.0, remove-node 2.2.1, update-scripts 2.2.1
 Not yet in a scripts release.
 `firewall-setup.sh --p2p-committee auto` reads the validator's status from the ConsensusRegistry

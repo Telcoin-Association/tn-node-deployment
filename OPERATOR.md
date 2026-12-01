@@ -18,6 +18,7 @@ When you need every option of a script, follow the links into the [README](READM
 > - Setup and `edit-config.sh` write any bootstrap peers map as `committee_peers`, and only `edit-config.sh` checks the shape of a trusted nodes file, so check both maps by hand (section 2.9).
 > - The mainnet keygen of section 2.12 is refused like every other mainnet run.
 > - On a node that advertises a worker gateway (`RPC_ADVERTISED_VIA=gateway`), `check-node.sh` probes the Caddy site of section 5, which the node does not have, and names `rpc-enable`, which refuses there; check the gateway with `setup-gateway.sh --status` on its host. A setup run that writes the service over such a node rewrites `PUBLIC_RPC_DOMAIN`, `PUBLIC_RPC_URL` and `PUBLIC_WS_URL` from its own flags, so run `rpc-advertise` again after it.
+> - The installer does not compare serials and has no `--allow-older`, and `https://install.telcoin.network/<tag>/install.sh` does not exist yet (section 2.1).
 
 Contents:
 
@@ -261,6 +262,11 @@ It needs curl or wget, tar, `base64`, `sha256sum` (or `shasum`) and `gpgv`. Stoc
 There is no raw GitHub fallback: `install.sh` installs only the signed release it names (the copy on `main` names the latest one), never the tip of `main`.
 
 If `~/telcoin-node-scripts` already exists, the installer asks `Re-install and overwrite? [y/N]`; `| bash -s -- --yes` answers yes without the prompt, and the old copy is restored if the new install fails.
+After it verifies the release, the installer compares its serial with the installed record, `~/telcoin-node-scripts/MANIFEST`.
+A newer serial installs, and the same serial with the same manifest installs again; with no installed record it prints a line that says so and installs.
+It refuses an older serial, the same serial with a different manifest (the message then names support@telcoin.org, since the files may have been changed) and an installed record without a readable serial: the message names both releases and their serials, says `Nothing was changed.` and names `--allow-older`.
+To install anyway, end the line with `| bash -s -- --allow-older` (or run `bash` with `TN_ALLOW_OLDER=1`): the refusal becomes a warning.
+Each release also has a fixed URL, `https://install.telcoin.network/<tag>/install.sh`, with that release's `MANIFEST` and `MANIFEST.asc` beside it at `/<tag>/MANIFEST` and `/<tag>/MANIFEST.asc`.
 To check a release by hand instead, see section 4.10.
 To pick up newer scripts on an existing install, run `bash ~/telcoin-node-scripts/update-scripts.sh` instead (section 4.1).
 
@@ -774,6 +780,7 @@ The template is [aws/node.yaml](aws/node.yaml).
 
 **Launch.**
 Telcoin publishes the template with every script release, as `templates/<scripts-vX.Y.Z>/node.yaml` in its template bucket, and the launch link opens it on the CloudFormation console's quick-create page.
+Before the upload the publish job checks that a release key signed the tag and that the release has not expired, and it never overwrites a published template: `templates/<tag>/node.yaml` stays as it was first published.
 Pick the region at the top of the console first.
 Without the link, download `aws/node.yaml` from the release tag and create the stack from it (CloudFormation, `Create stack`, `Upload a template file`).
 Launch it signed in as an administrator of the account, or as a user allowed to create the VPC, EC2, IAM role and Systems Manager resources listed below: CloudFormation creates them with your permissions.
@@ -858,6 +865,7 @@ sudo -u ubuntu -H bash -c "set -o pipefail; curl --proto '=https' --tlsv1.2 -fsS
 ```
 
 The plain one-liner of section 2.1 would install a second copy in `ssm-user`'s home and leave the stack's scripts on `scripts-v2.1.0`.
+If the installer refuses with `Nothing was changed.` (section 2.1), nothing on the instance changed; add `--allow-older` after `--yes` only to install an older release on purpose.
 
 **Telcoin's access.**
 None.
@@ -1102,6 +1110,7 @@ Run it as your normal user, without `sudo`.
 It reads the current script release from the `RELEASE` file on `main` (a `scripts-v*` tag and its date), downloads that tag's `MANIFEST` and `MANIFEST.asc`, and verifies the OpenPGP signature with `gpgv` against the release keys in `lib/release-keys/` (the keys that also sign node releases).
 It needs `gpgv`; without it the updater stops with `gpgv (GnuPG) is needed to verify script releases and is not installed; nothing was changed.` Install it with `sudo apt-get install -y gpgv` and run the updater again.
 It refuses a release whose serial is lower than the installed one, or the same serial with a different manifest.
+With no installed `MANIFEST` to compare with, update-scripts 2.2.2 and later warn and go on; older updaters say nothing.
 When the manifest asks for a newer updater than the one running (`min_updater`), it stops and prints the installer one-liner from section 2.1.
 Then it downloads every file that changed, checks each against its manifest hash (and its `.sha256` sidecar where one is published) and with `bash -n`, and asks `Install these changes? [Y/n]`.
 It installs the whole release or nothing: one bad file and the tree stays as it was.
@@ -1131,6 +1140,9 @@ curl --proto '=https' --tlsv1.2 -fsSL https://install.telcoin.network | bash -s 
 ```
 
 A leftover `lib/allowed_signers` in the install directory is no longer used and is not removed; you may delete it.
+
+If the installer refuses with `Nothing was changed.`, the installed record is newer than the release, has the same serial with a different manifest, or has no readable serial (section 2.1).
+Check that you mean to replace that copy, then add `--allow-older` after `--yes`. For the same serial with a different manifest, do not override it: write to support@telcoin.org.
 
 A host on `scripts-v2.1.0` cannot take `scripts-v2.2.0`, or any later release, with the updater.
 Its only release key is the retired RSA key, which signs no release any more, so the updater stops with `The release manifest is not signed by a Telcoin release key (no release key in lib/release-keys made a good signature); nothing was changed.`, after the warning `a signature by key <id>, which is not a release key, was not checked` and the lines `gpgv` prints about that signature.
@@ -2983,6 +2995,7 @@ Start with `sudo bash ~/telcoin-node-scripts/check-node.sh` and `journalctl -u t
 | `... still has the old file ownership layout and must be installed fresh; it is not migrated in place.` | A mainnet host set up by older scripts. | Install it fresh on Ubuntu 26.04 or 24.04 (section 4.9). |
 | `Refusing <path> ...`, or the layout move stops with a list of paths | A symlink, special file, hard-linked file or unexpected owner in the install, config or log tree. | Fix or remove the listed paths, then run the script again. Nothing beyond the directories themselves was changed. |
 | `Release <tag> did not verify (see above); nothing was installed.`, or `No release signing key in .../lib/release-keys (*.asc)` | The release signature or a hash did not check, or the scripts carry no key for the release (a key added or renewed after this script release, or a lib/release-keys/ emptied by hand). | Run `update-scripts.sh` for the current keys (on scripts-v2.1.0, the installer instead: see the next row), and `install-ui.sh --update` when you use the Node Manager UI, then try again; check the release by hand (section 4.10). Never install a release that fails. |
+| The installer stops with a message that names the installed and the downloaded release and their serials, says `Nothing was changed.` and names `--allow-older` | The installed record (`~/telcoin-node-scripts/MANIFEST`) is newer than the downloaded release, has the same serial with a different manifest, or has no readable serial. | Nothing was installed and the installed scripts stay as they were. For the same serial with a different manifest, do not install it: write to support@telcoin.org. To go back to an older release on purpose, or to replace a record without a serial, add `--allow-older`: `curl --proto '=https' --tlsv1.2 -fsSL https://install.telcoin.network \| bash -s -- --yes --allow-older` (section 2.1). |
 | `The release manifest is not signed by a Telcoin release key (no release key in lib/release-keys made a good signature); nothing was changed.` (`update-scripts.sh` on scripts-v2.1.0), after the warning `a signature by key <id>, which is not a release key, was not checked` | The host runs `scripts-v2.1.0`, whose only release key is the retired RSA key. `scripts-v2.2.0` and every later release are signed by the new release keys (`<id>` names the signing key: `28FD56AD2F9FAE47`, grantkee's ed25519 key, for `scripts-v2.2.0`), which this host does not have, and the 2.1.0 updater names no remedy. | Nothing on the host was changed and the node keeps running. Run the installer once as the user who owns `~/telcoin-node-scripts`: `curl --proto '=https' --tlsv1.2 -fsSL https://install.telcoin.network \| bash -s -- --yes` (on an AWS one-click stack, the form in section 2.11). Then `bash ~/telcoin-node-scripts/update-scripts.sh --check` reports `scripts-v2.2.0`; where the Node Manager UI runs, run `sudo bash ~/telcoin-node-scripts/ui/install-ui.sh --update`. Section 4.1 has the details. |
 | `<tag> is not a testnet release tag ...`, `image refused: ...`, or `Refusing the image ...` | A branch, commit, `latest` or another repository's image. | Give a release tag (`vX.Y.Z-adiri`, or a release candidate `vX.Y.Z-adiri-rcN`, on testnet) or the network's image by digest. |
 | `vX.Y.Z-rcN is not a mainnet release tag ...` | A release candidate on mainnet, which takes final releases only. | Give the final tag, `vX.Y.Z`. |

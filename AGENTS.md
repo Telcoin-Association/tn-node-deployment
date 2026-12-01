@@ -708,8 +708,12 @@ from a Session Manager shell, so the BLS passphrase never enters AWS. Rules:
 - Publishing is a contract with ta-aws-infra: `publish-aws-templates.yml` runs on a `scripts-v*`
   tag on main, in the GitHub environment `aws-templates`, assumes `vars.AWS_TEMPLATES_ROLE_ARN`
   (the role `tn-node-templates-publish`) in us-east-1, and writes
-  `templates/<tag>/node.yaml` in `vars.AWS_TEMPLATES_BUCKET` with one `s3:PutObject`. The role
-  may only put objects under `templates/*`, so the workflow never lists, deletes or sets ACLs.
+  `templates/<tag>/node.yaml` in `vars.AWS_TEMPLATES_BUCKET` with one `s3:PutObject`. Its check
+  job runs `tools/check-release-tag.sh <tag>` and
+  `release-scripts.sh --check --tag <tag> --require-fresh` before cfn-lint. The put passes
+  `--if-none-match '*'`, so it never overwrites a published template: a run for a tag whose
+  template exists fails and says so. The role may only put objects under `templates/*`, so
+  the workflow never lists, deletes or sets ACLs.
   Change the environment, the variables or the key layout only together with ta-aws-infra.
 - The `cfn lint` CI job (not a required check) installs cfn-lint by hash from
   `aws/requirements-ci.txt` and cfn-guard by sha256; the cfn-guard version and sha256 appear in
@@ -956,7 +960,10 @@ the repository root, and `RELEASE` on main (one line, `<tag> <date>`) names the 
   root: it verifies `MANIFEST.asc` with it, then installs only files that match the signed
   `MANIFEST`, the release's own `lib/release-keys/*.asc` among them, so a release may add a key.
 - `serial` rises with every release. The updater refuses a serial lower than the installed
-  one, and the same serial with a different manifest. `min_updater` is the oldest
+  one, and the same serial with a different manifest; from 2.2.2 it warns when there is no
+  installed `MANIFEST` to compare with. `install.sh` applies the same rule after it verifies a
+  release, refuses an installed record without a readable serial too, and with `--allow-older`
+  (or `TN_ALLOW_OLDER=1`) installs with a warning instead. `min_updater` is the oldest
   `update-scripts.sh` that can install the release (`--min-updater`; by default the previous
   release's value, and never above the tree's own `SCRIPT_VERSION`). A host whose updater and
   the release's copy of it are both older is told to rerun the installer one-liner.
@@ -1091,8 +1098,8 @@ the same command again carries on where a run stopped. The tool never sets `comm
      and warns when the expiry is on or before today. `--check` prints the release date and
      expiry, fails when `RELEASE` and `MANIFEST` disagree on the date, `expires=` is not after
      `date=`, or the keys embedded in `install.sh` differ from `lib/release-keys/*.asc`, and
-     only warns about an expired release unless `--require-fresh` is given (CI does not pass
-     it).
+     only warns about an expired release unless `--require-fresh` is given (the "release
+     manifest" CI job does not pass it; both publish workflows do).
 2. The "release manifest" CI job runs `release-scripts.sh --check --require-sig` on the release
    pull request. Merge it with a merge commit, so the signed release commit stays on main as
    it was made.
@@ -1115,11 +1122,23 @@ the same command again carries on where a run stopped. The tool never sets `comm
    tag in its `TN_SCRIPTS_TAG` line. `RELEASE` on main names the tag from the merge on, and
    until the tag exists every updater that reads it fails to fetch the release, including the
    first signed run on a host that has just bootstrapped.
-4. The tag push runs `publish-installer.yml`, which checks that the tag is on main and that
-   `release-scripts.sh --check --tag` passes, then publishes that tag's `install.sh` to GitHub
-   Pages as `https://install.telcoin.network`. The `github-pages` environment must allow
-   `scripts-v*` tags. `install.sh` is pinned to its tag and carries the release keys; a copy
-   without a tag refuses ("names no release").
+4. The tag push runs `publish-installer.yml`. Its build job checks that the tag is on main,
+   that `tools/check-release-tag.sh TAG` passes (it builds a private keyring from
+   `lib/release-keys/*.asc` and runs `git verify-tag --raw`, so a release key must have
+   signed the tag) and that `release-scripts.sh --check --tag TAG --require-fresh` passes, so
+   an expired release is refused. `tools/assemble-site.sh` then reads the `MANIFEST` the live
+   site serves and refuses a serial lower than the live one, or equal to it with a different
+   manifest; a re-run of the same release passes, and when the site has no `MANIFEST` yet it
+   reads the tag from the live `install.sh` and takes that tag's serial from git. The job
+   publishes the site to GitHub Pages as `https://install.telcoin.network`: `/` and
+   `/install.sh` are the tag's installer, `/MANIFEST` and `/MANIFEST.asc` its release record,
+   and `/<tag>/install.sh`, `/<tag>/MANIFEST` and `/<tag>/MANIFEST.asc` are there for the
+   published release and every earlier signed release on main, so each release keeps a
+   stable installer URL. The `github-pages` environment must allow `scripts-v*` tags.
+   `install.sh` is pinned to its tag and carries the release keys; a copy without a tag
+   refuses ("names no release"). The same tag runs `publish-aws-templates.yml`, which makes
+   the same two checks before cfn-lint and never overwrites a published template (the
+   ta-aws-infra contract above).
 5. `bash tools/cut-release.sh status` prints what exists for the newest `release/*` branch and
    `scripts-v*` tag: the branch and its commit, the `MANIFEST` serial, whether `MANIFEST.asc`
    verifies, which release key signed the tag (a key of `lib/release-keys` at the tag) and the
@@ -1318,9 +1337,12 @@ each installs logrotate, ufw, openssh-server and nftables and runs every
 new assertion file needs the `P0-` prefix.
 
 `.github/workflows/publish-installer.yml` runs on a `scripts-v*` tag (or by hand on one). Its
-`build` job checks that the tag is on main, that `release-scripts.sh --check --tag` passes and
-that `tools/check-gateway-pin.sh` passes, then assembles the Pages site (`index.html`,
-`install.sh` and `CNAME`; no `.nojekyll`, since
+`build` job checks that the tag is on main, that `tools/check-release-tag.sh` finds a good
+signature by a release key on it, that `release-scripts.sh --check --tag --require-fresh`
+passes and that `tools/check-gateway-pin.sh` passes, then `tools/assemble-site.sh` checks the
+serial against the live site (release step 4) and assembles the Pages site (`index.html`,
+`install.sh`, `MANIFEST`, `MANIFEST.asc`, a `<tag>/` directory per signed release and
+`CNAME`; no `.nojekyll`, since
 `upload-pages-artifact` v4 and later drop dotfiles and artifact deploys never run Jekyll);
 `deploy` publishes it to GitHub Pages.
 
