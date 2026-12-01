@@ -32,6 +32,15 @@ same tag and release checks before cfn-lint and uploads with `--if-none-match '*
 `templates/<tag>/node.yaml` is never overwritten; such a run fails and says so
 (this repository's #94).
 
+### The chain-data step of remove-node keeps the node keys, November 2026 -- remove-node 2.2.2
+Not yet in a scripts release.
+`remove-node.sh`'s `Remove chain data?` prompt (a yes under `TN_ASSUME_YES=true` too) and
+`--json --scope data` remove everything in the data directory except `node-keys/`, which stays
+for the key step: the typed `DELETE`, or `--scope keys`, which shreds the keys and then removes
+the data directory. Before, the chain-data step shredded the keys and removed the whole
+directory, so a yes to a prompt that named only the chain data took a validator's key (this
+repository's #92).
+
 ### --p2p-committee auto follows the ConsensusRegistry, November 2026 -- firewall-setup 2.3.0, remove-node 2.2.1, update-scripts 2.2.1
 Not yet in a scripts release.
 `firewall-setup.sh --p2p-committee auto` reads the validator's status from the ConsensusRegistry
