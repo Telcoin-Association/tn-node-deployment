@@ -1118,8 +1118,16 @@ export STUB_TOOL="$T/bin/tn-p2p-allow-sync"
 export KILL_MARK="$T/killed"
 cat > "$T/fw/driver.sh" <<'DRV'
 # shellcheck shell=bash
+# The engine copy reads its checkout record while it is sourced, after
+# lib/common.sh defines tn_root_dir_ok and before the stubs below. A RETURN
+# trap runs each time a sourced file ends, so this one puts a stub in place as
+# soon as lib/common.sh is done: the record directory, and no other path,
+# passes the root test unless AUTOD_OK=false. The tn_root_dir_ok stub below
+# takes over after it.
+trap 'tn_root_dir_ok() { [[ "${1-}" == "${TN_ROOT_PREFIX}/var/lib/telcoin-p2p-committee" && "${AUTOD_OK:-true}" == true ]]; }' RETURN
 # shellcheck source=/dev/null
-source "$(dirname "$0")/firewall-setup.sh"
+source "${FW_UNDER_TEST:-$(dirname "$0")}/firewall-setup.sh"
+trap - RETURN
 check_root() { :; }
 tn_migrate_ownership() { printf 'migrate\n' >> "$WRITES"; return 0; }
 # KILL_AT=PATH: that write goes through, then the run gets TERM (once per KILL_MARK).
@@ -1159,6 +1167,12 @@ fi
 main "$@"
 DRV
 # drun ARG... -- run the driver; RC and OUT (stdout and stderr).
+# FW_UNDER_TEST=DIR drun ARG... sources DIR/firewall-setup.sh in place of the
+# checkout's (the engine copy, as its runner runs it) for that one run; it is
+# unset here, so a value from the environment changes no other run. Likewise
+# AUTOD_OK=false drun ARG... fails the root test of the record directory while
+# the script is sourced (the driver's RETURN trap).
+unset FW_UNDER_TEST AUTOD_OK
 drun() { RC=0; bash "$T/fw/driver.sh" "$@" > "$T/out" 2>&1 < /dev/null || RC=$?; OUT="$(cat "$T/out")"; }
 limit_present() { [[ -e "$R/etc/telcoin/p2p-limit.nft" || -e "$R/etc/systemd/system/telcoin-p2p-limit.service" ]] || grep -qx 'table inet tn_p2p' <<< "$(nft list tables)"; }
 allow_present() { [[ -e "$D" || -e "$BOOTU" || -e "$SYNCU" || -e "$TIMERU" || -e "$TN_P2P_ALLOW_BIN" ]]; }
@@ -1731,6 +1745,267 @@ check "dispatch tick (Active): the record" "Active on 0" "$(last_rec)"
 check_has "dispatch tick (Active): ownership migration first (fw_wants_meta_write tick)" "migrate" "$(cat "$WRITES")"
 check_in "dispatch tick (Active): summary" "P2P committee tick: registry status Active; mode on; exit 0" "$OUT"
 
+# --- the commands a timer run prints name the scripts checkout --------------------------------
+# auto records the checkout it ran from in ${AUTOD}/checkout. The engine copy
+# (FW_UNDER_TEST=$AUTOE through the driver, as the runner runs it) names that
+# checkout in the commands it prints. With no record, or one that is not a
+# single safe absolute path outside the copy, or one in a directory that fails
+# the root test (AUTOD_OK=false), it names ~/telcoin-node-scripts, and the value
+# it refused is not printed.
+auto_fixture "VALIDATOR_ADDRESS=$ADDR"
+STAKE_LINE="1 0 0 0"
+drun --p2p-committee auto
+check_rc "auto records the checkout: rc 0" 0 "$RC"
+check "auto records the checkout: one line, the checkout" "1|$T/fw" "$(wc -l < "$AUTOD/checkout" | tr -d ' ')|$(cat "$AUTOD/checkout")"
+check "auto records the checkout: written once, 0644, through tn_write_root_file" "${AUTOD}/checkout 0644" "$(grep -F "${AUTOD}/checkout" "$WRITES")"
+# the tick turns the mode on, so on's closing line and the empty floor's warning
+# both print a command
+: > "$WRITES"
+STAKE_LINE="2 0 0 0"
+TN_P2P_STUB_FLOOR="# floor 1" FW_UNDER_TEST="$AUTOE" drun --p2p-committee tick
+check "tick as the engine copy: FW_UNDER_TEST is gone after the run" "unset" "${FW_UNDER_TEST-unset}"
+check_rc "tick as the engine copy: rc 0" 0 "$RC"
+check_in "tick as the engine copy: mode on" "P2P committee tick: registry status PendingActivation; mode on; exit 0" "$OUT"
+check_in "tick as the engine copy: the off command names the checkout" "syncs it every 5 minutes; sudo bash $T/fw/firewall-setup.sh --p2p-committee off opens the P2P ports" "$OUT"
+check_in "tick as the engine copy: the floor warning names the checkout's edit-config.sh" "(sudo bash $T/fw/edit-config.sh --set bootstrap_peers=FILE)" "$OUT"
+check_lacks "tick as the engine copy: no command names the copy" "${ENGINE_PATH}/" "$OUT"
+check_lacks "tick as the engine copy: nor the fixture's copy" "${AUTOE}/" "$OUT"
+check_lacks "tick as the engine copy: nor ~/telcoin-node-scripts" "sudo bash ~/telcoin-node-scripts" "$OUT"
+check "tick as the engine copy: the checkout record not written" "" "$(grep -F "${AUTOD}/checkout" "$WRITES")"
+check "tick as the engine copy: the checkout record unchanged" "1|$T/fw" "$(wc -l < "$AUTOD/checkout" | tr -d ' ')|$(cat "$AUTOD/checkout")"
+# auto from another checkout records that one instead
+mkdir -p "$T/fw2"
+cp "$T/fw/firewall-setup.sh" "$T/fw2/"
+ln -s "${TN_TEST_REPO}/lib" "$T/fw2/lib"
+: > "$WRITES"
+STAKE_LINE="3 0 0 0"
+FW_UNDER_TEST="$T/fw2" drun --p2p-committee auto
+check_rc "auto (another checkout): rc 0" 0 "$RC"
+check "auto (another checkout): the record names it" "1|$T/fw2" "$(wc -l < "$AUTOD/checkout" | tr -d ' ')|$(cat "$AUTOD/checkout")"
+check "auto (another checkout): the record written once" "${AUTOD}/checkout 0644" "$(grep -F "${AUTOD}/checkout" "$WRITES")"
+# auto run from the engine copy itself records nothing and leaves the record
+: > "$WRITES"
+FW_UNDER_TEST="$AUTOE" drun --p2p-committee auto
+check_rc "auto (run from the engine copy): rc 0" 0 "$RC"
+check "auto (run from the engine copy): the record as it was, not written" "1|$T/fw2|" "$(wc -l < "$AUTOD/checkout" | tr -d ' ')|$(cat "$AUTOD/checkout")|$(grep -F "${AUTOD}/checkout" "$WRITES")"
+check_lacks "auto (run from the engine copy): no word about a path not recorded" "is not recorded for the timer" "$OUT"
+# a record that holds shell syntax: the copy neither runs it nor prints it
+printf '%s\n' "/srv/zqhostile;\$(touch $T/zqran)\`touch $T/zqran\`" > "$AUTOD/checkout"
+TN_P2P_STUB_FLOOR="# floor 1" FW_UNDER_TEST="$AUTOE" drun --p2p-committee tick
+check_rc "tick as the engine copy (a hostile record): rc 0" 0 "$RC"
+check_in "tick as the engine copy (a hostile record): names ~/telcoin-node-scripts" "(sudo bash ~/telcoin-node-scripts/edit-config.sh --set bootstrap_peers=FILE)" "$OUT"
+check_lacks "tick as the engine copy (a hostile record): its value not printed" "zqhostile" "$OUT"
+check "tick as the engine copy (a hostile record): nothing of it run" "no" "$(yn test -e "$T/zqran")"
+# a symlink in place of the record, to a file that holds a good path
+printf '%s\n' "/srv/zqlinked/telcoin-node-scripts" > "$T/zqlinked.rec"
+rm -f "$AUTOD/checkout"
+ln -s "$T/zqlinked.rec" "$AUTOD/checkout"
+TN_P2P_STUB_FLOOR="# floor 1" FW_UNDER_TEST="$AUTOE" drun --p2p-committee tick
+check_in "tick as the engine copy (a symlinked record): names ~/telcoin-node-scripts" "(sudo bash ~/telcoin-node-scripts/edit-config.sh --set bootstrap_peers=FILE)" "$OUT"
+check_lacks "tick as the engine copy (a symlinked record): its target not printed" "zqlinked" "$OUT"
+# auto from a checkout whose path cannot be recorded (a space): it says so,
+# writes no record and removes the older one, so a tick names the fallback
+rm -f "$AUTOD/checkout"
+printf '%s\n' "$T/fw" > "$AUTOD/checkout"
+mkdir -p "$T/zq dir/fw"
+cp "$T/fw/firewall-setup.sh" "$T/zq dir/fw/"
+ln -s "${TN_TEST_REPO}/lib" "$T/zq dir/fw/lib"
+: > "$WRITES"
+FW_UNDER_TEST="$T/zq dir/fw" drun --p2p-committee auto
+check_rc "auto (a checkout path with a space): rc 0" 0 "$RC"
+check_in "auto (a checkout path with a space): says it is not recorded" "This checkout's path is not recorded for the timer's runs, so the commands they print name ~/telcoin-node-scripts instead. A recorded path holds only ASCII letters, digits and . _ / @ + -, at most 1024 characters." "$OUT"
+check "auto (a checkout path with a space): no record written" "" "$(grep -F "${AUTOD}/checkout" "$WRITES")"
+check "auto (a checkout path with a space): the older record removed" "no" "$(yn test -e "$AUTOD/checkout" -o -L "$AUTOD/checkout")"
+check_in "auto (a checkout path with a space): summary" "registry status Active; mode unchanged; engine unchanged; timer installed; exit 0" "$OUT"
+TN_P2P_STUB_FLOOR="# floor 1" FW_UNDER_TEST="$AUTOE" drun --p2p-committee tick
+check_rc "tick as the engine copy (no record): rc 0" 0 "$RC"
+check_in "tick as the engine copy (no record): names ~/telcoin-node-scripts" "(sudo bash ~/telcoin-node-scripts/edit-config.sh --set bootstrap_peers=FILE)" "$OUT"
+check_lacks "tick as the engine copy (no record): no command names a directory of this host" "sudo bash /" "$OUT"
+# the engine copy cannot go in (a regular file where its directory goes): auto
+# stops before the record, so none is written and the older one stays as it was
+rm -rf "$AUTOE"
+: > "$AUTOE"
+printf '%s\n' "/srv/zqkept/s" > "$AUTOD/checkout"
+: > "$WRITES"
+drun --p2p-committee auto
+check_rc "auto (the engine copy cannot go in): rc 1" 1 "$RC"
+check "auto (the engine copy cannot go in): no record written" "" "$(grep -F "${AUTOD}/checkout" "$WRITES")"
+check "auto (the engine copy cannot go in): the older record as it was" "1|/srv/zqkept/s" "$(wc -l < "$AUTOD/checkout" | tr -d ' ')|$(cat "$AUTOD/checkout")"
+rm -f "$AUTOE"
+# the record cannot be written: auto warns and removes the older record, so a
+# tick names ~/telcoin-node-scripts and not another checkout; the exit status
+# stays 0 and the units still go in after it
+printf '%s\n' "/srv/zqolder/s" > "$AUTOD/checkout"
+rm -f "$AUTOT"
+: > "$WRITES"
+WRITE_FAIL="${AUTOD}/checkout" drun --p2p-committee auto
+check_rc "auto (the record cannot be written): rc 0" 0 "$RC"
+check_in "auto (the record cannot be written): says so" "/var/lib/telcoin-p2p-committee/checkout could not be written, so this checkout was not recorded for the commands the timer's runs print." "$OUT"
+check "auto (the record cannot be written): the write tried once" "${AUTOD}/checkout 0644" "$(grep -F "${AUTOD}/checkout" "$WRITES")"
+check "auto (the record cannot be written): the older record removed" "no" "$(yn test -e "$AUTOD/checkout" -o -L "$AUTOD/checkout")"
+check "auto (the record cannot be written): the timer written" "yes|${AUTOT} 0644" "$(yn test -f "$AUTOT")|$(grep -F "$AUTOT" "$WRITES")"
+check_in "auto (the record cannot be written): summary" "timer installed; exit 0" "$OUT"
+TN_P2P_STUB_FLOOR="# floor 1" FW_UNDER_TEST="$AUTOE" drun --p2p-committee tick
+check_in "tick as the engine copy (after a record that could not be written): names ~/telcoin-node-scripts" "(sudo bash ~/telcoin-node-scripts/edit-config.sh --set bootstrap_peers=FILE)" "$OUT"
+check_lacks "tick as the engine copy (after a record that could not be written): not the older record" "zqolder" "$OUT"
+# a record in a directory that fails the root test (AUTOD_OK=false) is not
+# taken, though it names the checkout the first tick named; with the test
+# passing again it is
+printf '%s\n' "$T/fw" > "$AUTOD/checkout"
+AUTOD_OK=false TN_P2P_STUB_FLOOR="# floor 1" FW_UNDER_TEST="$AUTOE" drun --p2p-committee tick
+check_rc "tick as the engine copy (the record directory fails the root test): rc 0" 0 "$RC"
+check_in "tick as the engine copy (the record directory fails the root test): names ~/telcoin-node-scripts" "(sudo bash ~/telcoin-node-scripts/edit-config.sh --set bootstrap_peers=FILE)" "$OUT"
+check_lacks "tick as the engine copy (the record directory fails the root test): not the record" "sudo bash $T/fw/" "$OUT"
+TN_P2P_STUB_FLOOR="# floor 1" FW_UNDER_TEST="$AUTOE" drun --p2p-committee tick
+check_in "tick as the engine copy (the record directory passes again): names the record" "(sudo bash $T/fw/edit-config.sh --set bootstrap_peers=FILE)" "$OUT"
+
+# the record case by case: fw_auto_checkout_read here, then the engine copy's
+# own top level in a new bash (sourced without main), which prints the Auto line
+# (no timer) and the words for an unfinished off. Its root test of the record
+# directory is the driver's stub, put in place by the same RETURN trap
+# (AUTOD_OK=false copyrun fails it).
+rm -f "$AUTOT"
+AUTOD_STUB='tn_root_dir_ok() { [[ "${1-}" == "${TN_ROOT_PREFIX}/var/lib/telcoin-p2p-committee" && "${AUTOD_OK:-true}" == true ]]; }'
+copyrun() { OUT="$(bash -c 'trap "$2" RETURN; source "$1/firewall-setup.sh"; trap - RETURN; fw_auto_report; fw_allow_off_unfinished_text' _ "$AUTOE" "$AUTOD_STUB" 2>&1)"; }
+LONG="$(printf '%01024d' 0 | tr 0 a)"
+# put_rec CASE -- write the record of CASE (none: no record); TOK is a part of
+# its value that no output may show ("" when it has none)
+put_rec() {
+    rm -rf "$AUTOD/checkout"
+    TOK=""
+    case "$1" in
+        none) ;;
+        empty) : > "$AUTOD/checkout" ;;
+        "an empty line") printf '\n' > "$AUTOD/checkout" ;;
+        relative) TOK="zqrel/telcoin-node-scripts" ;;
+        "a semicolon") TOK="/srv/zqsemi;id" ;;
+        "a space") TOK="/srv/zq space/s" ;;
+        "a command substitution") TOK='/srv/$(zqcmd)/s' ;;
+        "a backquote") TOK='/srv/`zqcmd`/s' ;;
+        "an escape") printf '/srv/zq\033zqesc/s\n' > "$AUTOD/checkout"; TOK="zqesc" ;;
+        "two lines") printf '/srv/zqfirst/s\n/srv/zqsecond/s\n' > "$AUTOD/checkout"; TOK="zqfirst" ;;
+        "an empty second line") printf '/srv/zqsecond/s\n\n' > "$AUTOD/checkout"; TOK="zqsecond" ;;
+        "no newline") printf '/srv/zqnonl/s' > "$AUTOD/checkout"; TOK="zqnonl" ;;
+        "a .. component") TOK="/srv/zqdot/../s" ;;
+        "a . component") TOK="/srv/zqdot/./s" ;;
+        "an empty component") TOK="/srv//zqdbl/s" ;;
+        "a trailing slash") TOK="/srv/zqtrail/s/" ;;
+        "/ alone") printf '/\n' > "$AUTOD/checkout" ;;
+        "the engine copy") TOK="$AUTOE" ;;
+        "a path under the engine copy") TOK="$AUTOE/zqsub" ;;
+        "1025 characters") TOK="/${LONG}" ;;
+        # the read takes these 1025 characters whole, so only the bound refuses them
+        "1025 characters, no newline") printf '/%s' "$LONG" > "$AUTOD/checkout"; TOK="/${LONG}" ;;
+        "a symlink") printf '/srv/zqlinked/s\n' > "$T/zqlinked.rec"; ln -s "$T/zqlinked.rec" "$AUTOD/checkout"; TOK="zqlinked" ;;
+        "a directory") mkdir "$AUTOD/checkout" ;;
+    esac
+    if [[ -n "$TOK" && ! -e "$AUTOD/checkout" && ! -L "$AUTOD/checkout" ]]; then
+        printf '%s\n' "$TOK" > "$AUTOD/checkout"
+    fi
+}
+for c in none empty "an empty line" relative "a semicolon" "a space" "a command substitution" "a backquote" "an escape" "two lines" \
+    "an empty second line" "no newline" "a .. component" "a . component" "an empty component" "a trailing slash" \
+    "/ alone" "the engine copy" "a path under the engine copy" "1025 characters" "1025 characters, no newline" \
+    "a symlink" "a directory"; do
+    put_rec "$c"
+    RC=0; v="$(fw_auto_checkout_read)" || RC=$?
+    check "checkout record (${c}): refused, nothing printed" "1|" "$RC|$v"
+    copyrun
+    check_in "checkout record (${c}): the copy's Auto line names ~/telcoin-node-scripts" "Auto: not installed (sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee auto follows" "$OUT"
+    check_in "checkout record (${c}): so do the words for an unfinished off" "finish it with: sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee off" "$OUT"
+    if [[ -n "$TOK" ]]; then
+        check_lacks "checkout record (${c}): its value not printed" "$TOK" "$OUT"
+    fi
+done
+# a FIFO is not a regular file: never opened (a writer waits on it, so a read
+# would not block; it is killed after)
+rm -rf "$AUTOD/checkout"
+mkfifo "$AUTOD/checkout"
+( printf '/srv/zqfifo/s\n' > "$AUTOD/checkout" ) 2>/dev/null &
+FIFO_PID=$!
+RC=0; v="$(fw_auto_checkout_read)" || RC=$?
+check "checkout record (a FIFO): refused, nothing printed" "1|" "$RC|$v"
+{ kill "$FIFO_PID"; wait "$FIFO_PID"; } 2>/dev/null
+rm -f "$AUTOD/checkout"
+# records the copy takes: each is read back and named in both messages
+for c in "a plain path" "every sign allowed" "1024 characters"; do
+    case "$c" in
+        "a plain path") good="/home/operator/telcoin-node-scripts" ;;
+        "every sign allowed") good="/home/op_x/a.b@c+d-e/S9" ;;
+        *) good="/${LONG#a}" ;;
+    esac
+    rm -rf "$AUTOD/checkout"
+    printf '%s\n' "$good" > "$AUTOD/checkout"
+    RC=0; v="$(fw_auto_checkout_read)" || RC=$?
+    check "checkout record (${c}): read" "0|${good}" "$RC|$v"
+    copyrun
+    check_in "checkout record (${c}): the copy's Auto line names it" "Auto: not installed (sudo bash ${good}/firewall-setup.sh --p2p-committee auto follows" "$OUT"
+    check_in "checkout record (${c}): so do the words for an unfinished off" "finish it with: sudo bash ${good}/firewall-setup.sh --p2p-committee off" "$OUT"
+done
+# the last of them in a directory that fails the root test is not taken
+AUTOD_OK=false copyrun
+check_in "checkout record (its directory fails the root test): the copy's Auto line names ~/telcoin-node-scripts" "Auto: not installed (sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee auto follows" "$OUT"
+check_in "checkout record (its directory fails the root test): so do the words for an unfinished off" "finish it with: sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee off" "$OUT"
+check_lacks "checkout record (its directory fails the root test): its value not printed" "${good}" "$OUT"
+# a non-ASCII letter (e with an acute accent, written as its UTF-8 bytes). In a
+# UTF-8 locale on glibc a range such as a-z takes it, and the list of
+# fw_auto_checkout_ok does not. The rows run in the first locale here where a
+# range takes it, and first show that it does; where no locale does (musl in
+# bash:3.2, perhaps macOS), a range and the list cannot be told apart there, so
+# they are skipped.
+EACUTE="$(printf '\303\251')"
+UTF8_LOC=""
+for loc in en_US.UTF-8 en_US.utf8 C.UTF-8; do
+    if ( export LC_ALL="$loc"; re='^[a-z]$'; [[ "$EACUTE" =~ $re ]] ) 2>/dev/null; then
+        UTF8_LOC="$loc"
+        break
+    fi
+done
+if [[ -n "$UTF8_LOC" ]]; then
+    printf '/srv/zqacute%s/s\n' "$EACUTE" > "$AUTOD/checkout"
+    v="$(export LC_ALL="$UTF8_LOC"; re='^/srv/zqacute[a-z]/s$'; p="$(cat "$AUTOD/checkout")"
+        if [[ "$p" =~ $re ]]; then printf 'a range takes it|'; else printf 'a range refuses it|'; fi
+        rc=0; out="$(fw_auto_checkout_read)" || rc=$?
+        printf '%s|%s' "$rc" "$out")"
+    check "checkout record (a non-ASCII letter, ${UTF8_LOC}): a range takes it, the record is refused, nothing printed" "a range takes it|1|" "$v"
+    LC_ALL="$UTF8_LOC" copyrun
+    check_in "checkout record (a non-ASCII letter, ${UTF8_LOC}): the copy's Auto line names ~/telcoin-node-scripts" "Auto: not installed (sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee auto follows" "$OUT"
+    check_lacks "checkout record (a non-ASCII letter, ${UTF8_LOC}): its value not printed" "zqacute" "$OUT"
+    RC=0; ( export LC_ALL="$UTF8_LOC"; fw_auto_checkout_ok "/srv/zqacute${EACUTE}/s" ) || RC=$?
+    check_rc "checkout path (a non-ASCII letter, ${UTF8_LOC}): is not recorded" 1 "$RC"
+    # and one character that each of the other two ranges would take
+    for pair in 'A-Z:\303\211' '0-9:\302\262'; do
+        rng="${pair%%:*}"
+        ch="$(printf "${pair#*:}")"
+        v="$(export LC_ALL="$UTF8_LOC"; re="^[${rng}]\$"
+            if [[ "$ch" =~ $re ]]; then printf 'a range takes it|'; else printf 'a range refuses it|'; fi
+            rc=0; ( fw_auto_checkout_ok "/srv/zq${ch}/s" ) || rc=$?; printf '%s' "$rc")"
+        check "checkout path (a non-ASCII character in ${rng}, ${UTF8_LOC}): is not recorded" "a range takes it|1" "$v"
+    done
+else
+    skip "checkout record (a non-ASCII letter)" "no locale here lets a range such as a-z take a non-ASCII letter, so a range and the list of fw_auto_checkout_ok cannot be told apart"
+fi
+printf '%s\n' "$good" > "$AUTOD/checkout"
+# auto holds the path of its own checkout to the same bound before it records it
+RC=0; fw_auto_checkout_ok "/${LONG#a}" || RC=$?
+check_rc "checkout path (1024 characters): may be recorded" 0 "$RC"
+RC=0; fw_auto_checkout_ok "/${LONG}" || RC=$?
+check_rc "checkout path (1025 characters): is not recorded" 1 "$RC"
+# from a checkout the record is not used: the commands name that checkout
+OUT="$(bash -c 'source "$1/firewall-setup.sh"; fw_auto_report; fw_allow_off_unfinished_text' _ "$T/fw" 2>&1)"
+check_in "from the checkout (a record names another): the Auto line names the checkout" "Auto: not installed (sudo bash $T/fw/firewall-setup.sh --p2p-committee auto follows" "$OUT"
+check_in "from the checkout (a record names another): so do the words for an unfinished off" "finish it with: sudo bash $T/fw/firewall-setup.sh --p2p-committee off" "$OUT"
+check_lacks "from the checkout (a record names another): the record not used" "${good}" "$OUT"
+# the script's text: no command is built from SCRIPT_DIR; 38 use FW_CMD_DIR
+# (counted with awk: busybox grep -o prints one match per line), and the printf
+# of the unfinished off, which a search for "bash ${...}/" cannot see, is fed
+# FW_CMD_DIR
+check "commands: none built from SCRIPT_DIR" "0" "$(grep -cF 'bash ${SCRIPT_DIR}/' "$T/fw/firewall-setup.sh")"
+check "commands: FW_CMD_DIR used 38 times" "38" \
+    "$(awk -v s='${FW_CMD_DIR}/' '{ while ((i = index($0, s)) > 0) { n++; $0 = substr($0, i + length(s)) } } END { print n + 0 }' "$T/fw/firewall-setup.sh")"
+check_in "commands: the unfinished off's printf is fed FW_CMD_DIR" "finish it with: sudo bash %s/firewall-setup.sh --p2p-committee off' \"\$left\" \"\$FW_CMD_DIR\"" \
+    "$(grep -F 'finish it with: sudo bash %s/' "$T/fw/firewall-setup.sh")"
+
 # --- auto: reconcile (on and off are counted stubs from here on) ------------------------------
 ON_CALLS=0; OFF_CALLS=0; OFF_INFLIGHT=""; ON_RC=0
 fw_committee_on() {
@@ -1749,6 +2024,7 @@ for st in 2:PendingActivation 3:Active 4:PendingExit; do
     check "auto (${st#*:}): the record" "${st#*:} on 0" "$(last_rec)"
     check "auto (${st#*:}): one stake read" "$ADDR" "$(cat "$STAKE_CALLS")"
     check "auto (${st#*:}): the record, the runner and the units written" "${AUTOD}/last 0644
+${AUTOD}/checkout 0644
 ${AUTOR} 0755
 ${AUTOU} 0644
 ${AUTOT} 0644" "$(grep 'p2p-committee' "$WRITES" | grep -v '^layout')"
