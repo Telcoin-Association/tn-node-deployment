@@ -1,10 +1,19 @@
 name: Publish installer
 
-# Publishes install.sh to GitHub Pages (custom domain: install.telcoin.network)
-# from a signed script release only: a scripts-vX.Y.Z tag on a commit of main
-# whose MANIFEST matches the tree and whose MANIFEST.asc verifies with gpgv
-# against lib/release-keys. The served installer names that tag and carries the
-# release keys, and verifies the release itself before installing.
+# Publishes the installer to GitHub Pages (custom domain: install.telcoin.network)
+# from a signed script release only: a scripts-vX.Y.Z tag on a commit of main,
+# signed by a key of lib/release-keys (tools/check-release-tag.sh), whose
+# MANIFEST matches the tree, whose MANIFEST.asc verifies with gpgv and whose
+# release has not expired (tools/release-scripts.sh --check --require-fresh).
+# tools/assemble-site.sh then reads the MANIFEST the live site serves and
+# refuses a release whose serial is lower than the live one, or equal with a
+# different manifest, so an older or re-created tag never replaces the live
+# installer. A re-run of the same release passes.
+# The site holds / and /install.sh (the installer), /MANIFEST and /MANIFEST.asc
+# (the release record), and /<tag>/install.sh, /<tag>/MANIFEST,
+# /<tag>/MANIFEST.asc for this release and every earlier signed release on main.
+# The served installer names its tag and carries the release keys, and verifies
+# the release itself before installing.
 # The site root returns the installer body verbatim, so
 # `curl --proto '=https' --tlsv1.2 -fsSL https://install.telcoin.network | bash` works.
 on:
@@ -36,20 +45,30 @@ jobs:
         run: |
           git fetch --no-tags origin main
           git merge-base --is-ancestor HEAD origin/main
-      - name: The release manifest matches the tree and its signature verifies
+      # The earlier release tags feed the carry-forward of versioned copies and
+      # the live-tag fallback of the freshness gate.
+      - name: Fetch the script release tags
+        run: git fetch --no-tags origin 'refs/tags/scripts-v*:refs/tags/scripts-v*'
+      - name: The tag is signed by a release key
         env:
           TAG: ${{ github.ref_name }}
-        run: bash tools/release-scripts.sh --check --tag "$TAG"
+        run: bash tools/check-release-tag.sh "$TAG"
+      - name: The release manifest matches the tree, its signature verifies and the release has not expired
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash tools/release-scripts.sh --check --tag "$TAG" --require-fresh
       # The worker-gateway pins this release ships must be the images of the
       # signed telcoin-network releases recorded beside them (empty pins pass).
       - name: The worker-gateway pins are the images of their signed releases
         run: bash tools/check-gateway-pin.sh
-      - name: Assemble site
-        run: |
-          mkdir -p _site
-          cp install.sh _site/index.html           # root URL returns the installer
-          cp install.sh _site/install.sh            # /install.sh alias also works
-          echo 'install.telcoin.network' > _site/CNAME   # keep the custom-domain binding on deploy
+      # Refuses a serial lower than the live site's, or equal with a different
+      # manifest; writes /, /install.sh, /MANIFEST, /MANIFEST.asc, CNAME and the
+      # versioned copies under /<tag>/.
+      - name: Assemble site behind the freshness gate
+        env:
+          TAG: ${{ github.ref_name }}
+          LIVE_SITE: https://install.telcoin.network
+        run: bash tools/assemble-site.sh --tag "$TAG" --out _site --live "$LIVE_SITE"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: _site

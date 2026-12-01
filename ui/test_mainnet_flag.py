@@ -13,6 +13,13 @@ lib/common.sh and the keys of NETWORKS in ui/server.py name the same chains.
 TN_UI_TEST_LIB_COMMON points that check at another copy of lib/common.sh (a
 check of the test itself); without it the repository's file is read.
 
+The flip constants are tied to the flag too: while `readonly TN_MAINNET_ENABLED=1`,
+MAINNET_CHAIN_CONFIGS_TAG, the three MAINNET_*_SHA256 pins,
+MAINNET_BOOTSTRAP_SERVERS_SHA256 and MIN_SOURCE_VERSION_MAINNET in lib/common.sh
+and GW_MAINNET_IMAGE_PIN with GW_MAINNET_PIN_RELEASE in lib/gateway.sh must all
+be set; the test names each one left empty. It checks presence only:
+tools/check-gateway-pin.sh checks the gateway pin against the signed release.
+
 No network, no sudo. Python 3.10 or later with Flask (ui/requirements.txt):
 
     python3 -m unittest discover -s ui -p 'test_*.py'
@@ -120,6 +127,108 @@ class MainnetFlagTieTest(unittest.TestCase):
             with self.subTest(text=text):
                 with self.assertRaises(ValueError):
                     library_flag(text)
+
+
+LIB_GATEWAY = os.path.join(os.path.dirname(HERE), "lib", "gateway.sh")
+FLIP = ("the release that sets TN_MAINNET_ENABLED=1 must also set MAINNET_CHAIN_CONFIGS_TAG, "
+        "the three MAINNET_*_SHA256 pins, MAINNET_BOOTSTRAP_SERVERS_SHA256 and "
+        "MIN_SOURCE_VERSION_MAINNET in lib/common.sh and GW_MAINNET_IMAGE_PIN with "
+        "GW_MAINNET_PIN_RELEASE in lib/gateway.sh")
+
+# The flip constants: empty until the launch release, which sets every one of them
+# in the change that flips the flag. The bootstrap-servers pin is among them because
+# chain-configs/mainnet/bootstrap_servers.yaml exists upstream (telcoin-network
+# #1848), so the launch tag carries it and tn_chain_configs_from_tag refuses a
+# mainnet install without the pin. MIN_SOURCE_VERSION_MAINNET carries a trailing
+# comment, so each library line allows one: the quoted value alone is read. The
+# gateway keeps its pin and release on one line.
+_LIB_NAMES = ("MAINNET_CHAIN_CONFIGS_TAG", "MAINNET_GENESIS_SHA256", "MAINNET_COMMITTEE_SHA256",
+              "MAINNET_PARAMETERS_SHA256", "MAINNET_BOOTSTRAP_SERVERS_SHA256",
+              "MIN_SOURCE_VERSION_MAINNET")
+_GW_NAMES = ("GW_MAINNET_IMAGE_PIN", "GW_MAINNET_PIN_RELEASE")
+_FLIP_NAMES = _LIB_NAMES + _GW_NAMES
+_FLIP_LINES = tuple(
+    ("lib/common.sh", (name,), re.compile(r'^readonly %s="([^"]*)"(?:\s+#.*)?$' % name, re.M))
+    for name in _LIB_NAMES
+) + (("lib/gateway.sh", _GW_NAMES,
+      re.compile(r'^GW_MAINNET_IMAGE_PIN="([^"]*)" GW_MAINNET_PIN_RELEASE="([^"]*)"$', re.M)),)
+
+
+def flip_gaps(lib_text, gateway_text):
+    """The flip constants left empty while the library's TN_MAINNET_ENABLED is 1,
+    in _FLIP_NAMES order; [] while it is 0. ValueError, in both states, when a
+    constant's line is missing or doubled, so the parse itself is proven on
+    today's tree."""
+    texts = {"lib/common.sh": lib_text, "lib/gateway.sh": gateway_text}
+    values = []
+    for where, names, line in _FLIP_LINES:
+        found = line.findall(texts[where])
+        if len(found) != 1:
+            raise ValueError("%s needs exactly one line for %s, found %d"
+                             % (where, " with ".join(names), len(found)))
+        got = found[0] if isinstance(found[0], tuple) else (found[0],)
+        values.extend(zip(names, got))
+    if not library_flag(lib_text):
+        return []
+    return [name for name, value in values if value == ""]
+
+
+def flip_texts(flag, **values):
+    """A lib/common.sh text at TN_MAINNET_ENABLED=flag and a lib/gateway.sh text,
+    with the flip constants at values (name -> value; the rest empty)."""
+    v = dict.fromkeys(_FLIP_NAMES, "")
+    v.update(values)
+    lib = lib_text(flag) + "".join(
+        'readonly %s="%s"\n' % (name, v[name]) for name in _LIB_NAMES[:-1])
+    lib += 'readonly MIN_SOURCE_VERSION_MAINNET="%s"  # the floor\n' % v["MIN_SOURCE_VERSION_MAINNET"]
+    gateway = ('GW_TESTNET_IMAGE_PIN="x" GW_TESTNET_PIN_RELEASE="y"\n'
+               'GW_MAINNET_IMAGE_PIN="%s" GW_MAINNET_PIN_RELEASE="%s"\n'
+               % (v["GW_MAINNET_IMAGE_PIN"], v["GW_MAINNET_PIN_RELEASE"]))
+    return lib, gateway
+
+
+_SET = {
+    "MAINNET_CHAIN_CONFIGS_TAG": "v1.0.0",
+    "MAINNET_GENESIS_SHA256": "a" * 64,
+    "MAINNET_COMMITTEE_SHA256": "b" * 64,
+    "MAINNET_PARAMETERS_SHA256": "c" * 64,
+    "MAINNET_BOOTSTRAP_SERVERS_SHA256": "d" * 64,
+    "MIN_SOURCE_VERSION_MAINNET": "v1.0.0",
+    "GW_MAINNET_IMAGE_PIN": "ghcr.io/example/gateway@sha256:" + "e" * 64,
+    "GW_MAINNET_PIN_RELEASE": "v1.0.0",
+}
+
+
+class MainnetFlipTieTest(unittest.TestCase):
+
+    def test_the_repository_has_no_gaps(self):
+        self.assertEqual(flip_gaps(read(LIB_COMMON), read(LIB_GATEWAY)), [], FLIP)
+
+    def test_a_flipped_library_with_every_constant_set_has_no_gaps(self):
+        self.assertEqual(flip_gaps(*flip_texts("1", **_SET)), [])
+
+    def test_a_flipped_library_names_each_empty_constant(self):
+        for name in _FLIP_NAMES:
+            with self.subTest(name=name):
+                values = dict(_SET, **{name: ""})
+                self.assertEqual(flip_gaps(*flip_texts("1", **values)), [name])
+
+    def test_an_unflipped_library_with_every_constant_empty_has_no_gaps(self):
+        self.assertEqual(flip_gaps(*flip_texts("0")), [])
+
+    def test_a_missing_or_doubled_constant_line_is_an_error(self):
+        for flag in ("0", "1"):
+            lib, gateway = flip_texts(flag, **_SET)
+            for name in _LIB_NAMES:
+                line = re.search(r"^readonly %s=.*\n" % name, lib, re.M).group(0)
+                for text in (lib.replace(line, ""), lib.replace(line, line + line)):
+                    with self.subTest(flag=flag, name=name, text=text):
+                        with self.assertRaises(ValueError):
+                            flip_gaps(text, gateway)
+            for text in ("", gateway + gateway):
+                with self.subTest(flag=flag, gateway=text):
+                    with self.assertRaises(ValueError):
+                        flip_gaps(lib, text)
 
 
 CHAIN_LIB = os.environ.get("TN_UI_TEST_LIB_COMMON") or LIB_COMMON

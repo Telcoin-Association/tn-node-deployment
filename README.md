@@ -176,6 +176,8 @@ curl --proto '=https' --tlsv1.2 -fsSL https://install.telcoin.network | bash
 
 The installer downloads one signed release of these scripts, checks its `MANIFEST.asc` with `gpgv` against the release keys built into the installer and every file against its `MANIFEST` hash, and only then puts the files in `~/telcoin-node-scripts`. When any check fails nothing is installed, and an existing install stays as it was. To replace an existing install without the prompt, end the line with `| bash -s -- --yes`. It needs curl or wget, tar, `base64`, a SHA-256 tool and `gpgv`, which stock Ubuntu has (otherwise `sudo apt-get install -y gpgv`; on macOS `brew install gnupg`). This is the only install path: `install.sh` installs only the signed release its `TN_SCRIPTS_TAG` names, so the copy on `main` installs the latest release and never the tip of `main`, and a plain `git clone` of `main` is not a verified release. See [How updates are verified](#how-updates-are-verified).
 
+From the next script release the installer also compares the release's serial with the installed `~/telcoin-node-scripts/MANIFEST`. It refuses an older release, the same serial with a different manifest, or an installed record without a readable serial, and changes nothing; `--allow-older` (or `TN_ALLOW_OLDER=1`) installs it anyway, with a warning. Each release then has its own installer URL, `https://install.telcoin.network/<tag>/install.sh`, with its `MANIFEST` and `MANIFEST.asc` beside it. See [OPERATOR.md section 2.1](OPERATOR.md#21-get-the-scripts).
+
 **2. Run the guided setup**
 ```bash
 sudo bash ~/telcoin-node-scripts/setup-node.sh
@@ -273,7 +275,7 @@ cfn-guard validate --rules aws/rules --data aws/node.yaml
 cfn-guard test --dir aws/rules
 ```
 
-The job installs cfn-guard 3.2.2 from its GitHub release after checking the tarball's sha256. On a `scripts-v*` tag on `main`, `publish-aws-templates.yml` runs the same checks, then, in the GitHub environment `aws-templates`, assumes `vars.AWS_TEMPLATES_ROLE_ARN` in us-east-1 and puts the template at `s3://<vars.AWS_TEMPLATES_BUCKET>/templates/<tag>/node.yaml`; the role can only `s3:PutObject` under `templates/*`. Nothing under `aws/` is updater-tracked or carries a `.sha256` sidecar: the template reaches operators through that bucket and the release tag, not through `update-scripts.sh`.
+The job installs cfn-guard 3.2.2 from its GitHub release after checking the tarball's sha256. On a `scripts-v*` tag on `main`, `publish-aws-templates.yml` checks that a key of `lib/release-keys` signed the tag, runs `tools/release-scripts.sh --check --tag <tag> --require-fresh` and the same checks, then, in the GitHub environment `aws-templates`, assumes `vars.AWS_TEMPLATES_ROLE_ARN` in us-east-1 and puts the template at `s3://<vars.AWS_TEMPLATES_BUCKET>/templates/<tag>/node.yaml`; the role can only `s3:PutObject` under `templates/*`, and the put never overwrites a template already published for the tag. Nothing under `aws/` is updater-tracked or carries a `.sha256` sidecar: the template reaches operators through that bucket and the release tag, not through `update-scripts.sh`.
 
 Default AWS quotas allow 5 VPCs and 5 Elastic IPs per region, one of each per stack. The costs are the instance, the data volume with its provisioned IOPS and throughput, the Elastic IP, and data transfer out (P2P, and RPC on a public RPC node).
 
@@ -2168,6 +2170,16 @@ prints the exact fix command.
 ### telcoin-ui v2.1.4 -- the finalize request takes a chain config directory
 The setup wizard's finalize request takes an optional `genesis_dir`, an absolute path, which the helper passes to finalize as `--genesis-dir` (through `TN_SETUP_GENESIS_DIR`).
 install-ui v2.1.1 adds `TN_SETUP_GENESIS_DIR` to the `env_keep` list of the sudoers file it writes; run `sudo bash ui/install-ui.sh --update` when update-scripts prints it.
+
+### update-scripts v2.2.2 -- install.sh refuses an older release; the publish workflows check the signed tag, its expiry and the live serial
+
+- `install.sh` compares the release's serial with the installed `~/telcoin-node-scripts/MANIFEST` after it verifies the release. A newer serial installs, and the same serial with the same manifest installs again. It refuses an older serial, the same serial with a different manifest (the message then names support@telcoin.org) and an installed record without a readable serial: the message names both releases and serials, says `Nothing was changed.` and names `--allow-older`. `--allow-older` (or `TN_ALLOW_OLDER=1`) turns the refusal into a warning. With no installed record it prints a line that says so and installs ([#94](https://github.com/Telcoin-Association/tn-node-deployment/issues/94)).
+- update-scripts v2.2.2: `check_serial` warns when there is no installed `MANIFEST` to compare with, where it passed without a word; the serial rule is unchanged.
+- `publish-installer.yml` checks that a key of `lib/release-keys` signed the tag (new `tools/check-release-tag.sh`), runs `release-scripts.sh --check --tag <tag> --require-fresh`, so an expired release is not published, and builds the site with the new `tools/assemble-site.sh`, which refuses a serial lower than that of the `MANIFEST` the live site serves, or equal to it with a different manifest.
+- The site serves `/<tag>/install.sh`, `/<tag>/MANIFEST` and `/<tag>/MANIFEST.asc` for the published release and every earlier signed release on `main`, beside `/`, `/install.sh`, `/MANIFEST` and `/MANIFEST.asc`, so `https://install.telcoin.network/<tag>/install.sh` is a stable URL for one release.
+- `publish-aws-templates.yml` runs the same tag and release checks before cfn-lint and uploads with `--if-none-match '*'`: a published `templates/<tag>/node.yaml` is never overwritten, and a run that would overwrite it fails and says so.
+
+See [OPERATOR.md section 2.1](OPERATOR.md#21-get-the-scripts).
 Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
 
 ### remove-node v2.2.2 -- the chain-data step keeps the node keys
@@ -2591,7 +2603,9 @@ See [Private alerts](#private-alerts-every-network) and
 ### lib/common.sh v2.1.0 — mainnet switch, release floor everywhere, epoch-length margins, host baseline
 - `readonly TN_MAINNET_ENABLED=0` gates mainnet (`tn_mainnet_enabled`). While it is 0 the network
   menu loops on "Mainnet has not launched yet." and a `--json` setup on mainnet is refused before
-  anything changes; the release that pins the mainnet chain configs flips it (#45).
+  anything changes; the release that pins the mainnet chain configs flips it (#45). That release
+  also sets `MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MIN_SOURCE_VERSION_MAINNET` and the worker-gateway
+  pin in `lib/gateway.sh`; `ui/test_mainnet_flag.py` fails when the flag is 1 and any is empty (#93).
 - `tn_ref_min_check`, the release floor, now runs on update and image-change paths too (#51).
 - Each network has its own image package (#46): `TN_MAINNET_IMAGE_REPO` is
   `ghcr.io/telcoin-association/tn-mainnet` (tags `vX.Y.Z`), `TN_TESTNET_IMAGE_REPO`

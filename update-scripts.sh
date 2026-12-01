@@ -37,7 +37,7 @@ if [ -r "${SCRIPT_DIR}/lib/fallback.sh" ]; then
     source "${SCRIPT_DIR}/lib/fallback.sh" 2>/dev/null || true
 fi
 
-readonly SCRIPT_VERSION="2.2.1"
+readonly SCRIPT_VERSION="2.2.2"
 readonly TN_REPO_RAW="https://raw.githubusercontent.com/Telcoin-Association/tn-node-deployment"
 # main serves only the RELEASE pointer and the connectivity probe; every release
 # file is fetched from the tag RELEASE names.
@@ -754,10 +754,14 @@ manifest_sha_for() {
 }
 
 # check_serial -- refuse a release older than the installed record, or a
-# different manifest that reuses the installed serial.
+# different manifest that reuses the installed serial. With no installed
+# record it warns that the serial is not compared, and returns 0.
 check_serial() {
     local old
-    [[ -f "$INSTALLED_MANIFEST" ]] || return 0
+    if [[ ! -f "$INSTALLED_MANIFEST" ]]; then
+        print_warn "There is no installed release record at ${INSTALLED_MANIFEST}, so the serial of ${M_RELEASE} (${M_SERIAL}) is not compared with the installed release."
+        return 0
+    fi
     old="$(awk -F= '$1 == "serial" {print $2}' "$INSTALLED_MANIFEST")"
     if [[ ! "$old" =~ ^[1-9][0-9]{0,8}$ ]]; then
         print_error "The installed release record ${INSTALLED_MANIFEST} has no readable serial; nothing was changed."
@@ -1284,7 +1288,8 @@ its published .sha256. Needs gpgv (Ubuntu/Debian: apt-get install gpgv; macOS:
 brew install gnupg).
 It refuses a release older than the installed one (the serial in MANIFEST), and
 a release whose min_updater is newer than both this updater and the release's
-own copy of it.
+own copy of it. When the installed record (MANIFEST) is missing, it prints a
+warning and does not compare the serial.
 
 Every changed file is downloaded from the release tag and must match its
 MANIFEST hash (and its .sha256 sidecar, when one is published) before anything

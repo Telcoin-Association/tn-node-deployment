@@ -35,7 +35,11 @@ readonly MAINNET_EXPLORER="https://telscan.io"
 # Node Manager UI setup on mainnet (the UI helper asks tn_mainnet_enabled). At
 # 0 each of them refuses before anything on the host changes. It is flipped to 1
 # at launch, in the same release that pins the mainnet chain configs
-# (tn_chain_config_pin) and sets MIN_SOURCE_VERSION_MAINNET.
+# (tn_chain_config_pin), the mainnet bootstrap servers
+# (MAINNET_BOOTSTRAP_SERVERS_SHA256) and the worker gateway (lib/gateway.sh
+# GW_MAINNET_IMAGE_PIN with GW_MAINNET_PIN_RELEASE), and sets
+# MIN_SOURCE_VERSION_MAINNET. ui/test_mainnet_flag.py fails when this is 1 and
+# any of them is empty.
 readonly TN_MAINNET_ENABLED=0
 
 # tn_mainnet_enabled -- rc 0 when this script release offers mainnet
@@ -125,7 +129,7 @@ readonly DEFAULT_WORKER_PORT="49594"
 readonly DEFAULT_RPC_PORT="8545"
 # network-gated: the comment names the testnet fleet; 9101 is the default on every network
 readonly DEFAULT_METRICS_PORT="9101"   # node loopback Prometheus endpoint (matches the adiri fleet)
-readonly COMMON_VERSION="2.2.8"
+readonly COMMON_VERSION="2.2.9"
 
 # The operator runbook, for any message that should point operators at it.
 readonly TN_OPERATOR_GUIDE_URL="https://github.com/Telcoin-Association/tn-node-deployment/blob/main/OPERATOR.md"
@@ -8011,21 +8015,27 @@ readonly MAINNET_CHAIN_CONFIGS_TAG=""
 readonly MAINNET_GENESIS_SHA256=""
 readonly MAINNET_COMMITTEE_SHA256=""
 readonly MAINNET_PARAMETERS_SHA256=""
-# The testnet bootstrap servers: chain-configs/testnet/bootstrap_servers.yaml at
-# TESTNET_CHAIN_CONFIGS_TAG. telcoin-network #1848 moved the servers out of
+# The bootstrap servers: chain-configs/<network>/bootstrap_servers.yaml at the
+# network's chain-config tag. telcoin-network #1848 moved the servers out of
 # committee.yaml (which keeps "bootstrap_servers: {}") into that file, which the
 # node reads only when started with --chain; these scripts start it without, so
 # a new install with no --bootstrap-peers map gets the file as its map
-# (setup-node's setup_default_bootstrap_peers). Empty while the tag carries no
-# network-gated: testnet tag history; the pin below is read on testnet only
-# such file, as v0.16.0-adiri does (its committee.yaml still names the servers):
-# then nothing is read and nothing changes. The pin says what the tag carries:
-# a tag with the file and no pin, or a pin and a tag without the file, refuses
-# the install. Moving the tag past #1848 sets it in the same change, from
+# (setup-node's setup_default_bootstrap_peers). Each pin says what its tag
+# carries: a tag with the file and no pin, or a pin and a tag without the file,
+# refuses the install (tn_chain_configs_from_tag).
+# Testnet: empty while the tag carries no such file, as
+# network-gated: testnet tag history; TESTNET_BOOTSTRAP_SERVERS_SHA256 is read on testnet only
+# v0.16.0-adiri does (its committee.yaml still names the servers): then nothing
+# is read and nothing changes. Moving the tag past #1848 sets it in the same
+# change, from
 #   git show <tag>:chain-configs/testnet/bootstrap_servers.yaml | sha256sum
-# Mainnet has no such pin and its file is never read: until the genesis
-# ceremony it holds a placeholder set, not the servers of the network.
+# Mainnet: empty until the genesis ceremony (the file upstream holds a
+# placeholder set until then). The release that flips TN_MAINNET_ENABLED sets
+# it, when the mainnet tag carries the file, from
+#   git show <tag>:chain-configs/mainnet/bootstrap_servers.yaml | sha256sum
+# A mainnet tag that carries the file while this pin is empty is refused.
 readonly TESTNET_BOOTSTRAP_SERVERS_SHA256=""
+readonly MAINNET_BOOTSTRAP_SERVERS_SHA256=""
 
 # tn_chain_config_pin NETWORK FILE -- the pinned sha256 of FILE (genesis.yaml,
 # committee.yaml or parameters.yaml) for NETWORK: one hash, or several
@@ -8056,13 +8066,15 @@ tn_chain_config_pin_ok() {
 }
 
 # tn_bootstrap_servers_pin NETWORK -- the pinned sha256 of bootstrap_servers.yaml
-# at NETWORK's chain-config tag (TESTNET_BOOTSTRAP_SERVERS_SHA256). rc 0 on
-# testnet, printing the pin, or nothing while the tag carries no such file; rc 1
-# on any other network, whose bootstrap_servers.yaml is never read (mainnet's
-# holds a placeholder set until the genesis ceremony).
+# at NETWORK's chain-config tag (TESTNET_BOOTSTRAP_SERVERS_SHA256,
+# MAINNET_BOOTSTRAP_SERVERS_SHA256). rc 0 on testnet and mainnet, printing the
+# pin, or nothing while the network's tag carries no such file (on mainnet:
+# until the genesis ceremony sets it); rc 1 on devnet and any other network,
+# whose bootstrap_servers.yaml is never read.
 tn_bootstrap_servers_pin() {
     case "${1:-}" in
         testnet) [[ -z "$TESTNET_BOOTSTRAP_SERVERS_SHA256" ]] || printf '%s\n' "$TESTNET_BOOTSTRAP_SERVERS_SHA256" ;;
+        mainnet) [[ -z "$MAINNET_BOOTSTRAP_SERVERS_SHA256" ]] || printf '%s\n' "$MAINNET_BOOTSTRAP_SERVERS_SHA256" ;;
         *) return 1 ;;
     esac
     return 0
@@ -8289,9 +8301,11 @@ tn_chain_configs_from_tag() {
             break
         fi
     done
-    # A tag that keeps its bootstrap servers in a file no pin covers: its
-    # committee.yaml names none, so a node set up from it would dial no one.
-    if [[ $rc -eq 0 && -n "$ref" ]] && bpin="$(tn_bootstrap_servers_pin "$net" 2>/dev/null)" && [[ -z "$bpin" ]] \
+    # A tag that keeps its bootstrap servers in a file no pin covers, on any
+    # network (an empty pin, or none at all: rc 1): its committee.yaml names
+    # none, so a node set up from it would dial no one.
+    bpin="$(tn_bootstrap_servers_pin "$net" 2>/dev/null)" || bpin=""
+    if [[ $rc -eq 0 && -n "$ref" && -z "$bpin" ]] \
         && [[ -n "$(_tn_chain_configs_git "$dir" ls-tree --name-only "$ref" -- "chain-configs/${net}/bootstrap_servers.yaml" 2>/dev/null)" ]]; then
         _tn_guard_say warn "${tag} carries chain-configs/${net}/bootstrap_servers.yaml, but these scripts pin no sha256 for it; nothing was installed." "$fn"
         rc=1

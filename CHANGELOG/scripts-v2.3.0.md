@@ -47,6 +47,7 @@ and the Node Manager UI stay refused on mainnet.
 | check-node | 2.2.2 |
 | install-caddy | 2.2.2 |
 | migrate-node-naming | 2.0.1 |
+| update-scripts | 2.2.2 |
 | lib/common (`COMMON_VERSION`) | 2.2.8 |
 | telcoin-ui (`UI_VERSION`) | 2.1.4 |
 | install-ui | 2.1.1 |
@@ -231,6 +232,12 @@ release installs with them.
   Run `sudo bash ui/install-ui.sh --update` when update-scripts prints it.
 - `ui/telcoin-ui-helper.sh` has no version line of its own; it changes with the UI.
 
+### install.sh and update-scripts 2.2.2
+
+- After it verifies the release, `install.sh` compares its serial with the installed `~/telcoin-node-scripts/MANIFEST`. It refuses an older serial, the same serial with a different manifest (the message then names support@telcoin.org) and an installed record without a readable serial, with a message that names both releases and serials and says `Nothing was changed.`; `--allow-older` (or `TN_ALLOW_OLDER=1`) installs with a warning instead. A newer serial, or the same release again, installs as before; with no installed record it says so and installs.
+- `update-scripts.sh` warns when there is no installed `MANIFEST` to compare the serial with; it passed without a word before.
+- When this release is published, `https://install.telcoin.network/<tag>/install.sh` serves it and every earlier signed release, each with its `MANIFEST` and `MANIFEST.asc` at `/<tag>/`. The publish workflows refuse a tag that no release key signed, an expired release and a serial below the live site's, and never overwrite a published AWS template (this repository's #94).
+
 ## New keys, flags and exit codes
 
 | Key, flag or exit code | What it is |
@@ -245,6 +252,7 @@ release installs with them.
 | `setup-node.sh --json --phase=finalize --genesis-dir <dir>` | Finalize takes its chain configs from `<dir>`, checked against the pins, and fetches nothing; without it finalize gets the pinned files itself |
 | `TN_CRED_HEALTH_SECS` at finalize | Seconds a `--json` finalize waits after the start for the unit to be active and its RPC to answer (default 300) |
 | UI finalize field `genesis_dir`, helper variable `TN_SETUP_GENESIS_DIR` | The directory the helper passes to finalize as `--genesis-dir`; install-ui keeps the variable through sudo |
+| `install.sh --allow-older`, or `TN_ALLOW_OLDER=1` | Installs a release the serial check refuses (an older serial, the same serial with a different manifest, or an installed record without a readable serial), with a warning instead of the refusal |
 
 ## Refusals and warnings you may now see
 
@@ -269,6 +277,7 @@ release installs with them.
 | `PASSPHRASE_METHOD=stdin is recorded in <.node-meta>, and a plaintext passphrase file is not taken on mainnet: ...` (finalize) | Store the passphrase as an encrypted credential (OPERATOR.md section 2.12), then run finalize again. |
 | `The <network> chain configs were refused (see above); nothing was copied. Finalize can also take --genesis-dir <dir>, ...` or `Could not get the <network> chain configs (see above). Finalize can also take --genesis-dir <dir> ...` (finalize) | Fix the cause the warning above names, or pass `--genesis-dir <dir>` with the three files at the pinned tag. |
 | `<service> did not hold after the start (stopped)` or `(no RPC within <N> s)` (finalize) | Read `journalctl -u <service> --no-pager -n 50`. The unit stays installed and enabled. |
+| The installer names the installed and the downloaded release and their serials, then says `Nothing was changed.` and names `--allow-older` | Nothing was installed. For the same serial with a different manifest, write to support@telcoin.org. To go back to an older release on purpose, run the installer again with `--allow-older`. |
 
 OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is left out of
 `committee_peers` and the refusals of a trusted nodes map.

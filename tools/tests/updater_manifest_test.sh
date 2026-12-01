@@ -231,6 +231,7 @@ check "good: sudo never run" "" "$(cat "$T/sudo.log" 2>/dev/null)"
 check "good: UI command printed, not run" "1" "$(plain "$OUT" | grep -c 'sudo bash .*/ui/install-ui.sh')"
 check_lacks "good: nothing fetched from main but RELEASE and the probe" "/main/setup-node.sh" "$(cat "$T/curl.log")"
 check_has "good: files fetched from the tag" "https://raw.githubusercontent.com/Telcoin-Association/tn-node-deployment/refs/tags/scripts-v1.1.0/setup-node.sh" "$(cat "$T/curl.log")"
+check_lacks "good: no warning about a missing installed record" "no installed release record" "$(plain "$OUT")"
 
 # --- rerun: nothing to do ------------------------------------------------------
 before="$(tree_sig)"
@@ -526,7 +527,26 @@ says "bootstrap" "First signed release on this host: fetching the release keys t
 check_has "bootstrap: names the key that signed" "  [OK]  Release manifest signed by release key ${FPR1}" "$(plain "$OUT")"
 check "bootstrap: release key installed" "$(_h "$R2/lib/release-keys/key1.asc")" "$(_h "$INST/lib/release-keys/key1.asc" 2>/dev/null)"
 check "bootstrap: release recorded" "$(_h "$R2/MANIFEST")" "$(_h "$INST/MANIFEST" 2>/dev/null)"
+check_has "bootstrap: warns that the serial is not compared" "  [WARN] There is no installed release record at $INST/MANIFEST, so the serial of scripts-v1.1.0 (101) is not compared with the installed release." "$(plain "$OUT")"
 check "bootstrap: no staging dir left" "" "$(cd "$INST" && find . -name '.tn-update.*')"
+
+# --- no installed record, release keys kept: the serial is not compared ---------------------
+# The updater warns and installs the release, an older one too.
+install_release "$R1"
+rm -f "$INST/MANIFEST" "$INST/MANIFEST.asc"
+publish "$R2" scripts-v1.1.0
+run_updater y
+NOREC_WARN="  [WARN] There is no installed release record at $INST/MANIFEST, so the serial of scripts-v1.1.0 (101) is not compared with the installed release."
+check_rc "no installed record: exits 0" 0 "$RC"
+check_has "no installed record: warns that the serial is not compared" "$NOREC_WARN" "$(plain "$OUT")"
+check "no installed record: one warning" "1" "$(plain "$OUT" | awk -v w="$NOREC_WARN" '$0 == w {n++} END {print n + 0}')"
+check "no installed record: release recorded" "$(_h "$R2/MANIFEST")" "$(_h "$INST/MANIFEST" 2>/dev/null)"
+rm -f "$INST/MANIFEST" "$INST/MANIFEST.asc"
+publish "$R1" scripts-v1.0.0
+run_updater y
+check_rc "no installed record, older release: exits 0" 0 "$RC"
+check_has "no installed record, older release: warns with its serial" "  [WARN] There is no installed release record at $INST/MANIFEST, so the serial of scripts-v1.0.0 (100) is not compared with the installed release." "$(plain "$OUT")"
+check "no installed record, older release: release recorded" "$(_h "$R1/MANIFEST")" "$(_h "$INST/MANIFEST" 2>/dev/null)"
 
 bare
 G="$SRC/bootbad"; cp -R "$R2" "$G"

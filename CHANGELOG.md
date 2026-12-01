@@ -32,6 +32,47 @@ The Node Manager UI's finalize request takes an optional `genesis_dir` (an absol
 which the server passes to the helper as `TN_SETUP_GENESIS_DIR` and the helper to finalize as
 `--genesis-dir`; install-ui adds the variable to the sudoers `env_keep` list.
 
+### Serial check in install.sh and release gates in the publish workflows, November 2026 -- update-scripts 2.2.2, install.sh, publish-installer.yml, publish-aws-templates.yml
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). After it verifies a release,
+`install.sh` compares its serial with the installed record, `~/telcoin-node-scripts/MANIFEST`: a
+newer serial installs, the same serial with the same manifest installs again, and an older serial,
+the same serial with a different manifest (the message then names support@telcoin.org) or a record
+without a readable serial is refused with a message that names both releases and serials, says
+`Nothing was changed.` and names `--allow-older`. `--allow-older` (or `TN_ALLOW_OLDER=1`) turns the
+refusal into a warning; with no installed record the installer prints a line that says so and
+installs. `update-scripts.sh` 2.2.2 warns in `check_serial` when there is no installed `MANIFEST`
+to compare with, where it passed without a word; the serial rule is unchanged.
+`publish-installer.yml` now checks that a key of `lib/release-keys` signed the tag (new
+`tools/check-release-tag.sh TAG`, which builds a private keyring from `lib/release-keys/*.asc` and
+runs `git verify-tag --raw`), runs `tools/release-scripts.sh --check --tag TAG --require-fresh`,
+which refuses an expired release, and builds the site with the new `tools/assemble-site.sh`. That
+script reads the `MANIFEST` the live site serves and refuses a serial lower than the live one, or
+equal to it with a different manifest; a re-run of the same release passes, and when the site has
+no `MANIFEST` yet it reads the tag from the live `install.sh` and takes that tag's serial from git.
+The site holds the installer at `/` and `/install.sh`, the release record at `/MANIFEST` and
+`/MANIFEST.asc`, and `/<tag>/install.sh`, `/<tag>/MANIFEST` and `/<tag>/MANIFEST.asc` for the
+published release and every earlier signed release on main. `publish-aws-templates.yml` runs the
+same tag and release checks before cfn-lint and uploads with `--if-none-match '*'`, so a published
+`templates/<tag>/node.yaml` is never overwritten; such a run fails and says so
+(this repository's #94).
+
+### Mainnet flip ties and the mainnet bootstrap-servers pin, November 2026 -- lib/common 2.2.9
+Not yet in a scripts release.
+`MAINNET_BOOTSTRAP_SERVERS_SHA256` joins the mainnet pins in `lib/common.sh`, empty until the
+genesis ceremony, and `tn_bootstrap_servers_pin mainnet` mirrors testnet's arm.
+`tn_chain_configs_from_tag` now refuses a tag that carries
+`chain-configs/<network>/bootstrap_servers.yaml` while the network pins nothing for it, on every
+network: before, the guard never fired on mainnet, so a mainnet install from a tag with the file
+got no peers map and the node dialed no one. `ui/test_mainnet_flag.py` ties the flip constants to
+the flag: with `TN_MAINNET_ENABLED=1` it fails while `MAINNET_CHAIN_CONFIGS_TAG`, the three
+`MAINNET_*_SHA256` pins, `MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MIN_SOURCE_VERSION_MAINNET` or
+`GW_MAINNET_IMAGE_PIN` with `GW_MAINNET_PIN_RELEASE` is empty (presence only;
+`tools/check-gateway-pin.sh` checks the gateway pin against the signed release).
+`tools/tests/release_fetch_test.sh` runs `tn_release_version_ok` on the node's own `--version`
+form, whose `Build Features: ` line is always printed and empty on a feature-free build (this
+repository's #93).
+
 ### The chain-data step of remove-node keeps the node keys, November 2026 -- remove-node 2.2.2
 Not yet in a scripts release.
 `remove-node.sh`'s `Remove chain data?` prompt (a yes under `TN_ASSUME_YES=true` too) and

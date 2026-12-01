@@ -9,11 +9,21 @@
 # ~/telcoin-node-scripts. On any failure nothing is installed and an existing
 # install is left as it was.
 #
+# Before it changes anything it compares the release serial with the installed
+# record ~/telcoin-node-scripts/MANIFEST. It refuses a release that is older
+# than the installed one, a release that reuses the installed serial with a
+# different manifest, and an installed record with no readable serial. With
+# --allow-older (or TN_ALLOW_OLDER=1) each refusal is a warning and the install
+# goes on. When there is no installed record, the serial is not compared.
+#
 # USAGE:
 #   curl --proto '=https' --tlsv1.2 -fsSL https://install.telcoin.network | bash
 #
 #   To overwrite an existing install without the prompt:
 #   curl --proto '=https' --tlsv1.2 -fsSL https://install.telcoin.network | bash -s -- --yes
+#
+#   To install a release that is older than the installed one:
+#   curl --proto '=https' --tlsv1.2 -fsSL https://install.telcoin.network | bash -s -- --yes --allow-older
 #
 # Needs curl or wget, tar, base64 and gpgv (Ubuntu/Debian: sudo apt-get install
 # -y gpgv; macOS: brew install gnupg). All the work happens in main(), which
@@ -443,7 +453,8 @@ confirm_overwrite() {
 # The release's own lib/release-keys/*.asc are listed files, so they are in
 # TREE only when they match the signed MANIFEST. Returns only when every file
 # verified; any failure exits. date= and expires= are optional (the 2.0.0
-# release has neither); when present each is a calendar date.
+# release has neither); when present each is a calendar date. Sets REL_NAME and
+# REL_SERIAL to the release= and serial= of the verified MANIFEST.
 verify_release() {
     local src="$1" tree="$2" kdir="${STAGE}/keys" kr="${STAGE}/release-keys.gpg"
     local line key val fmt="" rel="" serial="" rdate="" expires="" n=0 hash path have seen verdict err
@@ -528,15 +539,71 @@ verify_release() {
     find "$tree" -type f -name '*.sh' -exec chmod +x {} +
     print_ok "All ${n} files match the signed MANIFEST (serial ${serial})"
     warn_expired "$rel" "$expires"
+    REL_NAME="$rel"
+    REL_SERIAL="$serial"
+}
+
+# serial_refuse MESSAGE [HINT] -- refuse the release on the serial rule:
+# MESSAGE as an error, HINT as information, then fail. Nothing was changed yet.
+# With --allow-older (or TN_ALLOW_OLDER=1) both are warnings and the install
+# goes on.
+serial_refuse() {
+    if [[ "$ALLOW_OLDER" == "true" ]]; then
+        print_warn "$1"
+        if [[ -n "${2:-}" ]]; then print_warn "$2"; fi
+        print_warn "Installing it anyway (--allow-older / TN_ALLOW_OLDER)."
+        return 0
+    fi
+    print_error "$1"
+    if [[ -n "${2:-}" ]]; then print_info "$2"; fi
+    fail "Nothing was changed. Pass --allow-older (or set TN_ALLOW_OLDER=1) to install it anyway."
+}
+
+# check_serial NEW_MANIFEST -- compare the verified release (REL_NAME,
+# REL_SERIAL, NEW_MANIFEST) with the installed record ${INSTALL_DIR}/MANIFEST,
+# the rule update-scripts.sh applies: a higher serial installs, the same serial
+# installs again only with a byte-identical manifest, a lower serial is
+# refused, and so is an installed record without one readable serial= line.
+# main runs it before the existing install is moved aside.
+check_serial() {
+    local new="$1" rec="${INSTALL_DIR}/MANIFEST" old="" old_rel=""
+    if [[ ! -e "$rec" && ! -L "$rec" ]]; then
+        print_info "There is no installed release record at ${rec}, so the serial of the new release is not compared."
+        return 0
+    fi
+    if [[ -f "$rec" && -r "$rec" ]]; then
+        old="$(LC_ALL=C awk 'index($0, "serial=") == 1 { print substr($0, 8) }' "$rec")"
+        old_rel="$(LC_ALL=C awk 'index($0, "release=") == 1 { print substr($0, 9) }' "$rec")"
+    fi
+    if [[ ! "$old" =~ ^[1-9][0-9]{0,8}$ ]]; then
+        serial_refuse "The installed release record ${rec} has no readable serial, so the serial of release ${REL_NAME} (serial ${REL_SERIAL}) cannot be compared."
+        return 0
+    fi
+    # The name is only shown; the record is local text and the print functions
+    # read backslash escapes, so anything outside a tag's characters is hidden.
+    [[ "$old_rel" =~ ^[A-Za-z0-9._+-]{1,64}$ ]] || old_rel="(unnamed)"
+    if (( 10#$REL_SERIAL > 10#$old )); then
+        print_info "Release ${REL_NAME} (serial ${REL_SERIAL}) is newer than the installed release ${old_rel} (serial ${old})."
+    elif (( 10#$REL_SERIAL < 10#$old )); then
+        serial_refuse "Release ${REL_NAME} (serial ${REL_SERIAL}) is older than the installed release ${old_rel} (serial ${old})."
+    elif [[ "$(_sha256 "$new")" == "$(_sha256 "$rec")" ]]; then
+        print_info "Release ${REL_NAME} (serial ${REL_SERIAL}) is the installed release ${old_rel} (serial ${old}) with the same manifest. Installing it again."
+    else
+        serial_refuse "Release ${REL_NAME} (serial ${REL_SERIAL}) reuses serial ${old} with a different manifest than the installed release ${old_rel} (serial ${old})." \
+            "Two manifests with one serial can mean tampering: tell support@telcoin.org."
+    fi
 }
 
 parse_args() {
     ASSUME_YES=false
     case "${TN_ASSUME_YES:-}" in 1|true|yes|y|TRUE|YES|Y) ASSUME_YES=true ;; esac
+    ALLOW_OLDER=false
+    case "${TN_ALLOW_OLDER:-}" in 1|true|yes|y|TRUE|YES|Y) ALLOW_OLDER=true ;; esac
     local arg
     for arg in "$@"; do
         case "$arg" in
             --yes|-y|--force) ASSUME_YES=true ;;
+            --allow-older) ALLOW_OLDER=true ;;
         esac
     done
 }
@@ -593,6 +660,9 @@ main() {
 
     print_step "Verifying the release..."
     verify_release "${STAGE}/src" "${STAGE}/tree"
+    # The serial rule runs before the existing install is moved aside, so a
+    # refusal leaves it untouched.
+    check_serial "${STAGE}/tree/MANIFEST"
 
     print_step "Installing to ${INSTALL_DIR}..."
     # An existing install is moved aside first, into a new directory of its
