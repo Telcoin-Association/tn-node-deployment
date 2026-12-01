@@ -1408,8 +1408,8 @@ The script automatically detects what is installed (including legacy per-role la
 **What it removes:**
 - Systemd service (stops, disables and removes the service file, its drop-ins and old unit backups)
 - Docker container and optionally the image (if Docker install)
-- Chain database
-- Node keys and passphrase (requires typing `DELETE` to confirm -- cannot be undone)
+- Chain data: everything in the data directory except `node-keys/`, which stays for the next step (`Remove chain data?`, also under `TN_ASSUME_YES=true`, never takes the keys)
+- Node keys and passphrase (requires typing `DELETE` to confirm -- cannot be undone); the data directory goes with them when the chain data went first
 - Binary and source code, the release staging directory `/var/lib/telcoin-staging`, and the `tn-build` account with `/var/lib/tn-build` (its processes are stopped first, and a failed `userdel` is reported)
 - The host files beside the node: the start scripts in `/usr/local/libexec/telcoin`, `/etc/telcoin/node.env`, the backups in `/var/backups/telcoin`, and the logrotate and journald files (`/run/telcoin` stays until reboot: it holds the update lock)
 - Log directory
@@ -2169,6 +2169,11 @@ prints the exact fix command.
 The setup wizard's finalize request takes an optional `genesis_dir`, an absolute path, which the helper passes to finalize as `--genesis-dir` (through `TN_SETUP_GENESIS_DIR`).
 install-ui v2.1.1 adds `TN_SETUP_GENESIS_DIR` to the `env_keep` list of the sudoers file it writes; run `sudo bash ui/install-ui.sh --update` when update-scripts prints it.
 Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
+
+### remove-node v2.2.2 -- the chain-data step keeps the node keys
+
+- `Remove chain data?` (also under `TN_ASSUME_YES=true`) and `--json --scope data` remove everything in the data directory except `node-keys/`, which stays with the data directory for the key step. Before, the step shredded the keys and removed the whole directory, so a yes to a prompt that named only the chain data took a validator's key, and the typed `DELETE` of the key step was never reached for them.
+- The key step (typed `DELETE`, or `--scope keys`) shreds `node-keys/` as before and removes the data directory when the chain data went first, so a full removal ends as it did (this repository's #92).
 
 ### firewall-setup v2.3.0 -- --p2p-committee auto follows the ConsensusRegistry
 
