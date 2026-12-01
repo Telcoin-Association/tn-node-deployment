@@ -7,6 +7,22 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### Mainnet flip ties and the mainnet bootstrap-servers pin, November 2026 -- lib/common 2.2.9
+Not yet in a scripts release.
+`MAINNET_BOOTSTRAP_SERVERS_SHA256` joins the mainnet pins in `lib/common.sh`, empty until the
+genesis ceremony, and `tn_bootstrap_servers_pin mainnet` mirrors testnet's arm.
+`tn_chain_configs_from_tag` now refuses a tag that carries
+`chain-configs/<network>/bootstrap_servers.yaml` while the network pins nothing for it, on every
+network: before, the guard never fired on mainnet, so a mainnet install from a tag with the file
+got no peers map and the node dialed no one. `ui/test_mainnet_flag.py` ties the flip constants to
+the flag: with `TN_MAINNET_ENABLED=1` it fails while `MAINNET_CHAIN_CONFIGS_TAG`, the three
+`MAINNET_*_SHA256` pins, `MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MIN_SOURCE_VERSION_MAINNET` or
+`GW_MAINNET_IMAGE_PIN` with `GW_MAINNET_PIN_RELEASE` is empty (presence only;
+`tools/check-gateway-pin.sh` checks the gateway pin against the signed release).
+`tools/tests/release_fetch_test.sh` runs `tn_release_version_ok` on the node's own `--version`
+form, whose `Build Features: ` line is always printed and empty on a feature-free build (this
+repository's #93).
+
 ### The chain-data step of remove-node keeps the node keys, November 2026 -- remove-node 2.2.2
 Not yet in a scripts release.
 `remove-node.sh`'s `Remove chain data?` prompt (a yes under `TN_ASSUME_YES=true` too) and

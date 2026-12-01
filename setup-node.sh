@@ -3043,8 +3043,9 @@ _setup_copied_configs_ok() {
 # prepare_node_extra_flags in step_create_service asks the release for the flag, checks
 # the map with its parser, installs it as CONFIG_DIR/bootstrap-peers.yaml and records it,
 # as it does an operator's map, and the start wrapper passes it. A file that is missing,
-# changed or refused stops setup before anything is copied. No pin (mainnet, devnet, and
-# testnet while its tag keeps the servers in committee.yaml): nothing happens.
+# changed or refused stops setup before anything is copied. No pin (devnet; testnet and
+# mainnet while their tag keeps the servers in committee.yaml, and mainnet until the
+# ceremony sets it): nothing happens.
 setup_default_bootstrap_peers() {
     local dir="$1" pin tag msg=""
     [[ -z "$BOOTSTRAP_PEERS_SRC" ]] || return 0

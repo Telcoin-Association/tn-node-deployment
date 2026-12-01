@@ -78,8 +78,17 @@ setup-node `--json` run, and a Node Manager UI setup on mainnet (the helper asks
 before anything on the host changes. `ui/server.py` `TN_MAINNET_ENABLED` and
 `ui/static/index.html` `const SETUP_MAINNET_ENABLED` mirror it, and `ui/test_mainnet_flag.py`
 fails unless the three agree. The launch release flips all three in one change, together with
-the mainnet chain-config tag and pins (`MAINNET_CHAIN_CONFIGS_TAG`, `tn_chain_config_pin`) and
-`MIN_SOURCE_VERSION_MAINNET`.
+the mainnet chain-config tag and pins (`MAINNET_CHAIN_CONFIGS_TAG`, `tn_chain_config_pin`),
+`MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MIN_SOURCE_VERSION_MAINNET` and, in `lib/gateway.sh`,
+`GW_MAINNET_IMAGE_PIN` with `GW_MAINNET_PIN_RELEASE`. `ui/test_mainnet_flag.py` fails when the
+flag is 1 and any of them is empty (presence only; `tools/check-gateway-pin.sh` checks the
+gateway pin against the signed release). The bootstrap-servers pin is required because
+`chain-configs/mainnet/bootstrap_servers.yaml` exists upstream, so the launch tag carries it and
+`tn_chain_configs_from_tag` refuses a mainnet install without the pin. Before that release, run
+the launch tarball's binary through `tn_release_version_ok "$(telcoin-network --version)" mainnet <tag>`
+and the image through `tn_docker_image_network_ok mainnet <image@sha256:...>`: the node always
+prints `Build Features: `, empty on a feature-free build, and `tools/tests/release_fetch_test.sh`
+carries that form.
 
 A second switch, `readonly TN_MAINNET_KEYGEN_ENABLED=1` (`tn_mainnet_keygen_enabled`), opens one mainnet path while `TN_MAINNET_ENABLED` is 0: `setup-node.sh --json --phase=keygen --network mainnet`, because validators generate their keys and proofs of possession before the genesis that is built from their `node-info.yaml` files.
 setup-node's `setup_mainnet_keygen_only` names that run (`--json`, keygen, mainnet, the first switch 0, the second 1), and only it passes `json_set_network`.
