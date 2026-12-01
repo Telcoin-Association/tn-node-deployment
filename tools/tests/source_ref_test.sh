@@ -351,6 +351,7 @@ detect_current_docker_image() { printf '%s\n' "$FL_IMG"; }
 read_launch_line() { printf 'docker run --rm %s\n' "$FL_IMG"; }
 launch_docker_image() { printf '%s\n' "$FL_IMG"; }
 installed_source_ref() { echo "past the floor" >> "$FLD_LOG"; }
+installed_binary_version() { printf 'v0.9.0\n'; }
 source_checkout() { echo "fetch: source_checkout $1" >> "$FLD_LOG"; return 1; }
 release_stage() { echo "fetch: release_stage $1" >> "$FLD_LOG"; return 1; }
 tn_docker_resolve_ref() { echo "fetch: tn_docker_resolve_ref $2" >> "$FLD_LOG"; return 1; }
