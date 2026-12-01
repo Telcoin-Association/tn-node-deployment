@@ -264,7 +264,7 @@ need lib/common 2.2.8, which the release installs with them.
 - New `p2p_forwarding` input on the Google Cloud root only.
   See `opentofu/README.md`.
 - The default image of all three roots is now Ubuntu 26.04.
-  `opentofu/images/aws-ubuntu-2604-nitrotpm/` is a Packer template for an AWS image with NitroTPM.
+  On AWS a mainnet validator boots the NitroTPM image Telcoin builds and provides (`ami_id`); that build is not part of this repository.
 - `opentofu/` is not shipped to hosts: `update-scripts.sh` does not track it and it has no `.sha256` sidecars.
   `tools/check-opentofu.sh` and the CI job `opentofu static checks` (pull requests and pushes to `main`, not a required check) run its static checks (`tofu fmt`, `tofu validate`, `tofu test` and `terragrunt hcl fmt --check`, with tflint and checkov), and `opentofu/REHEARSAL.md` lists what a rehearsal on each cloud must confirm.
 

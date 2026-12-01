@@ -247,7 +247,7 @@ variable "ubuntu_version" {
 }
 
 variable "ami_id" {
-  description = "An amd64 Ubuntu image to boot instead of Canonical's current one, such as a copy registered with NitroTPM support. Canonical's own images are not: to build one, use the Packer template in opentofu/images/aws-ubuntu-2604-nitrotpm/ (Ubuntu 26.04, uefi boot, tpm-support v2.0), then pass its AMI ID here. Empty reads Canonical's public SSM parameter for ubuntu_version."
+  description = "An amd64 Ubuntu image to boot instead of Canonical's current one, such as a copy registered with NitroTPM support. Canonical's own images are not: pass the AMI ID of the Ubuntu 26.04 NitroTPM image Telcoin provides for your Region (uefi boot, tpm-support v2.0). Empty reads Canonical's public SSM parameter for ubuntu_version."
   type        = string
   default     = ""
   nullable    = false

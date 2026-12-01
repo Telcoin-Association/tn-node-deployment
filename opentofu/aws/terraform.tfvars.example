@@ -42,8 +42,8 @@ admin_ssh_cidrs = []
 # trusted_nodes_file = "trusted-nodes.yaml"
 
 # Mainnet seals the passphrase credential to a TPM2. Either boot an image
-# registered with NitroTPM support (build one from
-# opentofu/images/aws-ubuntu-2604-nitrotpm/), or accept the host key alone.
+# registered with NitroTPM support (the AMI Telcoin provides for your
+# Region), or accept the host key alone.
 # ami_id       = "ami-0123456789abcdef0"
 # allow_no_tpm = true
 
@@ -64,8 +64,8 @@ admin_ssh_cidrs = []
 # disk_kms_key = "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 
 # Ubuntu Server LTS: 26.04 (default) or 24.04. Canonical's images have no
-# NitroTPM: on mainnet set allow_no_tpm = true, or ami_id to a NitroTPM image
-# built from opentofu/images/aws-ubuntu-2604-nitrotpm/.
+# NitroTPM: on mainnet set allow_no_tpm = true, or ami_id to the NitroTPM
+# image Telcoin provides.
 # ubuntu_version = "26.04"
 # ami_id         = "ami-0123456789abcdef0"
 # allow_no_tpm   = false

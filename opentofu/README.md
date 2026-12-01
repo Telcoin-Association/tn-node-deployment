@@ -3,7 +3,6 @@
 This directory builds the hosts of a Telcoin Network validator and its worker gateway on AWS, Google Cloud or Azure, with [OpenTofu](https://opentofu.org).
 Each cloud has its own root module, `aws/`, `gcp/` and `azure/`, and you apply one of them, directly or through the Terragrunt layer in `terragrunt/`.
 They share `modules/host-plan/`, which renders each host's first-boot input and the commands you run next, and `first-boot/`, the scripts cloud-init runs once on each host.
-`images/` holds a Packer template for an AWS image with a TPM.
 It is the preferred way to stand up a validator with its worker gateway; the runbook is [OPERATOR.md](../OPERATOR.md), and this page covers what OpenTofu does around it.
 Terraform 1.9 or later still runs the roots, with the losses [Using Terraform instead](#using-terraform-instead) lists.
 
@@ -43,7 +42,7 @@ Two more things exist only when you ask for them, on all three clouds: a store f
 - OpenTofu 1.9 or later, below 2.0.
   Each root's `.terraform.lock.hcl` pins the provider release and its OpenTofu registry hashes.
 - Optional: Terragrunt 1.2.3 or later, below 2.0, to run one or many validators from [terragrunt/](terragrunt/README.md).
-- Optional, on AWS: Packer 1.14 or later, to build the image with a TPM that a mainnet validator needs (see [The TPM on AWS](#the-tpm-on-aws)).
+- On AWS mainnet: the AMI ID of the NitroTPM image Telcoin provides for your Region, or `allow_no_tpm = true` (see [The TPM on AWS](#the-tpm-on-aws)).
 - The cloud's CLI and credentials that OpenTofu's provider can read: the AWS CLI v2 with the Session Manager plugin, `gcloud`, or `az`.
 - An account allowed to create a network, VMs, disks, static IPs and firewall rules, plus an IAM role and instance profile on AWS, a service account and instance IAM bindings on Google Cloud, and Azure Bastion when you turn it on.
 - A checkout of this repository at a release tag that holds `opentofu/`.
@@ -471,8 +470,8 @@ On mainnet, key generation seals the passphrase credential to a TPM2.
 The plan of a mainnet deployment checks that the image reports NitroTPM support (`tpm_support = v2.0`) and the validator's instance type supports NitroTPM, and stops otherwise, naming both.
 Either set `ami_id` to a copy of the Ubuntu image registered with `--boot-mode uefi --tpm-support v2.0`, or set `allow_no_tpm = true`, which adds `--allow-no-tpm` to the printed key generation and keeps the credential encrypted with the host key alone.
 Canonical's own AMIs report no `TpmSupport`, and an AMI's TPM support is fixed when it is registered.
-`images/aws-ubuntu-2604-nitrotpm/` is a Packer template that builds a private Ubuntu 26.04 AMI with NitroTPM 2.0 in your own account, and its [README](images/aws-ubuntu-2604-nitrotpm/README.md) has the build and the checks to run on the result.
-Build it in the Region you deploy in, and give the AMI it makes to `ami_id`.
+Telcoin builds and maintains an Ubuntu 26.04 AMI registered with NitroTPM 2.0 (`uefi` boot, IMDSv2) in its own private pipeline, so the image cannot be changed through this public repository.
+Set `ami_id` to the AMI ID Telcoin gives you for the Region you deploy in.
 The Google Cloud and Azure roots turn a vTPM on for both hosts and have no such input.
 
 ## Using Terraform instead
@@ -496,6 +495,5 @@ It needs Docker and no cloud credentials, and runs no plan or apply outside `tof
 It exits 0 when every check passed, 1 when one failed and 2 when the checks cannot run, such as with no `docker` or a Docker daemon that does not answer.
 CI runs it as the `opentofu static checks` job on pull requests and pushes to `main`, not on release tags; it is not a required check.
 `tools/tests/opentofu_static_test.sh` and `tools/tests/first_boot_test.sh` need neither OpenTofu nor Docker.
-The Packer template in `images/` is not part of these checks.
 
 [REHEARSAL.md](REHEARSAL.md) has the checklists for a testnet rehearsal on each cloud.

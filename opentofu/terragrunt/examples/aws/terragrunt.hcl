@@ -56,8 +56,8 @@ inputs = {
   # trusted_nodes_file = "${get_terragrunt_dir()}/trusted-nodes.yaml"
 
   # Mainnet seals the passphrase credential to a TPM2. Either boot an image
-  # registered with NitroTPM support (../../../images/aws-ubuntu-2604-nitrotpm),
-  # or accept the host key alone.
+  # registered with NitroTPM support (the AMI Telcoin provides for your
+  # Region), or accept the host key alone.
   # ami_id       = "ami-0123456789abcdef0"
   # allow_no_tpm = true
 
