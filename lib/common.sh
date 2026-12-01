@@ -3746,6 +3746,407 @@ tn_local_worker_count() {
     printf '%s\n' "$ports" | awk 'END { print NR }'
 }
 
+# tn_trusted_nodes_merge DEST DATA_DIR LOCAL TRUSTED SERVERS PEERS [progress-fn] --
+# write to DEST the trusted nodes map of a closed install (this repository's #105):
+# the entries of LOCAL, the operator's map, then those of TRUSTED, the network's
+# pinned trusted_nodes.yaml, then those of SERVERS, its pinned
+# bootstrap_servers.yaml. Each is an absolute path or none. A BLS key keeps the
+# entry of the first source that names it, so the operator's entry wins over a
+# published one, and this node's own key (bls_public_key of
+# DATA_DIR/node-info.yaml) is left out of every source, with an info line. N is
+# the number of workers this node runs (tn_local_worker_count DATA_DIR): a
+# published entry that lists more keeps workers 0 to N-1, with an info line, and
+# one that lacks any of them is left out with a warning, because the node refuses
+# a trusted entry without every worker id it runs. The operator's entries are
+# never trimmed or left out for their workers (tn_trusted_nodes_shape_ok holds
+# them to 0 to N-1). PEERS, the bootstrap map when it is the pinned
+# committee_peers.yaml, is compared and never merged. The sources are refused as
+# the node refuses them at start: one BLS key with two network keys for one swarm
+# (the primary or a worker id), one network key under two BLS keys, or a key
+# other than this node's with one of this node's network keys (node-info.yaml;
+# not checked against PEERS, as the node does not check its bootstrap map against
+# its own keys). An entry left out because an earlier source names its key is
+# compared too, so a published entry that contradicts the operator's stops the
+# merge instead of being dropped unseen; an entry left out as this node's own key,
+# or for lacking a worker id this node runs, is not, as the node never reads it.
+# When the operator's file is one of the two, the refusal says to correct the entry
+# there; when both are published files, it says neither can be corrected and names
+# none (no trusted nodes) as the way through. Each file is read as
+# _tn_node_info_flat reads block YAML, so a list of workers and a map of worker ids
+# read alike and comments, "---", a byte order mark and CRLF line ends are read
+# past. Each entry, the operator's too (without its comments), is written in block
+# YAML: the key, then primary and workers by id, each with its network_address and
+# network_key and an rpc only when it is not null (one value quoted as needed, a
+# flow map as written), so a published entry with rpc: ~ and one without rpc give
+# the same text. When no published entry is added and no operator entry is left
+# out, DEST is a byte copy of LOCAL (empty when LOCAL is none). Info and warning
+# lines go to progress-fn (_tn_c4_say, kinds log and warn), with its stdout sent
+# to stderr, or to stderr without one, so a caller that captures the result with
+# $(...) reads the counts line alone.
+#   rc 0  DEST written; prints "<o> <p> <b>", the entries kept from LOCAL, TRUSTED
+#         and SERVERS
+#   rc 1  refused: a contradiction above, or a source that is not a map keyed by
+#         BLS public key or is indented with a tab; the reason on stdout
+#   rc 4  a file cannot be read (a node-info.yaml without bls_public_key
+#         included), an argument is not one of the above, or DEST cannot be
+#         written; the reason on stdout
+tn_trusted_nodes_merge() {
+    local dest="${1:-}" dd="${2:-}" fn="${7:-}" tab=$'\t' ni nwk name f flat rc stream="" prog out line counts=""
+    if [[ $# -lt 6 || "$dest" != /* || -z "$dd" ]]; then
+        printf 'tn_trusted_nodes_merge: expected DEST DATA_DIR LOCAL TRUSTED SERVERS PEERS [progress-fn], DEST an absolute path.\n'
+        return 4
+    fi
+    ni="${dd%/}/node-info.yaml"
+    # one stream for one awk: per input a "#src<TAB>NAME<TAB>PATH" line, then the
+    # file flattened (node-info.yaml first, then the sources in merge order)
+    for name in node LOCAL TRUSTED SERVERS PEERS; do
+        case "$name" in
+            node) f="$ni" ;;
+            LOCAL) f="$3" ;;
+            TRUSTED) f="$4" ;;
+            SERVERS) f="$5" ;;
+            *) f="$6" ;;
+        esac
+        if [[ "$name" != node ]]; then
+            [[ "$f" != none ]] || continue
+            if [[ "$f" != /* ]]; then
+                printf "Trusted nodes: '%s' is neither an absolute path nor none, so the trusted nodes map was not merged.\n" "$f"
+                return 4
+            fi
+        fi
+        rc=0
+        if [[ -f "$f" && -r "$f" ]]; then
+            flat="$(_tn_node_info_flat "$f")" || rc=$?
+        else
+            rc=2
+        fi
+        if [[ "$name" == node && "$rc" -ne 0 ]]; then
+            printf "cannot read this node's BLS key from %s, so the trusted nodes map was not merged\n" "$ni"
+            return 4
+        elif [[ "$rc" -eq 3 ]]; then
+            printf 'Trusted nodes: %s is indented with a tab, which YAML forbids, so the trusted nodes map was not merged.\n' "$f"
+            return 1
+        elif [[ "$rc" -ne 0 ]]; then
+            printf 'Trusted nodes: cannot read %s, so the trusted nodes map was not merged.\n' "$f"
+            return 4
+        fi
+        stream="${stream}#src${tab}${name}${tab}${f}"$'\n'"${flat}"$'\n'
+    done
+    nwk="$(tn_local_worker_count "$dd")" || nwk=1
+    [[ "$nwk" =~ ^[1-9][0-9]*$ ]] || nwk=1
+    # The awk text holds no single quote; sq carries one. Its tables are keyed by
+    # source (LOCAL, TRUSTED, SERVERS, PEERS), BLS key and swarm: "p" the primary,
+    # "w<id>" a worker. It prints, on success, "copy" (DEST is LOCAL byte for
+    # byte) or the map as "map<TAB><line>", then the info and warning lines as
+    # "<kind><TAB><text>" and "count<TAB><o> <p> <b>"; a refusal is its reason
+    # alone and exit 1; exit 4 is a node-info.yaml without bls_public_key.
+    # shellcheck disable=SC2016
+    prog='
+        function short(k) { return substr(k, 1, 16) "…" }
+        function swarm(sw) { return (sw == "p") ? "primary" : "worker " substr(sw, 2) }
+        function refuse(m) { print m; exit 1 }
+        function say(kind, m) { MS[++nm] = kind "\t" m }
+        function bls(k) { return k ~ ("^" b58 "+$") && length(k) >= 131 && length(k) <= 132 }
+        # a scalar as YAML: plain when it is plainly safe, else single-quoted
+        function yv(v) {
+            if (v ~ /^[A-Za-z0-9\/][-A-Za-z0-9\/:._~%+=@]*$/) return v
+            gsub(sq, sq sq, v)
+            return sq v sq
+        }
+        # fix(s0, f0): the end of a refusal whose first entry is in source s0, file
+        # f0, and whose second is in a later source: the operator can correct
+        # their own file, never a published one
+        function fix(s0, f0) {
+            if (s0 == "LOCAL") return "Correct or remove the entry in " f0 "."
+            return "Both files are published with the network" sq "s chain configs, so neither can be corrected here; set the trusted nodes to none to install without the published nodes, and report it."
+        }
+        # bind(s, k, sw): the network key of swarm sw of entry k of source s,
+        # against this node, the keys bound so far and their owners
+        function bind(s, k, sw,    nk) {
+            nk = N[s, k, sw]
+            if (nk == "") return
+            if (s != "PEERS" && (nk in MINE))
+                refuse("Trusted nodes: " short(k) " has network key " short(nk) " for its " swarm(sw) " in " F[s] ", which is one of this node" sq "s own network keys (" F["node"] "); the node refuses to start with it. Correct or remove the entry in " F[s] ".")
+            if (((sw, k) in BK) && BK[sw, k] != nk)
+                refuse("Trusted nodes: " short(k) " has network key " short(BK[sw, k]) " for its " swarm(sw) " in " BF[sw, k] " and " short(nk) " in " F[s] "; the node refuses to start with both. " fix(BS[sw, k], BF[sw, k]))
+            if ((nk in PK) && PK[nk] != k)
+                refuse("Trusted nodes: network key " short(nk) " is the " swarm(PS[nk]) " network key of " short(PK[nk]) " in " PF[nk] " and the " swarm(sw) " network key of " short(k) " in " F[s] "; the node refuses to start with both. " fix(PN[nk], PF[nk]))
+            if (!((sw, k) in BK)) { BK[sw, k] = nk; BF[sw, k] = F[s]; BS[sw, k] = s }
+            if (!(nk in PK)) { PK[nk] = k; PF[nk] = F[s]; PS[nk] = sw; PN[nk] = s }
+        }
+        # endpoint(s, k, sw, ind): the lines of one endpoint, indented by ind; an
+        # rpc given as one value is written through yv, unless it is a flow map
+        # or list, which is written as its raw text
+        function endpoint(s, k, sw, ind,    j, r) {
+            if (A[s, k, sw] != "") ML[++nl] = ind "network_address: " yv(A[s, k, sw])
+            if (N[s, k, sw] != "") ML[++nl] = ind "network_key: " yv(N[s, k, sw])
+            r = R[s, k, sw]
+            if (r != "") {
+                j = substr(r, 1, 1) substr(r, length(r), 1)
+                ML[++nl] = ind "rpc: " ((j == "{}" || j == "[]") ? r : yv(r))
+                return
+            }
+            r = 0
+            for (j = 1; j <= RN[s, k, sw]; j++) {
+                if (RV[s, k, sw, j] == "" || index(RK[s, k, sw, j], ".")) continue
+                if (!r++) ML[++nl] = ind "rpc:"
+                ML[++nl] = ind "  " RK[s, k, sw, j] ": " yv(RV[s, k, sw, j])
+            }
+        }
+        BEGIN {
+            FS = "\t"
+            # every character listed: in a UTF-8 locale a range matches more
+            b58 = "[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]"
+            nwk += 0
+        }
+        $0 == "" { next }
+        $1 == "#src" { s = $2; F[s] = $3; next }
+        {
+            p = $1
+            v = substr($0, length(p) + 2)
+            if (s == "node") { NI[p] = v; next }
+            k = p
+            r = ""
+            if ((i = index(p, ".")) > 0) { k = substr(p, 1, i - 1); r = substr(p, i + 1) }
+            if (!((s, k) in E)) { E[s, k] = 1; O[s, ++NE[s]] = k }
+            if (index(r, "primary.") == 1) {
+                sw = "p"
+                f = substr(r, 9)
+            } else if (index(r, "workers.") == 1) {
+                r = substr(r, 9)
+                f = ""
+                if ((i = index(r, ".")) > 0) { f = substr(r, i + 1); r = substr(r, 1, i - 1) }
+                if (r !~ /^[0-9]+$/) next
+                id = r + 0
+                if (!((s, k, id) in W)) { W[s, k, id] = 1; WC[s, k]++; if (id + 1 > WM[s, k]) WM[s, k] = id + 1 }
+                sw = "w" id
+            } else next
+            if (f == "network_address") A[s, k, sw] = v
+            else if (f == "network_key") N[s, k, sw] = v
+            else if (f == "rpc") R[s, k, sw] = v
+            else if (index(f, "rpc.") == 1) { j = ++RN[s, k, sw]; RK[s, k, sw, j] = substr(f, 5); RV[s, k, sw, j] = v }
+        }
+        END {
+            own = NI["bls_public_key"]
+            if (own == "") exit 4
+            # this node: its primary and every worker it runs (or the single worker
+            # of an old node-info.yaml)
+            if (NI["p2p_info.primary.network_key"] != "") MINE[NI["p2p_info.primary.network_key"]] = 1
+            for (i = 0; ("p2p_info.workers." i ".network_key") in NI; i++)
+                if (NI["p2p_info.workers." i ".network_key"] != "") MINE[NI["p2p_info.workers." i ".network_key"]] = 1
+            if (NI["p2p_info.worker.network_key"] != "") MINE[NI["p2p_info.worker.network_key"]] = 1
+            split("LOCAL TRUSTED SERVERS PEERS", SRC, " ")
+            for (si = 1; si <= 4; si++) {
+                s = SRC[si]
+                if (!(s in F)) continue
+                for (e = 1; e <= NE[s]; e++) {
+                    k = O[s, e]
+                    if (!bls(k))
+                        refuse("Trusted nodes: " F[s] " is not a map keyed by BLS public key (" short(k) " is not one), so the trusted nodes map was not merged.")
+                    if (k == own) {
+                        if (s != "PEERS") say("log", "Trusted nodes: " short(k) " left out of " F[s] ": it is this node" sq "s own key.")
+                        if (s == "LOCAL") lout = 1
+                        continue
+                    }
+                    full = 1
+                    for (i = 0; i < nwk; i++) if (!((s, k, i) in W)) full = 0
+                    if (s != "LOCAL" && s != "PEERS" && !full) {
+                        say("warn", "Trusted nodes: " short(k) " of " F[s] " runs " (WC[s, k] + 0) " worker(s) and this node runs " nwk "; the node refuses a trusted entry without every worker id it runs, so this entry is left out.")
+                        continue
+                    }
+                    # the swarms the node compares: those of an entry it trusts,
+                    # and every worker of an entry of its bootstrap map
+                    top = (s == "PEERS") ? WM[s, k] + 0 : nwk
+                    bind(s, k, "p")
+                    for (i = 0; i < top; i++) if ((s, k, i) in W) bind(s, k, "w" i)
+                    if (s == "PEERS" || (k in OUT)) continue
+                    OUT[k] = 1
+                    C[s]++
+                    if (s != "LOCAL") {
+                        added = 1
+                        if (WC[s, k] > nwk)
+                            say("log", "Trusted nodes: " short(k) " of " F[s] " runs " WC[s, k] " workers and this node runs " nwk ", so its entry keeps " (nwk == 1 ? "worker 0 alone." : "workers 0 to " (nwk - 1) "."))
+                    }
+                    ML[++nl] = k ":"
+                    ML[++nl] = "  primary:"
+                    endpoint(s, k, "p", "    ")
+                    ML[++nl] = "  workers:"
+                    for (i = 0; i < nwk; i++) {
+                        if (!((s, k, i) in W)) continue
+                        ML[++nl] = "    " i ":"
+                        endpoint(s, k, "w" i, "      ")
+                    }
+                }
+            }
+            if (!added && !lout) print "copy"
+            else for (i = 1; i <= nl; i++) print "map\t" ML[i]
+            for (i = 1; i <= nm; i++) print MS[i]
+            print "count\t" (C["LOCAL"] + 0) " " (C["TRUSTED"] + 0) " " (C["SERVERS"] + 0)
+        }'
+    rc=0
+    out="$(awk -v nwk="$nwk" -v sq="'" "$prog" <<<"$stream" 2>/dev/null)" || rc=$?
+    if [[ "$rc" -eq 4 ]]; then
+        printf "cannot read this node's BLS key from %s, so the trusted nodes map was not merged\n" "$ni"
+        return 4
+    elif [[ "$rc" -eq 1 && -n "$out" ]]; then
+        printf '%s\n' "$out"
+        return 1
+    elif [[ "$rc" -ne 0 ]]; then
+        printf 'Trusted nodes: the merge could not run, so the trusted nodes map was not merged.\n'
+        return 4
+    fi
+    if [[ "${out%%$'\n'*}" == copy ]]; then
+        if [[ "$3" == none ]]; then
+            { : > "$dest"; } 2>/dev/null || rc=$?
+        else
+            { cat -- "$3" > "$dest"; } 2>/dev/null || rc=$?
+        fi
+    else
+        { awk -F '\t' '$1 == "map" { print substr($0, 5) }' <<<"$out" > "$dest"; } 2>/dev/null || rc=$?
+    fi
+    if [[ "$rc" -ne 0 ]]; then
+        printf 'Trusted nodes: cannot write %s, so the trusted nodes map was not merged.\n' "$dest"
+        return 4
+    fi
+    while IFS= read -r line; do
+        case "${line%%"$tab"*}" in
+            log|warn) _tn_c4_say "${line%%"$tab"*}" "${line#*"$tab"}" "$fn" ;;
+            count) counts="${line#*"$tab"}" ;;
+        esac
+    done <<<"$out"
+    printf '%s\n' "$counts"
+}
+
+# tn_genesis_authority COMMITTEE_FILE BLS -- whether BLS, a BLS public key as
+# node-info.yaml writes it, is a validator of the genesis committee in
+# COMMITTEE_FILE: a key one level under its top-level "authorities:" entry. The file
+# is read as _tn_node_info_flat reads block YAML (its paths authorities.<key>...),
+# so comments, a leading "---", a byte order mark and CRLF line ends are read past.
+# Prints nothing.
+#   rc 0  BLS is one of the validators
+#   rc 1  it is not (an empty BLS is none)
+#   rc 3  COMMITTEE_FILE cannot be read, or is indented with a tab
+#   rc 4  COMMITTEE_FILE names no validator under authorities
+tn_genesis_authority() {
+    local cf="${1:-}" flat rc=0
+    [[ -n "$cf" && -f "$cf" && -r "$cf" ]] || return 3
+    flat="$(_tn_node_info_flat "$cf")" || rc=$?
+    [[ "$rc" -eq 0 ]] || return 3
+    TN_GA_BLS="${2:-}" awk -F '\t' '
+        index($1, "authorities.") == 1 {
+            k = substr($1, 13)
+            sub(/[.].*$/, "", k)
+            if (k == "") next
+            n++
+            if (k == ENVIRON["TN_GA_BLS"]) found = 1
+        }
+        END { exit(n == 0 ? 4 : (found ? 0 : 1)) }
+    ' <<<"$flat" 2>/dev/null
+}
+
+# The node keeps established connections for its privileged peers (the committee,
+# its trusted nodes and Closed admission grants) on each swarm: a reserve of 50 that
+# peers without privilege never take, sized for 25 at two connections each (one
+# inbound, one outbound), within the 128 a swarm holds in all, which is 64 such
+# peers (PRIVILEGED_ESTABLISHED_CONNECTION_RESERVE and MAX_ESTABLISHED_CONNECTIONS
+# in telcoin-network crates/network-libp2p/src/consensus.rs). Past 25 privileged
+# peers share the public connections too; past 64 they cannot all be connected at
+# once. tn_privileged_peers_check counts them against both.
+readonly TN_PRIVILEGED_PEERS_SIZED=25
+readonly TN_PRIVILEGED_PEERS_MAX=64
+
+# tn_privileged_peers_check DATA_DIR MAP -- count P, the privileged peers the node
+# of DATA_DIR keeps on each swarm, as far as they are known before it starts: the
+# distinct keys that are validators of the genesis committee other than this node
+# (the authorities of DATA_DIR/genesis/committee.yaml, besides the bls_public_key
+# of DATA_DIR/node-info.yaml) or keys of the trusted nodes map MAP (a path, or none
+# for no trusted node). This node's own key never counts, and a trusted key that
+# is also a validator counts once. Both files are read as _tn_node_info_flat reads
+# block YAML. Nothing is dropped or refused for the count: the caller prints the
+# line and keeps every entry.
+#   rc 0  P is at most TN_PRIVILEGED_PEERS_SIZED; prints nothing
+#   rc 1  P is above it and at most TN_PRIVILEGED_PEERS_MAX; prints the line that
+#         setup-node and edit-config show as an ordinary progress line
+#   rc 2  P is above TN_PRIVILEGED_PEERS_MAX; prints the line they show as a
+#         warning
+#   rc 4  the count could not be made (a file cannot be read, node-info.yaml has
+#         no bls_public_key, the committee file names no validator); the reason
+#         on stdout
+tn_privileged_peers_check() {
+    local dd="${1:-}" map="${2:-}" cf ni own flat rc=0 stream counts v t d p head
+    cf="${dd%/}/genesis/committee.yaml"
+    ni="${dd%/}/node-info.yaml"
+    if [[ -z "$dd" || -z "$map" ]]; then
+        printf 'tn_privileged_peers_check: expected DATA_DIR MAP.\n'
+        return 4
+    fi
+    own="$(tn_node_info_field "$ni" bls_public_key)" || {
+        printf "cannot count the privileged peers: cannot read this node's BLS key from %s\n" "$ni"
+        return 4
+    }
+    if [[ -f "$cf" && -r "$cf" ]]; then
+        flat="$(_tn_node_info_flat "$cf")" || rc=$?
+    else
+        rc=4
+    fi
+    if [[ "$rc" -ne 0 ]]; then
+        printf 'cannot count the privileged peers: cannot read %s\n' "$cf"
+        return 4
+    fi
+    stream="#committee"$'\n'"${flat}"$'\n'
+    if [[ "$map" != none ]]; then
+        if [[ -f "$map" && -r "$map" ]]; then
+            flat="$(_tn_node_info_flat "$map")" || rc=$?
+        else
+            rc=4
+        fi
+        if [[ "$rc" -ne 0 ]]; then
+            printf 'cannot count the privileged peers: cannot read %s\n' "$map"
+            return 4
+        fi
+        stream="${stream}#map"$'\n'"${flat}"$'\n'
+    fi
+    # "<v> <t> <d>": the validators besides this node, the trusted keys besides
+    # it, and the trusted keys that are validators; exit 4 for no validator
+    counts="$(TN_PP_OWN="$own" awk -F '\t' '
+        $0 == "#committee" || $0 == "#map" { s = $0; next }
+        $0 == "" { next }
+        s == "#committee" {
+            if (index($1, "authorities.") != 1) next
+            k = substr($1, 13)
+            sub(/[.].*$/, "", k)
+            if (k != "") V[k] = 1
+            next
+        }
+        {
+            k = $1
+            sub(/[.].*$/, "", k)
+            if (k != "") M[k] = 1
+        }
+        END {
+            own = ENVIRON["TN_PP_OWN"]
+            for (k in V) { nv++; if (k != own) v++ }
+            if (!nv) exit 4
+            for (k in M) if (k != own) { t++; if (k in V) d++ }
+            print v + 0, t + 0, d + 0
+        }' <<<"$stream" 2>/dev/null)" || {
+        printf 'cannot count the privileged peers: %s names no validator under authorities\n' "$cf"
+        return 4
+    }
+    read -r v t d <<<"$counts"
+    p=$((v + t - d))
+    (( p > TN_PRIVILEGED_PEERS_SIZED )) || return 0
+    head="${p} privileged peers on each swarm: ${v} genesis validators besides this node and ${t} trusted nodes (${d} of them validators too)."
+    if (( p <= TN_PRIVILEGED_PEERS_MAX )); then
+        printf '%s The node reserves %s connections per swarm for privileged peers, sized for %s at two connections each; past that they also use the connections public peers share, up to %s in all. Every entry is kept.\n' \
+            "$head" "$((TN_PRIVILEGED_PEERS_SIZED * 2))" "$TN_PRIVILEGED_PEERS_SIZED" "$((TN_PRIVILEGED_PEERS_MAX * 2))"
+        return 1
+    fi
+    printf '%s At two connections each that is more than the %s connections a swarm holds, so the node cannot keep all of them connected at once. Every entry is kept; consider removing some of your own trusted nodes.\n' \
+        "$head" "$((TN_PRIVILEGED_PEERS_MAX * 2))"
+    return 2
+}
+
 # tn_map_addr_check FILE -- rc 0 when every network_address in the trusted nodes
 # or bootstrap peers map FILE is one the node can dial:
 # /ip4/<address>/udp/<port>/quic-v1 or /ip6/<address>/udp/<port>/quic-v1,
@@ -12260,8 +12661,10 @@ tn_keytool() {
 # "<dotted.path><TAB><value>" line, list items numbered from 0
 # (p2p_info.workers.0.rpc.http). Quotes and trailing comments are removed; ~, null
 # and an empty value come out empty. Any indent width works, and a list may sit at
-# its key's own indent. Flow style ({...}, [...]) comes out as raw text. rc 3 for
-# a tab in the indentation, which YAML forbids.
+# its key's own indent. Flow style ({...}, [...]) comes out as raw text. A byte
+# order mark and CRLF line ends, which a file saved on Windows may carry, are read
+# past, as tn_trusted_nodes_shape_ok reads past them. rc 3 for a tab in the
+# indentation, which YAML forbids.
 _tn_node_info_flat() {
     awk '
         function lead(s) { match(s, /^ */); return RLENGTH }
@@ -12304,9 +12707,11 @@ _tn_node_info_flat() {
             if (v == "" || substr(v, 1, 1) == "#") { opener(k, n); return }
             put(k, scalar(v))
         }
-        BEGIN { SQ = sprintf("%c", 39); D = 0 }
+        BEGIN { SQ = sprintf("%c", 39); D = 0; bom = "\357\273\277" }
         {
             s = $0
+            # a byte order mark would otherwise start the first key
+            if (NR == 1 && index(s, bom) == 1) s = substr(s, length(bom) + 1)
             sub(/\r$/, "", s)
             if (s ~ /^[ \t]*$/ || s ~ /^[ \t]*#/) next
             if (s ~ /^(---|\.\.\.)([ \t]|$)/) next
