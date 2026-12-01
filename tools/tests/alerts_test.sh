@@ -322,7 +322,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/libexec/telcoin/tn-heartbeat
-ExecStartPre=-+/bin/sh -c 'umask 022; install -d -o root -g root -m 0755 /run/telcoin && rm -f /run/telcoin/heartbeat-service /run/telcoin/heartbeat-service.tmp && systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p NRestarts -p ActiveEnterTimestampMonotonic -p StateChangeTimestampMonotonic "${ALERTS_SERVICE}.service" > /run/telcoin/heartbeat-service.tmp && mv -f /run/telcoin/heartbeat-service.tmp /run/telcoin/heartbeat-service'
+ExecStartPre=-+/bin/sh -c 'umask 022; install -d -o root -g root -m 0755 /run/telcoin && rm -f /run/telcoin/heartbeat-service /run/telcoin/heartbeat-service.tmp && systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p NRestarts -p Result -p ActiveEnterTimestampMonotonic -p StateChangeTimestampMonotonic "${ALERTS_SERVICE}.service" > /run/telcoin/heartbeat-service.tmp && mv -f /run/telcoin/heartbeat-service.tmp /run/telcoin/heartbeat-service'
 DynamicUser=yes
 EnvironmentFile=/etc/telcoin/alerts/alerts.env
 LoadCredential=targets:/etc/telcoin/alerts/targets
@@ -381,6 +381,8 @@ check "unit: the pre-step writes /run/telcoin/heartbeat-service" "yes yes" \
     "$(has "$pre" '> /run/telcoin/heartbeat-service.tmp') $(has "$pre" 'mv -f /run/telcoin/heartbeat-service.tmp /run/telcoin/heartbeat-service')"
 check "unit: the pre-step removes the last answer first" "yes" \
     "$(has "$pre" '&& rm -f /run/telcoin/heartbeat-service /run/telcoin/heartbeat-service.tmp && systemctl show')"
+# Result says why the last run ended (start-limit-hit, exit-code, signal, timeout).
+check "unit: the pre-step asks for the unit's Result" "yes" "$(has "$pre" ' -p NRestarts -p Result -p ')"
 check "unit: a data dir elsewhere is hidden too" \
     "InaccessiblePaths=-/var/lib/telcoin -/etc/telcoin/bls-passphrase.cred -/etc/telcoin/bls-passphrase -/srv/tn-data" \
     "$(alerts_unit_text /x /srv/tn-data/ | grep '^InaccessiblePaths=')"
@@ -932,7 +934,7 @@ run alerts_status
 check "status on: no issue" "0" "$RC" || printf '%s\n' "$OUT" | sed 's/^/      /'
 check "status on: the lines" "yes yes yes yes yes" \
     "$(has "$OUT" "Private alerts: on") $(has "$OUT" "timer active, next run Wed 2026-11-04 12:00:00 UTC") $(has "$OUT" "s ago: up, CvvActive block 1234567 epoch 42") $(has "$OUT" "target 1 kuma@kuma.example.org ok 200") $(has "$OUT" "target 2 webhook@hooks.example.net ok 200")"
-check "status on: ALERTS_ST_*" "true active up 2.1.0" "$ALERTS_ST_ENABLED $ALERTS_ST_TIMER $ALERTS_ST_LAST_STATUS $ALERTS_ST_RUNNER_VERSION"
+check "status on: ALERTS_ST_*" "true active up 2.1.1" "$ALERTS_ST_ENABLED $ALERTS_ST_TIMER $ALERTS_ST_LAST_STATUS $ALERTS_ST_RUNNER_VERSION"
 check "status on: last run recorded" "yes" "$([[ "$ALERTS_ST_LAST_RUN" =~ ^[0-9]+$ ]] && echo yes)"
 rm -f "$T/timer-active"
 run alerts_status

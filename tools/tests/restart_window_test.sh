@@ -7,7 +7,9 @@
 # TN_EPOCH_SETTLE is set, and a cap shorter than the wait it bounds is kept with
 # a warning. When no epoch length can be read (the blind wait), they derive the
 # same way from the network's epoch constant (tn_network_epoch_duration), and
-# the warning names where each value came from.
+# the warning names where each value came from. A derived or default margin
+# also carries the stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE, 180 s by
+# default, 0 off); a TN_EPOCH_MARGIN from the environment gets none.
 #
 # migrate-node-naming's stop_legacy runs from the functions cut out of the
 # script; setup-node's restart is checked in its source. Sleeps are counted, not
@@ -16,6 +18,8 @@
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 T="$TN_TEST_TMP"
 eval "$(tn_test_source_common)"
+# The checks expect the 180 s default allowance unless they set one.
+unset TN_EPOCH_STOP_ALLOWANCE
 
 # ---- tn_wait_restart_window: the pause after the settle --------------------------------
 tn_node_mode() { printf 'CvvActive'; }
@@ -53,20 +57,53 @@ check "the pause stays inside TN_EPOCH_WAIT_MAX" "yes" "$([[ $hi -le 60 ]] && ec
 check "a cap equal to the wait it bounds: no warning" no "$(grep -q 'is shorter than margin' "$T/say" && echo yes || echo no)"
 check "the default is at most 30s" "yes" \
     "$(n="$(unset TN_EPOCH_JITTER_MAX; naps)"; [[ $n -ge 35 && $n -le 65 ]] && echo yes || echo "no ${n}")"
-check "no epoch length: the fixed margin, the settle from the environment" yes \
-    "$(grep -qF 'Margin 300s by default; settle 20s from TN_EPOCH_SETTLE.' "$T/say" && echo yes || echo no)"
+check "no epoch length: the fixed margin plus the allowance, the settle from the environment" yes \
+    "$(grep -qF 'Margin 480s by default; settle 20s from TN_EPOCH_SETTLE. The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).' "$T/say" && echo yes || echo no)"
 
 # ---- tn_wait_restart_window: margin and settle from the epoch length -----------------
-unset TN_EPOCH_MARGIN TN_EPOCH_SETTLE TN_EPOCH_WAIT_MAX TN_EPOCH_POLL TN_SKIP_EPOCH_WAIT
-check "timing: 6 h epoch" "300 derived 90 derived" "$(_tn_epoch_timing 21600)"
-check "timing: 12 h epoch, inside the clamps" "600 derived 180 derived" "$(_tn_epoch_timing 43200)"
-check "timing: 7-day epoch, clamped high" "900 derived 300 derived" "$(_tn_epoch_timing 604800)"
-check "timing: 1 h epoch, clamped low" "300 derived 90 derived" "$(_tn_epoch_timing 3600)"
-check "timing: length unknown" "300 default 90 default" "$(_tn_epoch_timing 0)"
+unset TN_EPOCH_MARGIN TN_EPOCH_SETTLE TN_EPOCH_WAIT_MAX TN_EPOCH_POLL TN_SKIP_EPOCH_WAIT TN_EPOCH_STOP_ALLOWANCE
+# A derived or default margin carries the 180 s stop-and-start allowance.
+check "timing: 6 h epoch" "480 derived 90 derived" "$(_tn_epoch_timing 21600)"
+check "timing: 12 h epoch, inside the clamps" "780 derived 180 derived" "$(_tn_epoch_timing 43200)"
+check "timing: 7-day epoch, clamped high" "1080 derived 300 derived" "$(_tn_epoch_timing 604800)"
+check "timing: 1 h epoch, clamped low" "480 derived 90 derived" "$(_tn_epoch_timing 3600)"
+check "timing: length unknown" "480 default 90 default" "$(_tn_epoch_timing 0)"
 check "timing: the environment wins, never clamped" "5000 env 10 env" \
     "$(TN_EPOCH_MARGIN=5000 TN_EPOCH_SETTLE=10 _tn_epoch_timing 604800)"
-check "timing: a value that is not a number is ignored" "900 derived 300 derived" \
+check "timing: a value that is not a number is ignored" "1080 derived 300 derived" \
     "$(TN_EPOCH_MARGIN=abc _tn_epoch_timing 604800)"
+
+# ---- the stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE) ---------------------------
+check "allowance 0: the 6 h margin as before it" "300 derived 90 derived" "$(TN_EPOCH_STOP_ALLOWANCE=0 _tn_epoch_timing 21600)"
+check "allowance 0: the 12 h margin as before it" "600 derived 180 derived" "$(TN_EPOCH_STOP_ALLOWANCE=0 _tn_epoch_timing 43200)"
+check "allowance 0: the 7-day margin as before it" "900 derived 300 derived" "$(TN_EPOCH_STOP_ALLOWANCE=0 _tn_epoch_timing 604800)"
+check "allowance 0: the default margin as before it" "300 default 90 default" "$(TN_EPOCH_STOP_ALLOWANCE=0 _tn_epoch_timing 0)"
+check "allowance 60: 300 + 60 for a 6 h epoch" "360 derived 90 derived" "$(TN_EPOCH_STOP_ALLOWANCE=60 _tn_epoch_timing 21600)"
+check "allowance abc: the 180 s default" "480 derived 90 derived" "$(TN_EPOCH_STOP_ALLOWANCE=abc _tn_epoch_timing 21600)"
+check "allowance -5: the 180 s default" "480 derived 90 derived" "$(TN_EPOCH_STOP_ALLOWANCE=-5 _tn_epoch_timing 21600)"
+check "allowance empty: the 180 s default" "480 derived 90 derived" "$(TN_EPOCH_STOP_ALLOWANCE= _tn_epoch_timing 21600)"
+check "allowance: an env margin is used as given" "300 env 90 derived" "$(TN_EPOCH_MARGIN=300 _tn_epoch_timing 21600)"
+check "allowance text: derived" \
+    'Margin 480s and settle 90s, derived from a 21600 s epoch. The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).' \
+    "$(_tn_epoch_timing_text 480 derived 90 derived 21600)"
+check "allowance text: default margin, env settle" \
+    'Margin 480s by default; settle 20s from TN_EPOCH_SETTLE. The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).' \
+    "$(_tn_epoch_timing_text 480 default 20 env 0)"
+check "allowance text: 0 reads as before it" 'Margin 300s and settle 90s, derived from a 21600 s epoch.' \
+    "$(TN_EPOCH_STOP_ALLOWANCE=0 _tn_epoch_timing_text 300 derived 90 derived 21600)"
+check "allowance text: 0 with an env settle reads as before it" 'Margin 300s by default; settle 20s from TN_EPOCH_SETTLE.' \
+    "$(TN_EPOCH_STOP_ALLOWANCE=0 _tn_epoch_timing_text 300 default 20 env 0)"
+check "allowance text: an env margin has no allowance sentence" \
+    'Margin 10s from TN_EPOCH_MARGIN; settle 90s derived from a 21600 s epoch.' \
+    "$(_tn_epoch_timing_text 10 env 90 derived 21600)"
+check "allowance blind text: network default" \
+    'Margin 480s and settle 90s (network default: epoch 21600 s). The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).' \
+    "$(_tn_blind_timing_text 480 derived 90 derived 21600)"
+check "allowance blind text: 0 reads as before it" 'Margin 300s and settle 90s (network default: epoch 21600 s).' \
+    "$(TN_EPOCH_STOP_ALLOWANCE=0 _tn_blind_timing_text 300 derived 90 derived 21600)"
+check "allowance blind text: an env margin has no allowance sentence" \
+    'Margin 120s (TN_EPOCH_MARGIN) and settle 90s (network default: epoch 21600 s).' \
+    "$(_tn_blind_timing_text 120 env 90 derived 21600)"
 EPOCH_ANSWER=""
 tn_epoch_secs_left() { printf '%s\n' "$EPOCH_ANSWER"; }
 # EPOCH_NOW is the epoch the polls read: 6 closes epoch 5 at the first poll.
@@ -83,21 +120,22 @@ win() {
 said() { grep -qF -- "$1" "$T/say" && echo yes || echo no; }
 win 5000 604800
 check "7-day epoch, boundary far away: no wait" 0 "$NAPPED"
-check "7-day epoch: the log says margin 900 and settle 300 are derived" yes \
-    "$(said 'outside the 900s margin; no need to wait. Margin 900s and settle 300s, derived from a 604800 s epoch.')"
+check "7-day epoch: the log says margin 1080 (900 + the allowance) and settle 300 are derived" yes \
+    "$(said 'outside the 1080s margin; no need to wait. Margin 1080s and settle 300s, derived from a 604800 s epoch. The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).')"
 win 600 604800
-check "7-day epoch, boundary inside 900 s: waits one poll and the 300 s settle" 315 "$NAPPED"
-check "7-day epoch: the step says why" yes "$(said 'Waiting at most 1800s (TN_EPOCH_WAIT_MAX); set TN_SKIP_EPOCH_WAIT=1 to skip. Margin 900s and settle 300s, derived from a 604800 s epoch.')"
+check "7-day epoch, boundary inside 1080 s: waits one poll and the 300 s settle" 315 "$NAPPED"
+check "7-day epoch: the step says why" yes "$(said 'Waiting at most 1800s (TN_EPOCH_WAIT_MAX); set TN_SKIP_EPOCH_WAIT=1 to skip. Margin 1080s and settle 300s, derived from a 604800 s epoch. The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).')"
 check "7-day epoch, TN_EPOCH_WAIT_MAX unset: no warning" no "$(grep -q '^warn ' "$T/say" && echo yes || echo no)"
 TN_EPOCH_MARGIN=120 win 600 604800
-check "TN_EPOCH_MARGIN=120 wins over the derived 900" 0 "$NAPPED"
+check "TN_EPOCH_MARGIN=120 wins over the derived 1080" 0 "$NAPPED"
 check "the log names TN_EPOCH_MARGIN" yes \
     "$(said 'outside the 120s margin; no need to wait. Margin 120s from TN_EPOCH_MARGIN; settle 300s derived from a 604800 s epoch.')"
+check "TN_EPOCH_MARGIN=120: no allowance sentence" no "$(said 'stop-and-start allowance')"
 TN_EPOCH_MARGIN=1000 TN_EPOCH_SETTLE=20 win 950 21600
 check "an explicit margin above 900 and settle below 90 are used as given" 35 "$NAPPED"
 TN_EPOCH_WAIT_MAX=100 win 600 604800
 check "TN_EPOCH_WAIT_MAX=100 is kept at 100 with the warning" yes \
-    "$(said 'warn TN_EPOCH_WAIT_MAX 100 is shorter than margin 900 + settle 300 + two polls; the restart may land before the epoch has settled. Set it to at least 1230, or TN_SKIP_EPOCH_WAIT=1 to skip the wait on purpose.')"
+    "$(said 'warn TN_EPOCH_WAIT_MAX 100 is shorter than margin 1080 + settle 300 + two polls; the restart may land before the epoch has settled. Set it to at least 1410, or TN_SKIP_EPOCH_WAIT=1 to skip the wait on purpose.')"
 check "the kept cap is the one the step reports" yes "$(said 'Waiting at most 100s (TN_EPOCH_WAIT_MAX)')"
 check "TN_EPOCH_WAIT_MAX=100: one poll and a settle cut to fit, 100 s in all" 100 "$NAPPED"
 EPOCH_NOW=5
@@ -115,18 +153,29 @@ for seed in 1 2 3 4 5; do
     (( NAPPED > hi )) && hi=$NAPPED
 done
 check "TN_EPOCH_WAIT_MAX=100 with the pause on: never more than 100 s" yes "$([[ $hi -le 100 ]] && echo yes || echo "no ${hi}")"
-TN_EPOCH_WAIT_MAX=1230 win 600 604800
+TN_EPOCH_WAIT_MAX=1410 win 600 604800
 check "a cap equal to margin + settle + two polls: no warning" no "$(said 'is shorter than margin')"
 TN_EPOCH_MARGIN=2000 win 5000 604800
 check "the default cap below an explicit margin + settle + two polls: kept and warned" yes \
     "$(said 'warn TN_EPOCH_WAIT_MAX 1800 is shorter than margin 2000 + settle 300 + two polls; the restart may land before the epoch has settled. Set it to at least 2330, or TN_SKIP_EPOCH_WAIT=1 to skip the wait on purpose.')"
 win 5000 21600
-check "6 h epoch: margin 300 and settle 90 as before" yes \
-    "$(said 'outside the 300s margin; no need to wait. Margin 300s and settle 90s, derived from a 21600 s epoch.')"
+check "6 h epoch: margin 480 (300 + the 180 s allowance) and settle 90" yes \
+    "$(said 'outside the 480s margin; no need to wait. Margin 480s and settle 90s, derived from a 21600 s epoch. The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).')"
+check "6 h epoch: the allowance is named once" 1 \
+    "$(awk '{ n += gsub(/stop-and-start allowance/, "") } END { print n + 0 }' "$T/say")"
 win 600 21600
 check "6 h epoch, boundary 600 s away: no wait, as before" 0 "$NAPPED"
 win 200 21600
-check "6 h epoch, boundary inside 300 s: one poll and the 90 s settle" 105 "$NAPPED"
+check "6 h epoch, boundary inside 480 s: one poll and the 90 s settle" 105 "$NAPPED"
+# The allowance widens the window: a boundary 400 s ahead is inside the 480 s
+# margin, and outside the 300 s margin without the allowance.
+win 400 21600
+check "6 h epoch, boundary 400 s away: the allowance makes it wait one poll and the 90 s settle" 105 "$NAPPED"
+TN_EPOCH_STOP_ALLOWANCE=0 win 400 21600
+check "6 h epoch, boundary 400 s away, TN_EPOCH_STOP_ALLOWANCE=0: no wait" 0 "$NAPPED"
+check "TN_EPOCH_STOP_ALLOWANCE=0: the log reads as before the allowance" yes \
+    "$(said 'outside the 300s margin; no need to wait. Margin 300s and settle 90s, derived from a 21600 s epoch.')"
+check "TN_EPOCH_STOP_ALLOWANCE=0: no allowance sentence" no "$(said 'stop-and-start allowance')"
 TN_EPOCH_WAIT_MAX=0 win 200 604800
 check "TN_EPOCH_WAIT_MAX=0 still turns the wait off" 0 "$NAPPED"
 check "TN_EPOCH_WAIT_MAX=0: said so" yes "$(said 'epoch wait disabled by TN_EPOCH_WAIT_MAX=0')"
@@ -156,28 +205,36 @@ blind() {
 check "the blind wait sees the network of the .node-meta" mainnet \
     "$(printf 'NETWORK=mainnet\n' > "$T/root/etc/telcoin/.node-meta"; tn_detect_network 2>/dev/null)"
 blind mainnet
-check "mainnet blind wait derives from the 6 h constant: 300 + 90" 390 "$NAPPED"
+check "mainnet blind wait derives from the 6 h constant: 480 + 90" 570 "$NAPPED"
 check "mainnet blind wait: the warning names the network default" yes \
-    "$(said 'Waiting 390s (TN_EPOCH_MARGIN + TN_EPOCH_SETTLE, at most TN_EPOCH_WAIT_MAX) so the restart does not land on it; set TN_SKIP_EPOCH_WAIT=1 to skip. Margin 300s and settle 90s (network default: epoch 21600 s).')"
+    "$(said 'Waiting 570s (TN_EPOCH_MARGIN + TN_EPOCH_SETTLE, at most TN_EPOCH_WAIT_MAX) so the restart does not land on it; set TN_SKIP_EPOCH_WAIT=1 to skip. Margin 480s and settle 90s (network default: epoch 21600 s). The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).')"
+check "mainnet blind wait: the allowance is named once" 1 \
+    "$(awk '{ n += gsub(/stop-and-start allowance/, "") } END { print n + 0 }' "$T/say")"
 blind testnet
-check "testnet blind wait derives from its constant: 300 + 90" 390 "$NAPPED"
+check "testnet blind wait derives from its constant: 480 + 90" 570 "$NAPPED"
 check "testnet blind wait: the warning names the network default" yes \
-    "$(said 'Margin 300s and settle 90s (network default: epoch 21600 s).')"
+    "$(said 'Margin 480s and settle 90s (network default: epoch 21600 s). The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).')"
 blind devnet
-check "devnet blind wait keeps the fixed default: 300 + 90" 390 "$NAPPED"
-check "devnet blind wait: the warning says default" yes "$(said 'Margin 300s and settle 90s (default).')"
+check "devnet blind wait keeps the fixed default plus the allowance: 480 + 90" 570 "$NAPPED"
+check "devnet blind wait: the warning says default" yes "$(said 'Margin 480s and settle 90s (default). The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).')"
 check "devnet blind wait: no network default named" no "$(said 'network default')"
 TN_EPOCH_MARGIN=120 blind mainnet
 check "env margin wins over the constant: 120 + 90" 210 "$NAPPED"
 check "env margin: each value names its source" yes \
     "$(said 'Waiting 210s (TN_EPOCH_MARGIN + TN_EPOCH_SETTLE, at most TN_EPOCH_WAIT_MAX) so the restart does not land on it; set TN_SKIP_EPOCH_WAIT=1 to skip. Margin 120s (TN_EPOCH_MARGIN) and settle 90s (network default: epoch 21600 s).')"
+check "env margin: no allowance sentence" no "$(said 'stop-and-start allowance')"
 TN_EPOCH_MARGIN=120 TN_EPOCH_SETTLE=30 blind mainnet
 check "env margin and settle both win: 120 + 30" 150 "$NAPPED"
 check "env margin and settle: both named" yes "$(said 'Margin 120s and settle 30s (TN_EPOCH_MARGIN, TN_EPOCH_SETTLE).')"
 TN_EPOCH_SETTLE=30 blind devnet
-check "devnet with an env settle: 300 + 30" 330 "$NAPPED"
+check "devnet with an env settle: 480 + 30" 510 "$NAPPED"
 check "devnet with an env settle: each value names its source" yes \
-    "$(said 'Margin 300s (default) and settle 30s (TN_EPOCH_SETTLE).')"
+    "$(said 'Margin 480s (default) and settle 30s (TN_EPOCH_SETTLE). The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).')"
+TN_EPOCH_STOP_ALLOWANCE=0 blind mainnet
+check "mainnet blind wait, TN_EPOCH_STOP_ALLOWANCE=0: 300 + 90 as before it" 390 "$NAPPED"
+check "mainnet blind wait, TN_EPOCH_STOP_ALLOWANCE=0: the warning reads as before it" yes \
+    "$(said 'Waiting 390s (TN_EPOCH_MARGIN + TN_EPOCH_SETTLE, at most TN_EPOCH_WAIT_MAX) so the restart does not land on it; set TN_SKIP_EPOCH_WAIT=1 to skip. Margin 300s and settle 90s (network default: epoch 21600 s).')"
+check "mainnet blind wait, TN_EPOCH_STOP_ALLOWANCE=0: no allowance sentence" no "$(said 'stop-and-start allowance')"
 TN_EPOCH_WAIT_MAX=100 blind mainnet
 check "mainnet blind wait: TN_EPOCH_WAIT_MAX still caps it" 100 "$NAPPED"
 TN_ROOT_PREFIX=""

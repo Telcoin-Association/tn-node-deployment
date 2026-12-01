@@ -31,7 +31,7 @@ SVC_FILE="$T/svc/heartbeat-service"
 out="$("$SH" -c 'set -euo pipefail; source "$1"; printf "sourced %s\n" "$HEARTBEAT_VERSION"' _ "$RUNNER" 2>&1)"
 rc=$?
 check_rc "sourcing under set -euo pipefail succeeds" 0 "$rc"
-check "sourcing runs nothing but the definitions" "sourced 2.1.0" "$out"
+check "sourcing runs nothing but the definitions" "sourced 2.1.1" "$out"
 
 # shellcheck source=lib/tn-heartbeat.sh
 source "$RUNNER"
@@ -333,7 +333,7 @@ check "all up: the exact webhook JSON" \
     "POST https://hooks.example.net/hook/SECRETweb2||{\"status\":\"up\",\"reason\":\"${UP_MSG}\",\"node\":\"node-1\",\"network\":\"testnet\",\"mode\":\"CvvActive\",\"block\":1234567,\"epoch\":42,\"ts\":1762257600,\"changed\":true}|Content-Type: application/json" \
     "$PUSH2"
 check "all up: the RPC calls" "eth_chainId tn_latestConsensusHeader tn_nodeMode eth_blockNumber tn_getCurrentEpochInfo " "$RPCS"
-check "all up: state written" "version=2.1.0
+check "all up: state written" "version=2.1.1
 last_run=1762257600
 mono=10000
 last_status=up
@@ -356,12 +356,12 @@ check "all up: state file mode 0600" "600" "$(stat -c %a "$T/state/state")"
 check "all up: no temp file left" "none" \
     "$(set -- "$T/state/".state.tmp.*; if [[ -e "$1" ]]; then echo "$1"; else echo none; fi)"
 check_has "all up: the systemctl query" \
-    "show --no-pager -p LoadState -p ActiveState -p SubState -p NRestarts -p ActiveEnterTimestampMonotonic -p StateChangeTimestampMonotonic telcoin.service" \
+    "show --no-pager -p LoadState -p ActiveState -p SubState -p NRestarts -p Result -p ActiveEnterTimestampMonotonic -p StateChangeTimestampMonotonic telcoin.service" \
     "$(cat "$T/systemctl.log")"
 argv="$(cat "$T/argv.log")"
 pline="$(grep -e '--proto' "$T/argv.log" | head -1)"
 check "all up: the push argv" \
-    "-q -sS --proto =http,https --connect-timeout 5 --max-time 10 --max-filesize 65536 -A tn-heartbeat/2.1.0 -w \n%{http_code} -G --data-urlencode status=up --data-urlencode msg=${UP_MSG} --data-urlencode ping=12" \
+    "-q -sS --proto =http,https --connect-timeout 5 --max-time 10 --max-filesize 65536 -A tn-heartbeat/2.1.1 -w \n%{http_code} -G --data-urlencode status=up --data-urlencode msg=${UP_MSG} --data-urlencode ping=12" \
     "${pline% -K *}"
 check "all up: the URL comes from a process substitution" "ok" \
     "$(printf '%s\n' "${pline##* -K }" | grep -Eq '^/(dev|proc/self)/fd/[0-9]+$' && echo ok)"
@@ -534,6 +534,49 @@ run_hb
 check_has "state file with unknown keys: those lines ignored, up" "$UP_LINE" "$OUT"
 check "state file with unknown keys: systemctl not called" "$c0" "$(svc_calls)"
 check "state file with unknown keys: nothing ran" "absent" "$([[ -e "$T/svc/sentinel" ]] && echo present || echo absent)"
+rm -f "$SVC_FILE"
+
+# svc_file_result ACTIVE SUB NRESTARTS RESULT -- the file with the unit's Result,
+# which says why the last run ended (start-limit-hit, exit-code, signal, timeout).
+svc_file_result() {
+    {
+        printf 'LoadState=loaded\nActiveState=%s\nSubState=%s\nNRestarts=%s\nResult=%s\n' "$1" "$2" "$3" "$4"
+        printf 'ActiveEnterTimestampMonotonic=%s\nStateChangeTimestampMonotonic=%s\n' "$SVC_AET" "$SVC_SCT"
+    } > "$SVC_FILE"
+}
+
+# A start-limit hit: systemd gave up after five failed starts in 60 s and
+# OnFailure= started the runner at once; the reason names the Result.
+fresh
+svc_file_result failed failed 5 start-limit-hit
+SVC_ACTIVE=active SVC_SUB=running
+c0="$(svc_calls)"
+run_hb
+check "state file: start-limit-hit, the down line names the Result" "yes" \
+    "$([[ "$OUT" == *'inactive (failed, result start-limit-hit)'* ]] && echo yes || echo no)"
+check "state file: start-limit-hit, the reason recorded" "down service telcoin inactive (failed, result start-limit-hit)" \
+    "$(st last_status) $(st last_reason)"
+check "state file: start-limit-hit, systemctl not called" "$c0" "$(svc_calls)"
+
+# NRestarts rose since the last run: that reason names the Result too.
+fresh
+svc_file active running
+run_hb
+tick
+svc_file_result failed failed 5 start-limit-hit
+run_hb
+check "state file: NRestarts rose to a start-limit hit" \
+    "down service telcoin restarted after a failure (NRestarts 5, result start-limit-hit)" \
+    "$(st last_status) $(st last_reason)"
+
+# Result=success says nothing about a failure: the reason reads as before.
+fresh
+svc_file_result inactive dead 0 success
+run_hb
+check_has "state file: Result=success, inactive (dead)" "$DEAD_LINE" "$OUT"
+check "state file: Result=success, the reason has no result" "down service telcoin inactive (dead)" \
+    "$(st last_status) $(st last_reason)"
+check_lacks "state file: Result=success, no result in the output" "result" "$OUT"
 rm -f "$SVC_FILE"
 
 # --- RPC ------------------------------------------------------------------------
