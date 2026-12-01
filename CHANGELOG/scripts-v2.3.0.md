@@ -49,7 +49,7 @@ and the Node Manager UI stay refused on mainnet.
 | migrate-node-naming | 2.0.1 |
 | update-scripts | 2.2.2 |
 | setup-gateway | 2.4.0 |
-| lib/common (`COMMON_VERSION`) | 2.2.8 |
+| lib/common (`COMMON_VERSION`) | 2.2.10 |
 | lib/gateway (`GATEWAY_VERSION`) | 2.4.0 |
 | telcoin-ui (`UI_VERSION`) | 2.1.4 |
 | install-ui | 2.1.1 |
@@ -223,6 +223,12 @@ release installs with them.
 - New `tn_rpc_default_host KEY`: prints the default advertised RPC name for the base58 BLS public key KEY, `v`, then its first five characters lowercased, then `.telcoin.network` (a key starting `pDmpE` gives `vpdmpe.telcoin.network`), and returns 1 with nothing printed when KEY is not 131 characters long, or 132 starting with `2`, or holds a character outside the base58 alphabet.
   The alphabet is spelled out rather than written as bracket ranges, so the locale cannot widen it.
   setup-node lists it, with `tn_node_info_field` and `tn_node_info_rpc`, in its library check; check-node calls it only when the library has it.
+
+### lib/common 2.2.10
+
+- Pins `tn-p2p-allow-sync` v0.1.3: `TN_P2P_ALLOW_VERSION` moves from v0.1.2 and `TN_P2P_ALLOW_TARBALL_SHA256` to `bb5e28e8e46f7b62ded70e10d02a90e6ac31e168d3b28ae45b6613efd6a15531`, the hash on the tarball's line of the release's signed `SHA256SUMS`.
+  v0.1.3 keeps the keys a swarm with a bad key omits, fails a far-regressed epoch instead of keeping it stale, marks every early exit and bounds the `nft` child, and validates only the snapshot fields the decision reads (tn-p2p-allow-sync #21, #20, #15 and #14).
+  Its `SHA256SUMS.asc` is signed by the key in `lib/release-keys/MavenRain.asc`; `firewall-setup.sh --p2p-committee sync` and `on` install it on a validator that runs v0.1.2.
 
 ### Node Manager UI 2.1.4 and install-ui 2.1.1
 
