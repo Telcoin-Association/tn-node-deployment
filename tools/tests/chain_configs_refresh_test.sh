@@ -21,8 +21,9 @@
 # the right ones reinstalled because their modes were not the install's (on
 # every way the refresh ends), and not when they were in place. Every way back
 # to the menu after the lock releases it before the "Press Enter" prompt.
-# Mainnet (neither a tag nor pins) is refused before any prompt, lock or git;
-# devnet still pulls. The chain-id guard and a cancelled prompt still stop the
+# Mainnet as it shipped before v1.0.0 (neither a tag nor pins, the functions
+# that read them replaced) is refused before any prompt, lock or git; mainnet
+# at v1.0.0 is asked like testnet; devnet still pulls. The chain-id guard and a cancelled prompt still stop the
 # refresh. The menu label.
 #
 #   bash tools/tests/chain_configs_refresh_test.sh
@@ -302,6 +303,15 @@ pmodes() {
     stat -c '%a' -- "${PIN%/*}" "$PIN" "$PIN/genesis.yaml" "$PIN/committee.yaml" "$PIN/parameters.yaml" \
         | tr '\n' ' '
 }
+# UNPIN=1 runs refresh with mainnet as it shipped before v1.0.0, no tag and no
+# pins: the mainnet constants are readonly, so unpin replaces the functions that
+# read them, in a subshell around the menu. Only mainnet runs that way.
+UNPIN=0
+unpin() {
+    tn_chain_configs_tag() { :; }
+    tn_chain_config_pin() { :; }
+    tn_bootstrap_servers_pin() { return 0; }
+}
 # refresh -- menu 13 as main_menu runs it (the lock of an earlier edit released
 # first), stdin from /dev/null; OUT and RC, the events in EV, git's argv, the
 # service-user calls. Counts the prompts reached with the lock held.
@@ -312,7 +322,11 @@ refresh() {
     : > "$REC/git.argv"
     : > "$REC/asuser"
     rm -f "$REC/clone.gap"
-    refresh_chain_configs < /dev/null > "$T/out" 2>&1
+    if [[ $UNPIN == 1 ]]; then
+        ( unpin; refresh_chain_configs ) < /dev/null > "$T/out" 2>&1
+    else
+        refresh_chain_configs < /dev/null > "$T/out" 2>&1
+    fi
     RC=$?
     set +e
     OUT="$(cat "$T/out")"
@@ -807,31 +821,44 @@ enter" "$(ev)"
 check "cancelled: no git" "" "$(argv)"
 check "cancelled: nothing copied, nothing installed" "${before}|no" "$(dsums)|$(exists "$PIN")"
 
-# --- mainnet: neither a tag nor pins: refused before any prompt, lock or git ----------------
+# --- mainnet with neither a tag nor pins (as before v1.0.0): refused before any prompt,
+# lock or git ---------------------------------------------------------------------------------
 node mainnet 731
 checkout
 mkdir -p "$SRC/chain-configs/mainnet"
 cp "$FX"/*.yaml "$SRC/chain-configs/mainnet/"
 nopin
 before="$(dsums)"
+UNPIN=1
 refresh
-check_rc "mainnet: back to the menu, rc 0" 0 "$RC"
-check "mainnet: refused up front" \
+check_rc "mainnet with no pins (as before v1.0.0): back to the menu, rc 0" 0 "$RC"
+check "mainnet with no pins (as before v1.0.0): refused up front" \
     "This script release pins no mainnet chain configs yet, so there is nothing to install. Chain configs unchanged." \
     "$(errors)"
-check_has "mainnet: where the pins come from" \
+check_has "mainnet with no pins (as before v1.0.0): where the pins come from" \
     "  ->  They come with a signed scripts release (update-scripts.sh); run this again after one." "$OUT"
-check "mainnet: no prompt, no lock, no restart: only the Press Enter" "enter" "$(ev)"
-check "mainnet: no git at all" "" "$(argv)"
-check "mainnet: no intro, no restart warning" "no no" \
+check "mainnet with no pins (as before v1.0.0): no prompt, no lock, no restart: only the Press Enter" "enter" "$(ev)"
+check "mainnet with no pins (as before v1.0.0): no git at all" "" "$(argv)"
+check "mainnet with no pins (as before v1.0.0): no intro, no restart warning" "no no" \
     "$(has "$OUT" "This copies") $(has "$OUT" "will be restarted")"
-check "mainnet: nothing copied, nothing installed" "${before}|no" "$(dsums)|$(exists "$(tn_chain_configs_dir mainnet)")"
-check "mainnet: no nothing-to-refresh shortcut" no "$(has "$OUT" "Nothing to refresh")"
+check "mainnet with no pins (as before v1.0.0): nothing copied, nothing installed" "${before}|no" \
+    "$(dsums)|$(exists "$(tn_chain_configs_dir mainnet)")"
+check "mainnet with no pins (as before v1.0.0): no nothing-to-refresh shortcut" no "$(has "$OUT" "Nothing to refresh")"
 rm -rf "$SRC"
 refresh
-check "mainnet, no checkout: the same refusal, no prompt, no git" \
+UNPIN=0
+check "mainnet with no pins (as before v1.0.0), no checkout: the same refusal, no prompt, no git" \
     "This script release pins no mainnet chain configs yet, so there is nothing to install. Chain configs unchanged.|enter|" \
     "$(errors)|$(ev)|$(argv)"
+# Mainnet at v1.0.0 is not refused up front: the intro names the tag, then the question.
+checkout
+CONFIRM_RC=1
+refresh
+CONFIRM_RC=0
+check "mainnet at v1.0.0: no refusal, the intro names the tag" "|yes" \
+    "$(errors)|$(has "$OUT" "committee and parameters at v1.0.0) in your node data directory.")"
+check "mainnet at v1.0.0, cancelled: asked only, no git, nothing copied" "${ASK}
+enter||${before}" "$(ev)|$(argv)|$(dsums)"
 
 # --- devnet: still pulls the checkout ------------------------------------------------------
 node devnet 32285

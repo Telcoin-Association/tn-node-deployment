@@ -71,26 +71,29 @@ add callers.
 
 ## The mainnet switch
 
-`readonly TN_MAINNET_ENABLED=0` in `lib/common.sh` keeps mainnet out of every setup path:
-option 2 of the interactive network menu (`select_network`), `--network mainnet` in a
+`readonly TN_MAINNET_ENABLED` in `lib/common.sh` decides whether mainnet is offered in every
+setup path: option 2 of the interactive network menu (`select_network`), `--network mainnet` in a
 setup-node `--json` run, and a Node Manager UI setup on mainnet (the helper asks
-`tn_mainnet_enabled`, and an older library without that function refuses too). Each refuses
+`tn_mainnet_enabled`, and an older library without that function refuses too). At 0 each refuses
 before anything on the host changes. `ui/server.py` `TN_MAINNET_ENABLED` and
 `ui/static/index.html` `const SETUP_MAINNET_ENABLED` mirror it, and `ui/test_mainnet_flag.py`
-fails unless the three agree. The launch release flips all three in one change, together with
+fails unless the three agree. All three are 1 on main, flipped in one change together with
 the mainnet chain-config tag and pins (`MAINNET_CHAIN_CONFIGS_TAG`, `tn_chain_config_pin`),
 `MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MIN_SOURCE_VERSION_MAINNET` and, in `lib/gateway.sh`,
-`GW_MAINNET_IMAGE_PIN` with `GW_MAINNET_PIN_RELEASE`. `ui/test_mainnet_flag.py` fails when the
-flag is 1 and any of them is empty (presence only; `tools/check-gateway-pin.sh` checks the
-gateway pin against the signed release). The bootstrap-servers pin is required because
-`chain-configs/mainnet/bootstrap_servers.yaml` exists upstream, so the launch tag carries it and
-`tn_chain_configs_from_tag` refuses a mainnet install without the pin. Before that release, run
-the launch tarball's binary through `tn_release_version_ok "$(telcoin-network --version)" mainnet <tag>`
-and the image through `tn_docker_image_network_ok mainnet <image@sha256:...>`: the node always
+`GW_MAINNET_IMAGE_PIN` with `GW_MAINNET_PIN_RELEASE`, all from telcoin-network `v1.0.0`, the
+first mainnet release; the released `scripts-v2.2.0` still has 0 and no mainnet pins.
+`ui/test_mainnet_flag.py` fails when the flag is 1 and any of them is empty (presence only;
+`tools/check-gateway-pin.sh` checks the gateway pin against the signed release). The
+bootstrap-servers pin is required because
+`chain-configs/mainnet/bootstrap_servers.yaml` exists upstream, so the `v1.0.0` tag carries it and
+`tn_chain_configs_from_tag` refuses a mainnet install without the pin. Before moving these pins
+to a later release, run its tarball's binary through `tn_release_version_ok "$(telcoin-network --version)" mainnet <tag>`
+and its image through `tn_docker_image_network_ok mainnet <image@sha256:...>`: the node always
 prints `Build Features: `, empty on a feature-free build, and `tools/tests/release_fetch_test.sh`
 carries that form.
 
 A second switch, `readonly TN_MAINNET_KEYGEN_ENABLED=1` (`tn_mainnet_keygen_enabled`), opens one mainnet path while `TN_MAINNET_ENABLED` is 0: `setup-node.sh --json --phase=keygen --network mainnet`, because validators generate their keys and proofs of possession before the genesis that is built from their `node-info.yaml` files.
+It matters only while the first switch is 0 (the released `scripts-v2.2.0` has that switch at 0 and no second switch, so it refuses the mainnet keygen too); with the first switch at 1, as on main, `setup_mainnet_keygen_only` never matches and a mainnet keygen is an ordinary keygen of the full install path, with every install method.
 setup-node's `setup_mainnet_keygen_only` names that run (`--json`, keygen, mainnet, the first switch 0, the second 1), and only it passes `json_set_network`.
 `json_check_install_flags` then takes `--install-method existing --binary-path` only, because no mainnet release, image or source tag can be verified before genesis; the other methods are refused with a message that names this way.
 `check_binary_mainnet` refuses a binary whose `--version` lists any build feature (`tn_release_version_ok ... mainnet`); it runs again in `_preflight_existing` on every mainnet existing install.
@@ -108,7 +111,7 @@ Over keys that already exist (an interactive overwrite, which the keytool refuse
 A `--json` keygen over `node-keys/` stops in `run_json_mode` before the lock and before any write (`setup_keygen_keys_refuse`, asked again in `step_generate_keys` under the lock), because `step_create_infrastructure` would otherwise rewrite `NETWORK`, `INSTALL_METHOD` and `DATA_DIR` first.
 It compares the keys with the run: a `NETWORK` record for another network, or a `node-info.yaml` whose `execution_address` is not `--address` (case aside), each get their own refusal with the way out (before genesis, a new keygen after removing `node-keys/` and `node-info.yaml`, since `prepare-stake.sh --rotate-address` needs a chain); so does a `node-info.yaml` that is a symbolic link or a file with no `0x`-and-40-hex `execution_address`, on every network, since `--rotate-address` reads that address first; only the same address and network, or keys with no record, get `setup_keys_found`'s "all in place".
 `tn_keys_network_ok`'s refusal names the `NETWORK` record, not keys: a failed or stopped mainnet keygen keeps the record (the safe direction) without keys.
-So a finalize of the launch release must get the chain configs itself (this finalize only searches for them, so a mainnet finalize would need `--genesis-dir`), and it keeps `INSTALL_METHOD=existing`.
+So the finalize of such a host, run with the first switch at 1, gets the chain configs itself (`finalize_chain_configs`, below), and it keeps `INSTALL_METHOD=existing`.
 `tools/tests/mainnet_keygen_test.sh` covers both switches.
 
 Each network has its own image package, and the channel follows the release tag: mainnet
@@ -149,7 +152,8 @@ calls it too.
 ## Chain configs
 
 Setup and edit-config's menu 13 read `genesis.yaml`, `committee.yaml` and `parameters.yaml` from
-the telcoin-network tag the script release pins (`TESTNET_CHAIN_CONFIGS_TAG`), never from a
+the telcoin-network tag the script release pins (`TESTNET_CHAIN_CONFIGS_TAG`,
+`MAINNET_CHAIN_CONFIGS_TAG`), never from a
 branch: the default branch moves on, and its files stop matching the pins (on 2026-11-14 its
 testnet `committee.yaml` did, and fresh testnet installs failed at keygen).
 `tn_chain_configs_from_tag` fetches the tag into `refs/tn-remote-tags/<tag>` of the checkout in
@@ -167,7 +171,8 @@ a pull to the testnet or mainnet path; devnet, which has no pins, still pulls.
   keeps them in that file; a tag that carries the file with no pin, or a pin with a tag that does
   not, is refused. With a pin, setup gives the file to a node that has no peers map
   (`setup_default_bootstrap_peers`), because the scripts start the node without `--chain`, the only
-  way the node reads it. Mainnet has no such pin until its file holds the real servers.
+  way the node reads it. `MAINNET_BOOTSTRAP_SERVERS_SHA256` is the sha256 of
+  `chain-configs/mainnet/bootstrap_servers.yaml` at `v1.0.0`, which carries the file.
 - A pin may list several hashes, space-separated; any of them passes
   (`tn_chain_config_pin_ok`), and the first is the file at the tag. `TESTNET_COMMITTEE_SHA256`
   lists the `committee.yaml` of `v0.16.0-adiri`, which names the five bootstrap servers, and the
@@ -175,8 +180,11 @@ a pull to the testnet or mainnet path; devnet, which has no pins, still pulls.
   `v0.16.0-adiri`: a node these scripts start has no `--chain` and dials only the bootstrap
   servers its data dir's `committee.yaml` names. Compare a hash with a pin through
   `tn_chain_config_pin_ok`, never with `==`.
-- Mainnet has neither a tag nor pins until the genesis ceremony, so a mainnet install stops at the
-  chain-config check and menu 13 refuses mainnet before any prompt (see "The mainnet switch").
+- `MAINNET_CHAIN_CONFIGS_TAG` is `v1.0.0`, the first mainnet release, and the three
+  `MAINNET_*_SHA256` pins hold one hash each, of the files at that tag; there is no mainnet fixture
+  directory in `tools/tests/genesis.d/`. In `scripts-v2.2.0` mainnet has neither a tag nor pins,
+  so a mainnet install there stops at the chain-config check and menu 13 refuses mainnet before
+  any prompt.
 - Menu 13 asks the library's own checks and clone (`_tn_chain_configs_dest_ok`,
   `_tn_chain_configs_clone_target`, `_tn_chain_configs_clone`) in the order
   `ensure_chain_configs_available` runs them, so setup and the menu refuse the same cases.
@@ -619,8 +627,9 @@ validator side. Rules:
   form or one without such a tag. Set a pin and its release together in a `chore` commit of a
   scripts release; `tools/check-gateway-pin.sh` must pass. From `scripts-v2.2.0` the testnet
   pin is set (the image of the signed `v0.18.0-adiri` release; the line is in `lib/gateway.sh`)
-  and the mainnet pin is empty, so a mainnet enable refuses ("this scripts release pins no
-  worker-gateway image for mainnet yet").
+  and the mainnet pin is empty, so a mainnet enable there refuses ("this scripts release pins no
+  worker-gateway image for mainnet yet"). On main the mainnet pin is set too: the image of the
+  signed `v1.0.0` release.
 - The unit never pulls (`--pull=never`): `gw_image_ensure` pulls by digest before anything is
   written, and `gw_image_probe` needs every flag of `GW_REQUIRED_FLAGS` in the image's `--help`,
   so a flag added to the unit goes into that list too.
@@ -1374,8 +1383,8 @@ into a pass. The jobs:
   `tools/check-gateway-pin.sh` on every `scripts-v*` tag and every push to main, and on a pull
   request that changes `lib/gateway.sh`, `lib/common.sh`, `lib/release-keys/`, the tool, `ci.yml`,
   `publish-installer.yml`, `MANIFEST`, `MANIFEST.asc` or `RELEASE`; with both pins empty it
-  downloads nothing and passes, and with the testnet pin set, as from `scripts-v2.2.0`, it
-  downloads that release's signed files and checks the pin against them.
+  downloads nothing and passes, and for each pin that is set (testnet from `scripts-v2.2.0`, and
+  mainnet too on main) it downloads that release's signed files and checks the pin against them.
 - `ui-tests` ("Node Manager UI tests"): on Python 3.10, installs `ui/requirements.txt` and
   `ui/tests/requirements-dev.txt` with `--require-hashes`, runs `python -m pytest -q ui` (there
   is no unittest fallback), then the three UI shell tests under bash 5. As the runner user,

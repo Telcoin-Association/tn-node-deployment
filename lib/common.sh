@@ -33,14 +33,14 @@ readonly MAINNET_EXPLORER="https://telscan.io"
 # Mainnet is offered only when this is 1: option 2 of the interactive network
 # menu (select_network), --network mainnet in a setup-node --json run, and a
 # Node Manager UI setup on mainnet (the UI helper asks tn_mainnet_enabled). At
-# 0 each of them refuses before anything on the host changes. It is flipped to 1
-# at launch, in the same release that pins the mainnet chain configs
+# 0 each of them refuses before anything on the host changes. It was flipped to 1
+# for the launch, in the same change that pins the mainnet chain configs
 # (tn_chain_config_pin), the mainnet bootstrap servers
 # (MAINNET_BOOTSTRAP_SERVERS_SHA256) and the worker gateway (lib/gateway.sh
 # GW_MAINNET_IMAGE_PIN with GW_MAINNET_PIN_RELEASE), and sets
-# MIN_SOURCE_VERSION_MAINNET. ui/test_mainnet_flag.py fails when this is 1 and
-# any of them is empty.
-readonly TN_MAINNET_ENABLED=0
+# MIN_SOURCE_VERSION_MAINNET, all from telcoin-network v1.0.0.
+# ui/test_mainnet_flag.py fails when this is 1 and any of them is empty.
+readonly TN_MAINNET_ENABLED=1
 
 # tn_mainnet_enabled -- rc 0 when this script release offers mainnet
 # (TN_MAINNET_ENABLED is 1), rc 1 otherwise.
@@ -129,7 +129,7 @@ readonly DEFAULT_WORKER_PORT="49594"
 readonly DEFAULT_RPC_PORT="8545"
 # network-gated: the comment names the testnet fleet; 9101 is the default on every network
 readonly DEFAULT_METRICS_PORT="9101"   # node loopback Prometheus endpoint (matches the adiri fleet)
-readonly COMMON_VERSION="2.2.11"
+readonly COMMON_VERSION="2.2.12"
 
 # The operator runbook, for any message that should point operators at it.
 readonly TN_OPERATOR_GUIDE_URL="https://github.com/Telcoin-Association/tn-node-deployment/blob/main/OPERATOR.md"
@@ -184,7 +184,7 @@ readonly NETWORK_TAG_SUFFIX_MAINNET=""
 # all three. main and custom refs stay available in the picker.
 # Bump this when the Telcoin team retires a baseline.
 readonly MIN_SOURCE_VERSION_TESTNET="0.13.0"
-readonly MIN_SOURCE_VERSION_MAINNET=""  # mainnet not launched; no minimum yet
+readonly MIN_SOURCE_VERSION_MAINNET="1.0.0"  # v1.0.0, the first mainnet release
 
 # -----------------------------------------------------------------------------
 # COLOURS
@@ -8059,18 +8059,19 @@ tn_host_baseline_status() {
 # the servers, unchanged, into the binary). A node these scripts start has no
 # --chain, so it dials the servers its data dir's committee.yaml names: new
 # installs keep the file at the tag.
-# Mainnet: the tag and the hashes are empty until the genesis ceremony
-# publishes the files and a signed script release carries both; while the tag
-# is empty nothing is fetched, and while any hash is empty a mainnet install or
-# refresh refuses (tn_chain_configs_check). Devnet has neither.
+# Mainnet: chain-configs/mainnet in the telcoin-network repository at
+# MAINNET_CHAIN_CONFIGS_TAG, the tag of v1.0.0, the first mainnet release; one
+# hash per file. An empty tag would fetch nothing, and an empty hash would make
+# a mainnet install or refresh refuse (tn_chain_configs_check). Devnet has
+# neither.
 readonly TESTNET_CHAIN_CONFIGS_TAG="v0.16.0-adiri"  # network-gated: testnet constant: the tag of the testnet chain-config pins
 readonly TESTNET_GENESIS_SHA256="670c94e3816686bd4da5aedbfa994d4f362452eaf2552b2757f05226608188c2"
 readonly TESTNET_COMMITTEE_SHA256="009b6d7b568f7d04734b657080d55621eed70f68ecefe1284dd8cdd0f42f15ce 886f016b6ce8970f3019ec8f48c0847cf113950b6dc7a7d950e3be4aac50cd1f"
 readonly TESTNET_PARAMETERS_SHA256="7c6a44712faef1dc47dbc5b4f21f62d1eeabf1f0d54d2cb600ad6c65d4eda091"
-readonly MAINNET_CHAIN_CONFIGS_TAG=""
-readonly MAINNET_GENESIS_SHA256=""
-readonly MAINNET_COMMITTEE_SHA256=""
-readonly MAINNET_PARAMETERS_SHA256=""
+readonly MAINNET_CHAIN_CONFIGS_TAG="v1.0.0"
+readonly MAINNET_GENESIS_SHA256="68a48905036da787ed2519216ee0eca564b939355ab4db60d07aa8e4a1289612"
+readonly MAINNET_COMMITTEE_SHA256="9c23d791b924f99f451133521ebf90ed2596e472cfc574114c33256ba92049e7"
+readonly MAINNET_PARAMETERS_SHA256="ef669af21abaf85ef0e91d966e8f6c8d88632d6f60a59ea31503a3067bc2595b"
 # The bootstrap servers: chain-configs/<network>/bootstrap_servers.yaml at the
 # network's chain-config tag. telcoin-network #1848 moved the servers out of
 # committee.yaml (which keeps "bootstrap_servers: {}") into that file, which the
@@ -8085,13 +8086,11 @@ readonly MAINNET_PARAMETERS_SHA256=""
 # is read and nothing changes. Moving the tag past #1848 sets it in the same
 # change, from
 #   git show <tag>:chain-configs/testnet/bootstrap_servers.yaml | sha256sum
-# Mainnet: empty until the genesis ceremony (the file upstream holds a
-# placeholder set until then). The release that flips TN_MAINNET_ENABLED sets
-# it, when the mainnet tag carries the file, from
+# Mainnet: the file at MAINNET_CHAIN_CONFIGS_TAG, which carries it, from
 #   git show <tag>:chain-configs/mainnet/bootstrap_servers.yaml | sha256sum
 # A mainnet tag that carries the file while this pin is empty is refused.
 readonly TESTNET_BOOTSTRAP_SERVERS_SHA256=""
-readonly MAINNET_BOOTSTRAP_SERVERS_SHA256=""
+readonly MAINNET_BOOTSTRAP_SERVERS_SHA256="0a91877fe8ab695e7143bfa0a15c3b4e21bdb2f757cc840e55b71e7e96e7c1bd"
 
 # tn_chain_config_pin NETWORK FILE -- the pinned sha256 of FILE (genesis.yaml,
 # committee.yaml or parameters.yaml) for NETWORK: one hash, or several
@@ -8124,9 +8123,8 @@ tn_chain_config_pin_ok() {
 # tn_bootstrap_servers_pin NETWORK -- the pinned sha256 of bootstrap_servers.yaml
 # at NETWORK's chain-config tag (TESTNET_BOOTSTRAP_SERVERS_SHA256,
 # MAINNET_BOOTSTRAP_SERVERS_SHA256). rc 0 on testnet and mainnet, printing the
-# pin, or nothing while the network's tag carries no such file (on mainnet:
-# until the genesis ceremony sets it); rc 1 on devnet and any other network,
-# whose bootstrap_servers.yaml is never read.
+# pin, or nothing while the network's tag carries no such file; rc 1 on devnet
+# and any other network, whose bootstrap_servers.yaml is never read.
 tn_bootstrap_servers_pin() {
     case "${1:-}" in
         testnet) [[ -z "$TESTNET_BOOTSTRAP_SERVERS_SHA256" ]] || printf '%s\n' "$TESTNET_BOOTSTRAP_SERVERS_SHA256" ;;
@@ -8222,7 +8220,7 @@ tn_chain_configs_check() {
 
 # tn_chain_configs_tag NETWORK -- print the telcoin-network tag NETWORK's
 # chain-config pins come from: TESTNET_CHAIN_CONFIGS_TAG on testnet,
-# MAINNET_CHAIN_CONFIGS_TAG on mainnet (empty until the genesis ceremony).
+# MAINNET_CHAIN_CONFIGS_TAG on mainnet.
 # Prints nothing for an empty tag, devnet or any other network. rc 0.
 tn_chain_configs_tag() {
     local tag=""

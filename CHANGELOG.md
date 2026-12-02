@@ -7,6 +7,33 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### Mainnet switched on with the pins of telcoin-network v1.0.0, December 2026 -- lib/common 2.2.12, lib/gateway 2.4.1, Node Manager UI 2.1.5
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). `lib/common.sh` pins the mainnet chain
+configs of telcoin-network `v1.0.0`, the first mainnet release: `MAINNET_CHAIN_CONFIGS_TAG` is
+`v1.0.0`, the three `MAINNET_*_SHA256` pins hold one sha256 each, of the mainnet `genesis.yaml`,
+`committee.yaml` and `parameters.yaml` in `chain-configs/mainnet` at that tag,
+`MAINNET_BOOTSTRAP_SERVERS_SHA256` holds that of `bootstrap_servers.yaml` there, and
+`MIN_SOURCE_VERSION_MAINNET` is `1.0.0`. `lib/gateway.sh` pins the mainnet worker-gateway image of
+that release, `GW_MAINNET_IMAGE_PIN`
+`ghcr.io/telcoin-association/tn-worker-gateway@sha256:0acca824b63816ca0bef75a34a0d840765211202f559b1990bfa2e8af240610a`
+with `GW_MAINNET_PIN_RELEASE` `v1.0.0`; `tools/check-gateway-pin.sh` passes for both pins.
+The switch is flipped in all three places, `TN_MAINNET_ENABLED=1` in `lib/common.sh`,
+`TN_MAINNET_ENABLED = True` in `ui/server.py` and `SETUP_MAINNET_ENABLED = true` in
+`ui/static/index.html`, so option 2 of the network menu, `--json --network mainnet` and the UI's
+setup wizard set up mainnet, and finalize, the interactive install, the worker gateway and the Node
+Manager UI are no longer refused there. A mainnet keygen is an ordinary keygen with every install
+method; `TN_MAINNET_KEYGEN_ENABLED` matters only while `TN_MAINNET_ENABLED` is 0. Setup, finalize
+and edit-config's menu 13 fetch the mainnet chain configs at `v1.0.0` and check them against the
+pins, a mainnet node given no `--bootstrap-peers` map gets the pinned `bootstrap_servers.yaml`, a
+mainnet release install checks the release's chain-config lines against the pins, a mainnet Docker
+install or image change is no longer refused for want of pins, and a mainnet ref older than
+`v1.0.0` is refused. The binary of the `v1.0.0` release tarball passes `tn_release_version_ok` for
+mainnet `v1.0.0`, and the image
+`ghcr.io/telcoin-association/tn-mainnet@sha256:e9999772de1280988db1720ec9731aaa03a8af19b75ab8459fc20daecdb0a1f4`
+passes `tn_docker_image_network_ok mainnet`. Hosts on `scripts-v2.2.0` keep mainnet off, with no
+mainnet pins, until the next scripts release is cut.
+
 ### Restart safety in update-node and an alert on a failed start, December 2026 -- update-node 2.2.0, lib/common 2.2.11, lib/alerts 2.1.1, lib/tn-heartbeat 2.2.1
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). update-node.sh no longer leaves the node

@@ -153,7 +153,8 @@ tn_write_root_file() {
     cat > "$1.ht-tmp" && mv -f "$1.ht-tmp" "$1"
 }
 # tn_mainnet_enabled answers TN_TEST_MAINNET_RC when a case sets it, else the
-# library's own answer (rc 1 while TN_MAINNET_ENABLED is 0).
+# library's own answer (rc 0 in this release, where TN_MAINNET_ENABLED is 1; rc 1
+# in the switch 0 copy the mainnet cases build, where it is 0).
 if [[ -n "${TN_TEST_MAINNET_RC:-}" ]]; then
     tn_mainnet_enabled() { return "$TN_TEST_MAINNET_RC"; }
 fi
@@ -813,13 +814,29 @@ check_has "the 10-byte mainnet passphrase is what is refused" \
     "$(trace setup-keygen < "$T/pass-short")"
 unset TN_TEST_MAINNET_RC; export TN_SETUP_NETWORK=testnet
 # Mainnet only when the engine library offers it (tn_mainnet_enabled): refused
-# by the library's own answer (TN_MAINNET_ENABLED is 0 in this release), when the
-# function returns 1, and when the library has no such function (rc 127).
+# by the library's own answer at 0, when the function returns 1, and when the
+# library has no such function (rc 127). This release ships TN_MAINNET_ENABLED=1,
+# so the first case runs the switch 0 copy: the wrapper above over a copy of the
+# library with the constant at 0 ($T/lib0-src), standing for the releases before
+# the launch.
 export TN_SETUP_NETWORK=mainnet TN_SETUP_INSTALL_METHOD=release TN_SETUP_BUILD_REF=v1.0.0
 printf 'a good mainnet passphrase\n' > "$T/pass-main"
+mkdir -p "$T/lib0"
+cp -R "${TEST_DIR}/../../lib" "$T/lib0-src"
+sed 's/^readonly TN_MAINNET_ENABLED=1$/readonly TN_MAINNET_ENABLED=0/' "${TEST_DIR}/../../lib/common.sh" > "$T/lib0-src/common.sh"
+{ printf 'source "%s"\n' "$T/lib0-src/common.sh"; sed 1d "$T/lib/common.sh"; } > "$T/lib0/common.sh"
+check "the switch 0 copy sets TN_MAINNET_ENABLED=0" "yes" \
+    "$(grep -qx 'readonly TN_MAINNET_ENABLED=0' "$T/lib0-src/common.sh" && echo yes)"
+HELPER_LIB="$T/lib0/common.sh"
+refused "switch 0 copy: mainnet setup-keygen refused while TN_MAINNET_ENABLED is 0" setup-keygen < "$T/pass-main"
+check_has "switch 0 copy: the mainnet refusal names the library constant" \
+    "mainnet is not enabled in this script release (TN_MAINNET_ENABLED in ${T}/lib0/common.sh); nothing was changed" \
+    "$(trace setup-keygen < "$T/pass-main")"
+HELPER_LIB="$T/lib/common.sh"
 MAINNET_OFF="mainnet is not enabled in this script release (TN_MAINNET_ENABLED in ${HELPER_LIB}); nothing was changed"
-refused "mainnet setup-keygen refused while TN_MAINNET_ENABLED is 0" setup-keygen < "$T/pass-main"
-check_has "the mainnet refusal names the library constant" "$MAINNET_OFF" "$(trace setup-keygen < "$T/pass-main")"
+t="$(trace setup-keygen < "$T/pass-main")"
+check_has "mainnet setup-keygen runs setup-node.sh by the shipped library's own answer (TN_MAINNET_ENABLED is 1)" \
+    "setup-node [--json] [--phase=keygen] [--network] [mainnet] [--install-method] [release] [--release-tag] [v1.0.0] [--log-target] [journal] [--passphrase-stdin]" "$t"
 export TN_TEST_MAINNET_RC=1
 refused "mainnet setup-keygen refused when tn_mainnet_enabled returns 1" setup-keygen < "$T/pass-main"
 check_has "tn_mainnet_enabled rc 1: the refusal names the constant" "$MAINNET_OFF" "$(trace setup-keygen < "$T/pass-main")"

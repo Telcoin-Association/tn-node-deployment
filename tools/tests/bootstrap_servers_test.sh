@@ -8,9 +8,9 @@
 #   the pin        TESTNET_BOOTSTRAP_SERVERS_SHA256 is empty while the pinned
 #                  tag keeps the servers in committee.yaml, and the fixture
 #                  files of that tag (genesis.d/testnet) have no such file;
-#                  MAINNET_BOOTSTRAP_SERVERS_SHA256 is empty until the genesis
-#                  ceremony and its arm mirrors testnet's; devnet has no pin
-#                  and its file is never read;
+#                  MAINNET_BOOTSTRAP_SERVERS_SHA256 is one sha256, of the file
+#                  at mainnet's tag v1.0.0, and its arm mirrors testnet's;
+#                  devnet has no pin and its file is never read;
 #   the fetch      tn_chain_configs_from_tag with no pin installs the three
 #                  files exactly as before and refuses a tag that carries the
 #                  file; with a pin it reads, checks and installs the file with
@@ -23,12 +23,15 @@
 #                  and puts --bootstrap-peers "$(cat ...)" on the start line; a
 #                  missing, changed, unreadable or rejected file stops setup
 #                  before the copy; --bootstrap-peers, a map the host recorded
-#                  and mainnet (no pin yet) get no default; with no pin nothing
-#                  changes.
+#                  and mainnet with no pin (as before v1.0.0) get no default;
+#                  mainnet with its v1.0.0 pin refuses a file without it; with
+#                  no pin nothing changes.
 #
-# The pin is tn_bootstrap_servers_pin, replaced after the cases of the real
-# (empty) one by a function that prints BS_PIN for testnet and BS_PIN_MAINNET
-# for mainnet. git is a stand-in
+# The pin is tn_bootstrap_servers_pin, replaced after the cases of the real one
+# (empty on testnet) by a function that prints BS_PIN for testnet and
+# BS_PIN_MAINNET for mainnet; mainnet with no tag and no pins, as it shipped
+# before v1.0.0, is the readonly constants' readers replaced in a subshell
+# (UNPIN). git is a stand-in
 # that records argv and serves the files of BS_BLOBS as the tag's
 # chain-configs/testnet. A copy of setup-node.sh without its last line
 # (main "$@") is sourced at the top level; the root writers write as this
@@ -162,9 +165,18 @@ listing() { ls -A "$1" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//';
 # ft -- tn_chain_configs_from_tag on $T/src in a subshell: FT_RC, FT_OUT (stdout,
 # stderr and the progress lines).
 pf() { printf '%s|%s\n' "$1" "$2" >> "$REC/pf"; }
+# UNPIN=1 runs ft with mainnet's tag and chain-config pins empty, as before v1.0.0:
+# the constants are readonly, so unpin replaces their readers inside ft's subshell.
+# Only mainnet runs that way.
+UNPIN=0
+unpin() {
+    [[ $UNPIN == 1 ]] || return 0
+    tn_chain_configs_tag() { :; }
+    tn_chain_config_pin() { :; }
+}
 ft() {
     local rc=0
-    ( tn_chain_configs_from_tag "$T/src" "${1:-testnet}" pf; printf 'returned %s\n' "$?" ) > "$T/out" 2>&1 || rc=$?
+    ( unpin; tn_chain_configs_from_tag "$T/src" "${1:-testnet}" pf; printf 'returned %s\n' "$?" ) > "$T/out" 2>&1 || rc=$?
     FT_RC="$(sed -n 's/^returned //p' "$T/out")"
     [[ -n "$FT_RC" ]] || FT_RC="exit $rc"
     FT_OUT="$(grep -v '^returned ' "$T/out"; cat "$REC/pf" 2>/dev/null)"
@@ -209,20 +221,27 @@ check "pin: the fixture files of ${TAG} carry no bootstrap_servers.yaml" no \
 rc=0; out="$(tn_bootstrap_servers_pin testnet)" || rc=$?
 check "pin: testnet, nothing pinned (rc 0)" "0 " "$rc $out"
 rc=0; out="$(tn_bootstrap_servers_pin mainnet)" || rc=$?
-check "pin: mainnet, nothing pinned until the ceremony (rc 0)" "0 " "$rc $out"
+check "pin: mainnet prints its v1.0.0 pin (rc 0)" "0 ${MAINNET_BOOTSTRAP_SERVERS_SHA256}" "$rc $out"
 for n in devnet garbage ""; do
     rc=0; out="$(tn_bootstrap_servers_pin "$n")" || rc=$?
     check "pin: '${n}' is never read (rc 1)" "1 " "$rc $out"
 done
-check "pin: the mainnet pin is empty until the genesis ceremony" "" "$MAINNET_BOOTSTRAP_SERVERS_SHA256"
+check "pin: the mainnet pin is one sha256 (v1.0.0)" yes \
+    "$([[ ${#MAINNET_BOOTSTRAP_SERVERS_SHA256} == 64 && "$MAINNET_BOOTSTRAP_SERVERS_SHA256" != *[!0-9a-f]* ]] && echo yes || echo no)"
 check "files: testnet, nothing pinned: the three" "genesis.yaml committee.yaml parameters.yaml" \
     "$(_tn_chain_configs_files testnet | tr '\n' ' ' | sed 's/ $//')"
-check "files: mainnet, nothing pinned: the three" "genesis.yaml committee.yaml parameters.yaml" \
+check "files: mainnet, pinned at v1.0.0: four" "genesis.yaml committee.yaml parameters.yaml bootstrap_servers.yaml" \
     "$(_tn_chain_configs_files mainnet | tr '\n' ' ' | sed 's/ $//')"
 mkdir -p "$T/junk"
 printf 'not the servers\n' > "$T/junk/bootstrap_servers.yaml"
 rc=0; tn_bootstrap_servers_check "$T/junk" testnet pf || rc=$?
 check_rc "check: nothing pinned, nothing to check" 0 "$rc"
+: > "$REC/pf"
+rc=0; tn_bootstrap_servers_check "$T/junk" mainnet pf || rc=$?
+JUNK_SHA="$(sha256sum < "$T/junk/bootstrap_servers.yaml")"
+check "check: mainnet at v1.0.0, another file: refused (rc 1), both hashes named" \
+    "1 warn|${T}/junk/bootstrap_servers.yaml: sha256 ${JUNK_SHA%% *}, expected ${MAINNET_BOOTSTRAP_SERVERS_SHA256} (mainnet)." \
+    "$rc $(cat "$REC/pf")"
 
 # ---- the fetch as shipped: no pin -----------------------------------------------------
 reset; blobs
@@ -332,12 +351,15 @@ reset; blobs "$T/in/bs.yaml"; mkdir -p "$D/bootstrap_servers.yaml"
 ft
 check "pin: a directory in the file's place is refused before any git (rc 2)" "2|" "$FT_RC|$(verbs)"
 check "pin: staging is empty" "" "$(listing "$T/stg")"
-# Mainnet: no tag, and no bootstrap servers file is ever asked for.
+# Mainnet as it shipped before v1.0.0: no tag, and no bootstrap servers file is ever
+# asked for (BS_PIN_MAINNET is empty here).
 reset; blobs "$T/in/bs.yaml"
+UNPIN=1
 ft mainnet
-check "mainnet: refused as before, no git" "1|" "$FT_RC|$(verbs)"
+UNPIN=0
+check "mainnet with no tag (as before v1.0.0): refused, no git" "1|" "$FT_RC|$(verbs)"
 rc=0; tn_bootstrap_servers_check "$T/junk" mainnet pf || rc=$?
-check_rc "mainnet: nothing to check" 0 "$rc"
+check_rc "mainnet with no pin (as before v1.0.0): nothing to check" 0 "$rc"
 
 # ---- setup with a pin -------------------------------------------------------------------------
 # A new node with no map: the copy beside the chain configs becomes its map.
@@ -421,11 +443,22 @@ readback() { CONFIG_DIR="$CFG" peers_read_back; }
 sn readback write_from_bs prepare
 check "setup, pin, a --json finalize after a keygen with a map: kept" "0 yes no" \
     "$SN_RC $(cmp -s "$T/in/own.yaml" "$CFG/bootstrap-peers.yaml" && echo yes || echo no) $(has "$SN_OUT" "Bootstrap peers: the testnet")"
-# Mainnet gets no default, whatever the directory holds.
+# Mainnet with no pin (BS_PIN_MAINNET is empty here, as before v1.0.0) gets no default,
+# whatever the directory holds.
 reset; gd "$T/in/bs.yaml"
 rc=0
 # shellcheck disable=SC2034  # read by setup_default_bootstrap_peers
 ( set +u; CONFIG_DIR="$CFG"; NETWORK=mainnet; setup_default_bootstrap_peers "$T/gd"; printf 'SRC=%s\n' "$BOOTSTRAP_PEERS_SRC" ) > "$T/out" 2>&1 || rc=$?
-check "setup, mainnet: no default, no message" "0 SRC=" "$rc $(cat "$T/out")"
+check "setup, mainnet with no pin (as before v1.0.0): no default, no message" "0 SRC=" "$rc $(cat "$T/out")"
+# Mainnet with the pin it ships (the arm as lib/common.sh has it): a file beside the
+# chain configs that is not the one at v1.0.0 stops setup.
+reset; gd "$T/in/bs.yaml"
+rc=0
+# shellcheck disable=SC2034  # read by setup_default_bootstrap_peers
+( set +u; CONFIG_DIR="$CFG"; NETWORK=mainnet
+  tn_bootstrap_servers_pin() { printf '%s\n' "$MAINNET_BOOTSTRAP_SERVERS_SHA256"; }
+  setup_default_bootstrap_peers "$T/gd"; printf 'SRC=%s\n' "$BOOTSTRAP_PEERS_SRC" ) > "$T/out" 2>&1 || rc=$?
+check "setup, mainnet at v1.0.0, another file: stops (rc 1), the refusal names the tag" "1 yes" \
+    "$rc $(has "$(cat "$T/out")" "The mainnet chain configs at v1.0.0 keep the bootstrap servers in bootstrap_servers.yaml, not in committee.yaml, and ${T}/gd has no pinned copy of it (see above).")"
 
 finish

@@ -175,8 +175,15 @@ class HostAuditCardTest(unittest.TestCase):
 
 class SetupWizardTest(unittest.TestCase):
 
-    def test_mainnet_selection_stays_off_until_the_mainnet_release(self):
-        self.assertIn("const SETUP_MAINNET_ENABLED = false;", page())
+    def test_mainnet_selection_is_on_in_this_release(self):
+        self.assertIn("const SETUP_MAINNET_ENABLED = true;", page())
+        body = function_body("stepNetwork")
+        self.assertIn("${SETUP_MAINNET_ENABLED", body)
+        self.assertIn('data-net="mainnet"', body)
+
+    def test_switch_0_mainnet_selection_stays_off_until_the_mainnet_release(self):
+        # This release ships SETUP_MAINNET_ENABLED = true; the off branch stays
+        # for the switch at false, as in the releases before the launch.
         body = function_body("stepNetwork")
         self.assertIn("${SETUP_MAINNET_ENABLED", body)
         self.assertIn('<div class="rcard disabled"><div class="rt">Mainnet', body)

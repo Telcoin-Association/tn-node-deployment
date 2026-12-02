@@ -3554,10 +3554,10 @@ async function loadSetupDefaults(){
 
 function goStep(n){ state.setupStep=n; renderSetup(); }
 
-// Mainnet in the setup wizard: off until the mainnet release. Everything behind
+// Mainnet in the setup wizard: on from the mainnet release. Everything behind
 // it (signed-release default, journal log target, --allow-no-tpm) is in place,
-// so enabling it is this one line.
-const SETUP_MAINNET_ENABLED = false;
+// so turning it off again is this one line.
+const SETUP_MAINNET_ENABLED = true;
 
 // The wizard's network as the server names it.
 function setupNetwork(){ return state.setup.network==='mainnet' ? 'mainnet' : 'testnet'; }
