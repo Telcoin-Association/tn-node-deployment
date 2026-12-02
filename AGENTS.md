@@ -734,6 +734,34 @@ pins they set themselves, whatever the tree pins.
 `gateway_smoke.sh <image>` and `caddy_gateway_smoke.sh <image>` need Docker and are not run by
 `run.sh`.
 
+## Key backups
+
+`setup-backup.sh` and `lib/backup.sh` install the runner `lib/tn-key-backup.sh` as
+`/usr/local/libexec/telcoin/tn-key-backup` with `telcoin-key-backup.service`, `.path` and `.timer`.
+The runner encrypts the role's keys on the host with age and uploads the ciphertext with rclone.
+The operator guide is `docs/key-backup.md`.
+
+- No default recipients. No code path, fixture or doc example ships a real age recipient; the
+  archive goes only to the X25519 recipients in the operator's file, at least `--min-recipients`
+  of them. Nobody outside the operator's key holders, the Telcoin Association included, may be
+  able to decrypt an archive.
+- The BLS passphrase never enters an archive or the unit: `UnsetEnvironment=TN_BLS_PASSPHRASE`
+  and `InaccessiblePaths=` on the passphrase files stay in the unit.
+- A run refuses a cleartext `node-keys/bls.key`, a missing `bls.kw`, and anything in `node-keys/`
+  that is not a regular file or directory, and a refused run uploads nothing. Before an upload it
+  checks the archive's age header: exactly one X25519 stanza per recipient.
+- Uploads are write-only: `rclone copyto` with `--no-check-dest`, `--s3-no-check-bucket`,
+  `--s3-no-head`, `--gcs-no-check-bucket` and `--azureblob-no-check-container`. Never add a step
+  that lists or reads the destination; deployments give the host an identity that may only add
+  objects.
+- The destination is configuration and never inferred. `detect` and `enable` may ask the
+  metadata service where the host runs; the runner never does (only rclone, to sign in).
+- age and rclone are pinned in `lib/backup.sh` (`BK_AGE_VERSION`, `BK_RCLONE_VERSION` and a
+  sha256 per architecture). A pin moves only in a `chore` commit of a scripts release, with the
+  new sums; never "latest".
+- Fixture tests: `tools/tests/key_backup_test.sh` (the runner) and
+  `tools/tests/setup_backup_test.sh` (setup, `detect` against a metadata stand-in, `status`).
+
 ## AWS one-click stack
 
 `aws/node.yaml` is a hand-written CloudFormation template that operators launch from a
