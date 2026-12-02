@@ -979,6 +979,7 @@ It is a server task: the Node Manager UI shows the allowlist but cannot turn it 
 `tn-p2p-allow-sync` comes from a signed release of `Telcoin-Association/tn-p2p-allow-sync`, checked against the same keys as node releases (`lib/release-keys`).
 `lib/common.sh` pins it: `TN_P2P_ALLOW_VERSION` names the tag (`v0.1.3`) and `TN_P2P_ALLOW_TARBALL_SHA256` the sha256 of its tarball.
 The scripts never fetch "latest", so the binary changes only with a scripts release, which moves both values in one `chore` commit.
+For maintainers: `bash tools/pin-p2p-allow.sh TAG` moves both values to a release it has verified first (published, a green `verify-release` run, `SHA256SUMS.asc` signed by a key in `lib/release-keys`) and prints that commit message; `tools/pin-p2p-allow.sh --check` verifies the pin held.
 Without a pin, `on` refuses: `These scripts pin no sha256 for the tn-p2p-allow-sync v0.1.3 tarball yet, so it cannot be installed; update the scripts (update-scripts.sh). Nothing was downloaded.`
 `tn_p2p_allow_install` downloads `SHA256SUMS`, `SHA256SUMS.asc` and the tarball into a root-only staging dir over HTTPS, checks the signature with `gpgv`, the tarball's sha256 against its line and the pin, and its member list, then runs the binary's `--version` as the `tn-build` account.
 The first line must be `tn-p2p-allow-sync` and the tag without its `v`, with a `config-version 1` line and a `snapshot-versions` line that holds 1; `tn_install_root_binary` then installs it as `/usr/local/libexec/telcoin/tn-p2p-allow-sync` (root 0755).
@@ -2166,6 +2167,18 @@ prints the exact fix command.
 > **Versioning note (from v1.1.48 onwards):** each script bumps `SCRIPT_VERSION`
 > independently, so entries are titled `<script> vX.Y.Z`. Earlier entries used
 > a flat "all scripts bumped to vX.Y.Z" convention.
+
+<!-- release: remove this block when the release that CHANGELOG/scripts-v2.3.1.md describes is cut -->
+> **Not released yet:** the entry from here down to `lib/common.sh v2.2.12` is on `main` only and
+> comes with the next script release ([CHANGELOG/scripts-v2.3.1.md](CHANGELOG/scripts-v2.3.1.md)).
+> `scripts-v2.3.0` ends at `lib/common.sh v2.2.12` below.
+
+### tools/pin-p2p-allow.sh -- a maintainer helper moves the tn-p2p-allow-sync pin to a verified release
+
+- `bash tools/pin-p2p-allow.sh TAG` checks with `gh` that release `TAG` of `tn-p2p-allow-sync` is published and that its release workflow completed with a green `verify-release` job, downloads the release's `SHA256SUMS` and `SHA256SUMS.asc`, verifies the signature against `lib/release-keys` with the functions a host runs, and checks that the sums file names one tarball, the `x86_64-unknown-linux-musl` one. `--run-url URL` names the green run of a release published with `GITHUB_TOKEN`, which starts none; `--no-run-check` skips `gh`.
+- It then rewrites `TN_P2P_ALLOW_VERSION` and `TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh` and nothing else, lists the lines of `README.md`, `OPERATOR.md` and `CHANGELOG.md` that name the old tag, and prints the `chore(lib): pin tn-p2p-allow-sync TAG` commit message with the release and run URLs. `lib/common.sh.sha256` is left to the `chore(release)` commit. Exit 0 is ok, 1 refused, 2 the check could not run.
+- `--check` verifies the pin `lib/common.sh` holds against its release and writes nothing. `--release-dir DIR` reads a release offline, `--base-url URL` names another https host, `--common FILE` another file.
+- `tools/tests/pin_p2p_allow_test.sh` covers it under `tools/tests/run.sh` with a synthetic release, keys, and `gh` and `curl` stand-ins. Maintainer tooling: no host installs it and the updater does not track `tools/` (#110).
 
 ### lib/common.sh v2.2.12, lib/gateway.sh v2.4.1 and telcoin-ui v2.1.5 -- mainnet is on, pinned to telcoin-network v1.0.0
 

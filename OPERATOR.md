@@ -7,6 +7,11 @@ It covers the scripts in this repository, run on the node itself, plus the `cast
 The README is the reference; this is the path.
 When you need every option of a script, follow the links into the [README](README.md).
 
+<!-- release: remove this block when the release that CHANGELOG/scripts-v2.3.1.md describes is cut -->
+> **Not in a script release yet.**
+> `tools/pin-p2p-allow.sh` is on `main` only. It is maintainer tooling: no host installs it, `update-scripts.sh` does not track `tools/`, and nothing this runbook tells an operator to run has changed.
+> [CHANGELOG/scripts-v2.3.1.md](CHANGELOG/scripts-v2.3.1.md) lists the change.
+
 Contents:
 
 - [0. Who this is for and vocabulary](#0-who-this-is-for-and-vocabulary)
@@ -639,7 +644,8 @@ The firewall does not depend on the admission mode, though: it filters by the sn
 - The node runs a release that serves `tn_admissionSnapshot`, is synced, and holds an authoritative snapshot: right after a restart it may not have its committee window yet, and `on` refuses until it has.
 - The host is x86_64, the one architecture the tool is published for.
 - These scripts pin the tool's release: `TN_P2P_ALLOW_VERSION` (`v0.1.3`) and `TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh`.
-  Both are set; a later script release moves them together.
+  Both are set; a later script release moves them together, with `tools/pin-p2p-allow.sh`,
+  which verifies the release before it writes the pin.
 
 ```bash
 sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee on

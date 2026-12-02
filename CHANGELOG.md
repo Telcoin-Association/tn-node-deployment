@@ -7,6 +7,14 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### tools/pin-p2p-allow.sh, December 2026 -- a maintainer helper moves the tn-p2p-allow-sync pin to a verified release
+Not in a script release yet; see
+[CHANGELOG/scripts-v2.3.1.md](CHANGELOG/scripts-v2.3.1.md). `bash tools/pin-p2p-allow.sh TAG`
+checks that the `tn-p2p-allow-sync` release is published with a green `verify-release` run,
+verifies its signed `SHA256SUMS` against `lib/release-keys`, writes `TN_P2P_ALLOW_VERSION` and
+`TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh`, and prints the `chore(lib)` commit message;
+`--check` verifies the pin held. Maintainer tooling under `tools/`, which no host installs (#110).
+
 ### Mainnet switched on with the pins of telcoin-network v1.0.0, December 2026 -- lib/common 2.2.12, lib/gateway 2.4.1, Node Manager UI 2.1.5
 Part of `scripts-v2.3.0`; see
 [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). `lib/common.sh` pins the mainnet chain
