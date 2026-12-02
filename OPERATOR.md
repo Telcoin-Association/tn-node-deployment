@@ -9,9 +9,12 @@ When you need every option of a script, follow the links into the [README](READM
 
 <!-- release: remove this block when the release that CHANGELOG/scripts-v2.4.0.md describes is cut -->
 > **Not in a script release yet.**
-> `check-node.sh` 2.4.0, `firewall-setup.sh` 2.4.0, `lib/gateway.sh` 2.5.0 and the Terraform deployment are on `main` only, and this runbook already describes them: sections 2.5, 2.9, 2.10 and 2.13, the worker gateway's read RPC check and the gateway and validator checks of `check-node.sh` in section 4.15, and their rows in sections 7 and 9.
+> `setup-backup.sh` 1.0.0, `lib/backup.sh` 1.0.0, `lib/tn-key-backup.sh` 1.0.0 and `update-scripts.sh` 2.2.3 are on `main` only.
+> `check-node.sh` 2.4.0, `firewall-setup.sh` 2.4.0, `lib/gateway.sh` 2.5.0 and the Terraform deployment are on `main` only too, and this runbook already describes them: sections 2.5, 2.9, 2.10 and 2.13, the worker gateway's read RPC check and the gateway and validator checks of `check-node.sh` in section 4.15, and their rows in sections 7 and 9.
 > [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md) lists the changes.
-> On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today:
+> On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today, there is no `setup-backup.sh`: back up the keys by hand as sections 2.5 and 4.12 describe.
+> Once you have it, [docs/key-backup.md](docs/key-backup.md) sets up automatic encrypted backups.
+> Also on `scripts-v2.3.0`:
 >
 > - `setup-gateway.sh --enable` and `--refresh` on mainnet do not ask the `--redirect-queries` URL for its chain: check yourself that it answers `eth_chainId` with chain 731.
 > - `check-node.sh` has no public-edge section on a gateway host and no admission warning on a mainnet validator. On a mainnet validator with `GATEWAY_UPSTREAM`, it counts the `--healthcheck` on the node line, which the worker gateway reads, as an error, and a `node-info.yaml` that does not advertise the gateway's https URL is information only.

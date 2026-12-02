@@ -37,7 +37,7 @@ if [ -r "${SCRIPT_DIR}/lib/fallback.sh" ]; then
     source "${SCRIPT_DIR}/lib/fallback.sh" 2>/dev/null || true
 fi
 
-readonly SCRIPT_VERSION="2.2.2"
+readonly SCRIPT_VERSION="2.2.3"
 readonly TN_REPO_RAW="https://raw.githubusercontent.com/Telcoin-Association/tn-node-deployment"
 # main serves only the RELEASE pointer and the connectivity probe; every release
 # file is fetched from the tag RELEASE names.
@@ -290,6 +290,9 @@ declare -a SCRIPTS=(
     "lib/tn-heartbeat.sh:lib/tn-heartbeat.sh:HEARTBEAT_VERSION"
     "setup-gateway.sh:setup-gateway.sh:SCRIPT_VERSION"
     "lib/gateway.sh:lib/gateway.sh:GATEWAY_VERSION"
+    "setup-backup.sh:setup-backup.sh:SCRIPT_VERSION"
+    "lib/backup.sh:lib/backup.sh:BACKUP_VERSION"
+    "lib/tn-key-backup.sh:lib/tn-key-backup.sh:KEY_BACKUP_VERSION"
     "ui/server.py:ui/server.py:UI_VERSION"
     "lib/release-keys/README:lib/release-keys/README:NONE"
     "lib/release-keys/grantkee.asc:lib/release-keys/grantkee.asc:NONE"
