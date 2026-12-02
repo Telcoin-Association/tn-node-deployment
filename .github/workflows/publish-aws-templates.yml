@@ -4,11 +4,16 @@ name: Publish AWS templates
 # CloudFormation quick-create link points:
 #   s3://<vars.AWS_TEMPLATES_BUCKET>/templates/<scripts-vX.Y.Z>/node.yaml
 # Runs on a scripts-vX.Y.Z tag on a commit of main, or by hand on such a tag (choose the tag
-# as the ref, as for publish-installer.yml). The template passes cfn-lint, the cfn-guard rules
-# and their tests first. The upload job runs in the GitHub environment aws-templates and
-# assumes vars.AWS_TEMPLATES_ROLE_ARN (us-east-1) with its OIDC token. That role may only
-# s3:PutObject under templates/*, so the job makes one PutObject call: it lists, deletes and
-# sets ACLs on nothing.
+# as the ref, as for publish-installer.yml). The check job first requires the same release
+# gates as publish-installer.yml: the tag is signed by a key of lib/release-keys
+# (tools/check-release-tag.sh) and the release manifest matches the tree, verifies and has
+# not expired (tools/release-scripts.sh --check --require-fresh). The template then passes
+# cfn-lint, the cfn-guard rules and their tests. The upload job runs in the GitHub
+# environment aws-templates and assumes vars.AWS_TEMPLATES_ROLE_ARN (us-east-1) with its
+# OIDC token. That role may only s3:PutObject under templates/*, so the job makes one
+# PutObject call: it lists, deletes and sets ACLs on nothing. The call carries
+# If-None-Match: *, so a published templates/<tag>/node.yaml is never overwritten; a
+# re-created tag fails here with a message that says so.
 on:
   push:
     tags: ['scripts-v*']
@@ -33,6 +38,14 @@ jobs:
         run: |
           git fetch --no-tags origin main
           git merge-base --is-ancestor HEAD origin/main
+      - name: The tag is signed by a release key
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash tools/check-release-tag.sh "$TAG"
+      - name: The release manifest matches the tree, its signature verifies and the release has not expired
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash tools/release-scripts.sh --check --tag "$TAG" --require-fresh
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -70,15 +83,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ vars.AWS_TEMPLATES_ROLE_ARN }}
           aws-region: us-east-1
-      - name: Upload node.yaml
+      # --if-none-match '*' makes S3 refuse the PutObject (412 PreconditionFailed)
+      # when the key already exists, so a published template is never replaced.
+      - name: Upload node.yaml (never overwrites a published template)
         env:
           BUCKET: ${{ vars.AWS_TEMPLATES_BUCKET }}
           TAG: ${{ github.ref_name }}
         run: |
-          aws s3api put-object --bucket "$BUCKET" --key "templates/${TAG}/node.yaml" \
-            --body aws/node.yaml --content-type text/yaml
-          echo "Uploaded s3://${BUCKET}/templates/${TAG}/node.yaml"
+          key="templates/${TAG}/node.yaml"
+          if ! out=$(aws s3api put-object --bucket "$BUCKET" --key "$key" \
+              --body aws/node.yaml --content-type text/yaml --if-none-match '*' 2>&1); then
+            echo "$out" >&2
+            case "$out" in
+              *PreconditionFailed*)
+                echo "::error::s3://${BUCKET}/${key} already exists. A published template is never overwritten; cut a new release tag instead." >&2 ;;
+            esac
+            exit 1
+          fi
+          echo "Uploaded s3://${BUCKET}/${key}"

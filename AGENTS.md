@@ -71,17 +71,29 @@ add callers.
 
 ## The mainnet switch
 
-`readonly TN_MAINNET_ENABLED=0` in `lib/common.sh` keeps mainnet out of every setup path:
-option 2 of the interactive network menu (`select_network`), `--network mainnet` in a
+`readonly TN_MAINNET_ENABLED` in `lib/common.sh` decides whether mainnet is offered in every
+setup path: option 2 of the interactive network menu (`select_network`), `--network mainnet` in a
 setup-node `--json` run, and a Node Manager UI setup on mainnet (the helper asks
-`tn_mainnet_enabled`, and an older library without that function refuses too). Each refuses
+`tn_mainnet_enabled`, and an older library without that function refuses too). At 0 each refuses
 before anything on the host changes. `ui/server.py` `TN_MAINNET_ENABLED` and
 `ui/static/index.html` `const SETUP_MAINNET_ENABLED` mirror it, and `ui/test_mainnet_flag.py`
-fails unless the three agree. The launch release flips all three in one change, together with
-the mainnet chain-config tag and pins (`MAINNET_CHAIN_CONFIGS_TAG`, `tn_chain_config_pin`) and
-`MIN_SOURCE_VERSION_MAINNET`.
+fails unless the three agree. All three are 1 on main, flipped in one change together with
+the mainnet chain-config tag and pins (`MAINNET_CHAIN_CONFIGS_TAG`, `tn_chain_config_pin`),
+`MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MIN_SOURCE_VERSION_MAINNET` and, in `lib/gateway.sh`,
+`GW_MAINNET_IMAGE_PIN` with `GW_MAINNET_PIN_RELEASE`, all from telcoin-network `v1.0.0`, the
+first mainnet release; the older `scripts-v2.2.0` still has 0 and no mainnet pins.
+`ui/test_mainnet_flag.py` fails when the flag is 1 and any of them is empty (presence only;
+`tools/check-gateway-pin.sh` checks the gateway pin against the signed release). The
+bootstrap-servers pin is required because
+`chain-configs/mainnet/bootstrap_servers.yaml` exists upstream, so the `v1.0.0` tag carries it and
+`tn_chain_configs_from_tag` refuses a mainnet install without the pin. Before moving these pins
+to a later release, run its tarball's binary through `tn_release_version_ok "$(telcoin-network --version)" mainnet <tag>`
+and its image through `tn_docker_image_network_ok mainnet <image@sha256:...>`: the node always
+prints `Build Features: `, empty on a feature-free build, and `tools/tests/release_fetch_test.sh`
+carries that form.
 
 A second switch, `readonly TN_MAINNET_KEYGEN_ENABLED=1` (`tn_mainnet_keygen_enabled`), opens one mainnet path while `TN_MAINNET_ENABLED` is 0: `setup-node.sh --json --phase=keygen --network mainnet`, because validators generate their keys and proofs of possession before the genesis that is built from their `node-info.yaml` files.
+It matters only while the first switch is 0 (the older `scripts-v2.2.0` has that switch at 0 and no second switch, so it refuses the mainnet keygen too); with the first switch at 1, as on main, `setup_mainnet_keygen_only` never matches and a mainnet keygen is an ordinary keygen of the full install path, with every install method.
 setup-node's `setup_mainnet_keygen_only` names that run (`--json`, keygen, mainnet, the first switch 0, the second 1), and only it passes `json_set_network`.
 `json_check_install_flags` then takes `--install-method existing --binary-path` only, because no mainnet release, image or source tag can be verified before genesis; the other methods are refused with a message that names this way.
 `check_binary_mainnet` refuses a binary whose `--version` lists any build feature (`tn_release_version_ok ... mainnet`); it runs again in `_preflight_existing` on every mainnet existing install.
@@ -99,7 +111,7 @@ Over keys that already exist (an interactive overwrite, which the keytool refuse
 A `--json` keygen over `node-keys/` stops in `run_json_mode` before the lock and before any write (`setup_keygen_keys_refuse`, asked again in `step_generate_keys` under the lock), because `step_create_infrastructure` would otherwise rewrite `NETWORK`, `INSTALL_METHOD` and `DATA_DIR` first.
 It compares the keys with the run: a `NETWORK` record for another network, or a `node-info.yaml` whose `execution_address` is not `--address` (case aside), each get their own refusal with the way out (before genesis, a new keygen after removing `node-keys/` and `node-info.yaml`, since `prepare-stake.sh --rotate-address` needs a chain); so does a `node-info.yaml` that is a symbolic link or a file with no `0x`-and-40-hex `execution_address`, on every network, since `--rotate-address` reads that address first; only the same address and network, or keys with no record, get `setup_keys_found`'s "all in place".
 `tn_keys_network_ok`'s refusal names the `NETWORK` record, not keys: a failed or stopped mainnet keygen keeps the record (the safe direction) without keys.
-So a finalize of the launch release must get the chain configs itself (this finalize only searches for them, so a mainnet finalize would need `--genesis-dir`), and it keeps `INSTALL_METHOD=existing`.
+So the finalize of such a host, run with the first switch at 1, gets the chain configs itself (`finalize_chain_configs`, below), and it keeps `INSTALL_METHOD=existing`.
 `tools/tests/mainnet_keygen_test.sh` covers both switches.
 
 Each network has its own image package, and the channel follows the release tag: mainnet
@@ -140,7 +152,8 @@ calls it too.
 ## Chain configs
 
 Setup and edit-config's menu 13 read `genesis.yaml`, `committee.yaml` and `parameters.yaml` from
-the telcoin-network tag the script release pins (`TESTNET_CHAIN_CONFIGS_TAG`), never from a
+the telcoin-network tag the script release pins (`TESTNET_CHAIN_CONFIGS_TAG`,
+`MAINNET_CHAIN_CONFIGS_TAG`), never from a
 branch: the default branch moves on, and its files stop matching the pins (on 2026-11-14 its
 testnet `committee.yaml` did, and fresh testnet installs failed at keygen).
 `tn_chain_configs_from_tag` fetches the tag into `refs/tn-remote-tags/<tag>` of the checkout in
@@ -158,7 +171,8 @@ a pull to the testnet or mainnet path; devnet, which has no pins, still pulls.
   keeps them in that file; a tag that carries the file with no pin, or a pin with a tag that does
   not, is refused. With a pin, setup gives the file to a node that has no peers map
   (`setup_default_bootstrap_peers`), because the scripts start the node without `--chain`, the only
-  way the node reads it. Mainnet has no such pin until its file holds the real servers.
+  way the node reads it. `MAINNET_BOOTSTRAP_SERVERS_SHA256` is the sha256 of
+  `chain-configs/mainnet/bootstrap_servers.yaml` at `v1.0.0`, which carries the file.
 - A pin may list several hashes, space-separated; any of them passes
   (`tn_chain_config_pin_ok`), and the first is the file at the tag. `TESTNET_COMMITTEE_SHA256`
   lists the `committee.yaml` of `v0.16.0-adiri`, which names the five bootstrap servers, and the
@@ -166,13 +180,34 @@ a pull to the testnet or mainnet path; devnet, which has no pins, still pulls.
   `v0.16.0-adiri`: a node these scripts start has no `--chain` and dials only the bootstrap
   servers its data dir's `committee.yaml` names. Compare a hash with a pin through
   `tn_chain_config_pin_ok`, never with `==`.
-- Mainnet has neither a tag nor pins until the genesis ceremony, so a mainnet install stops at the
-  chain-config check and menu 13 refuses mainnet before any prompt (see "The mainnet switch").
+- `MAINNET_CHAIN_CONFIGS_TAG` is `v1.0.0`, the first mainnet release, and the three
+  `MAINNET_*_SHA256` pins hold one hash each, of the files at that tag; there is no mainnet fixture
+  directory in `tools/tests/genesis.d/`. In `scripts-v2.2.0` mainnet has neither a tag nor pins,
+  so a mainnet install there stops at the chain-config check and menu 13 refuses mainnet before
+  any prompt.
 - Menu 13 asks the library's own checks and clone (`_tn_chain_configs_dest_ok`,
   `_tn_chain_configs_clone_target`, `_tn_chain_configs_clone`) in the order
   `ensure_chain_configs_available` runs them, so setup and the menu refuse the same cases.
 - setup-node and edit-config list the chain-config helpers they call in their `tn_require_fns`
   checks.
+
+A `--json` finalize checks what keygen left before it writes the configuration.
+`finalize_network_check`, right after `setup_keys_network_check` and before the lock, refuses a
+`--network` other than the `NETWORK` in `.node-meta`. On mainnet, `finalize_install_inputs` runs
+`check_binary_mainnet` on an existing binary and refuses a recorded `PASSPHRASE_METHOD=stdin`, and
+`json_check_keygen_inputs` refuses `--passphrase-method stdin` in both phases.
+`finalize_keys_ready` requires `node-keys/bls.kw` and `node-info.yaml` as regular files, reads the
+stored passphrase into the unexported `TN_KEYTOOL_PASS` (unset on every path, never on argv or in a
+message) and runs `keytool verify` with it; a release without `verify` is logged and passed, as in
+`edit_keytool_verify`. `finalize_chain_configs` then calls `ensure_chain_configs_available` under
+the lock when the network has pins and no `--genesis-dir` is given; the UI's `genesis_dir` reaches
+finalize as `TN_SETUP_GENESIS_DIR`, which the helper turns into `--genesis-dir`. After the start,
+`setup_confirm_started` polls every 3 s, up to `TN_CRED_HEALTH_SECS` (default 300), until the unit
+is active and `eth_chainId` answers on `127.0.0.1:${RPC_PORT}`; a stopped unit or no answer fails
+the run, so finalize's `done` with `"ok":true` means the node read its key. It does not call
+`_tn_cred_confirm`, which takes its URL from `tn_local_rpc_url`. Interactive setup keeps its
+3-second check. `tools/tests/finalize_inputs_test.sh` and `tools/tests/finalize_keys_test.sh` cover
+these.
 
 ## Ownership: root owns the install
 
@@ -282,16 +317,22 @@ seconds, it waits for the epoch to close and then `TN_EPOCH_SETTLE` seconds, nev
 `TN_EPOCH_WAIT_MAX` (1800; 0 turns the wait off). `TN_SKIP_EPOCH_WAIT=1`, and
 `--no-epoch-wait` where a script offers it, skip the wait.
 
-Margin and settle follow the epoch length (`epochDuration` of `tn_getCurrentEpochInfo`, read
-with the boundary): margin is epochDuration / 72 held to 300-900 s, settle epochDuration / 240
-held to 90-300 s (`_tn_epoch_timing`, integer division). The 6 h epoch of mainnet and testnet
-gives 300 and 90, a 12 h epoch 600 and 180, a 7-day epoch 900 and 300. A whole number of seconds
-in `TN_EPOCH_MARGIN` or `TN_EPOCH_SETTLE` is used as given and never clamped. The messages end
-with one sentence naming the values and where they came from ("Margin 300s and settle 90s,
-derived from a 21600 s epoch."). A `TN_EPOCH_WAIT_MAX` set in the environment is kept as set,
+Margin and settle follow the epoch length (`epochDuration` of `tn_getCurrentEpochInfo`, read with
+the boundary): margin is epochDuration / 72 held to 300-900 s plus the stop-and-start allowance,
+settle epochDuration / 240 held to 90-300 s (`_tn_epoch_timing`, integer division). The allowance
+(`_tn_epoch_stop_allowance`: `TN_EPOCH_STOP_ALLOWANCE` when it is 1-9 digits, else 180) covers the
+stop itself (`TimeoutStopSec` up to 120 s), the post-stop backup and re-render, and the data dir
+open; it is added only to a derived or default margin, never to a `TN_EPOCH_MARGIN` from the
+environment. The 6 h epoch of mainnet and testnet gives 480 and 90, a 12 h epoch 780 and 180, a
+7-day epoch 1080 and 300, an unknown length 480 and 90. A whole number of seconds in
+`TN_EPOCH_MARGIN` or `TN_EPOCH_SETTLE` is used as given and never clamped. The messages end with one
+sentence naming the values and where they came from ("Margin 480s and settle 90s, derived from a
+21600 s epoch."), then the allowance sentence of `_tn_epoch_allowance_text` ("The margin includes
+the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).") unless the margin came from the
+environment or the allowance is 0. A `TN_EPOCH_WAIT_MAX` set in the environment is kept as set,
 never raised: when it is shorter than margin + settle + two polls (`TN_EPOCH_POLL`, 15, held to
 5-20), the script warns that the restart may land before the epoch has settled and suggests a
-larger cap or `TN_SKIP_EPOCH_WAIT=1`. The default 1800 covers the largest derived sum, 1240.
+larger cap or `TN_SKIP_EPOCH_WAIT=1`. The default 1800 covers the largest derived sum, 1420.
 Mainnet's epoch is 6 h, equal to telcoin-network's `MAINNET_EPOCH_DURATION_SECS` (#49), so the
 shares and clamps stand. Each network's epoch length is a constant at the top of `lib/common.sh`
 (`MAINNET_EPOCH_DURATION` and `TESTNET_EPOCH_DURATION`, 21600; `DEVNET_EPOCH_DURATION` empty,
@@ -328,6 +369,16 @@ code that stops or restarts the node runs the guard, then the wait, right before
 "wait first, then stop" is about the stop, not about every file edit. A script that owns its
 EXIT trap sets `TN_EXIT_TRAP_OWNED=1` before `tn_acquire_update_lock` and calls
 `tn_release_update_lock` from that trap.
+
+update-node.sh ignores HUP (`trap '' HUP`) only between the stop of the node unit and its start:
+`wait_for_service_stopped` sets it, with `UPDATE_STOPPED_NODE`, before the stop, and `start_service`
+clears both. Its EXIT trap (`update_on_exit`) owns the restart in that window: when the run ends
+between the two, it puts the previous binary and launch files back (nothing after a one-way update's
+first start), reloads systemd and starts the unit before it writes any output, keeps the pending
+state and leaves the exit code as it was. Both node unit forms of `_tn_node_unit_text` keep
+`OnFailure=telcoin-heartbeat.service` directly after `StartLimitBurst=5`; on a host without the
+alerts add-on systemd logs one "Failed to enqueue OnFailure= job" line per failure, which is
+expected.
 
 ## Node admission settings
 
@@ -370,7 +421,7 @@ Rules for any code that touches them:
 
 ## P2P committee allowlist
 
-`firewall-setup.sh --p2p-committee on|off|sync|status` puts the nftables table `inet tn_p2p_allow` in front of `ufw` on a validator: listed sources go on to `ufw`'s P2P rules, every other source to the P2P ports is dropped.
+`firewall-setup.sh --p2p-committee on|off|auto|tick|sync|status` puts the nftables table `inet tn_p2p_allow` in front of `ufw` on a validator: listed sources go on to `ufw`'s P2P rules, every other source to the P2P ports is dropped.
 The list comes from the node's `tn_admissionSnapshot`, the bootstrap floor and `P2P_ALLOW_FROM`, and the Rust tool `tn-p2p-allow-sync` (its own repository, a signed release pinned in `lib/common.sh`) builds and loads it.
 The tool's `docs/contract.md` is the cross-repository contract: every input, output, exit code and reason token the two sides exchange.
 Rules for any code that touches it:
@@ -399,6 +450,19 @@ Rules for any code that touches it:
   check-node's `check_p2p_committee` reads the same state from the timer unit file and reports it as one failure naming `off`, before its other committee checks, whose fixes name `sync`.
   `remove-node.sh` (`_rm_p2p_allow`) holds it the same way on fd 8; on a busy lock, one it cannot open, or no `flock`, it leaves the table and the state dir for a later run and warns.
   Both open the lock only when it is missing or a regular file, never through a symlink: a FIFO there would block the open, and a failed `exec 8>>` prints a raw shell error and ends a POSIX-mode shell.
+- `auto` (`fw_committee_auto`) and `tick` (`fw_committee_tick`) share `fw_auto_reconcile`, which decides from `node_stake_status` on `VALIDATOR_ADDRESS` alone (2, 3, 4 on; every other status and `none` off; unreadable changes nothing, exit 1), never from `tn_nodeMode`, and runs the real `fw_committee_on` or `fw_committee_off` with `FW_AUTO_INFLIGHT=true`, which is what keeps `fw_committee_off` from removing the auto timer and the engine copy; an operator's `off` removes them (`fw_auto_units_remove`), so keep that order. Only `auto` installs: the engine copy `/usr/local/libexec/telcoin/tn-p2p-committee-engine` (`fw_auto_engine_install`: `install -o root` of `fw_auto_engine_files`, this script, `lib/*.sh`, `lib/*.env` and `lib/release-keys/*.asc`, regular files only, built in a temp tree beside the copy and moved over it; byte-identical means unchanged; a new file sourced by `firewall-setup.sh` must match that glob), the runner `/usr/local/libexec/telcoin/tn-p2p-committee-auto` (`fw_auto_runner_text`, which knows no checkout and checks one rule over the copy: real directories owned by uid 0 with no group or world write bit up to `/`, and no symlink, other owner or write bit under it) and the units, after `fw_auto_runner_check` (the runner's `--check`) passed. The timer runs the runner, which runs the copy's `firewall-setup.sh --p2p-committee tick`; a tick refuses to run `on` while the installed tool's version is not the pin (`fw_auto_tool_mismatch`, record `tool-mismatch`, exit 1), because `fw_allow_bin_ensure` would reinstall the pin of a stale copy. The timer never runs the checkout, only the copy, so never `chown` the checkout for it. Each run is recorded in `/var/lib/telcoin-p2p-committee/last` (`fw_auto_record`), one line `<utc> <status word> <on|off|none|tool-mismatch> <rc>` that `fw_auto_report` reads with `read -r`, so a status word never holds a space; `fw_auto_engine_report` says whether the copy matches the checkout (`fw_auto_engine_matches`).
+  `auto` also records the checkout it runs from, its `SCRIPT_DIR`, in `/var/lib/telcoin-p2p-committee/checkout` (`fw_auto_checkout_record`: root 0644 through `tn_write_root_file`, after the engine copy, only when the record differs, never from the engine copy); a failed write is a warning that removes an older record and leaves the exit code alone.
+  `fw_auto_checkout_ok` is the one rule for that path: absolute, only the ASCII letters, digits and `. _ / @ + -` its bracket lists one by one (a range such as `A-Z` also takes non-ASCII letters in a glibc UTF-8 locale), at most 1024 characters, no empty, `.` or `..` component, and not the engine copy or a path under it; a path it refuses is not recorded, an older record is removed, and `auto` says so.
+  The engine copy reads the record at source time into `FW_CMD_DIR` (`fw_auto_checkout_read`: a regular file, not a symlink, of exactly one line, in a directory that passes `tn_root_dir_ok`, the test `tn_write_root_file` makes; read with `read -r` and never sourced, evaluated or split), and falls back to `~/telcoin-node-scripts`.
+  After the units and the baseline refresh, `fw_committee_auto` holds the installed tool to the pin (`fw_auto_tool_mismatch`): another version is one error naming both versions and the rerun, and turns rc 0 into 1, never another rc, because every tick that wants `on` would refuse that tool.
+  An operator's `off` runs `fw_auto_units_remove` before its nothing-to-do check, so it removes the auto pieces with the mode off already too; that branch refreshes the host baseline only when the runner or the engine copy went (`FW_AUTO_COVERED_REMOVED`; the units and the record directory are outside the baseline), and the path with the mode on refreshes it anyway.
+  `tools/tests/host_baseline_test.sh` pins the 12 bare `fw_baseline_refresh` lines of `firewall-setup.sh`, so a new one moves that count.
+  Tests stub `node_stake_status`, `tn_root_dir_ok`, `fw_auto_engine_put` (`install -m`) and `fw_auto_runner_check`.
+  The driver of `p2p_committee_mode_test.sh` also stubs `tn_root_dir_ok` while it sources the script, through a `RETURN` trap set before the `source`, because the engine copy reads its checkout record at source time, after `lib/common.sh` has defined the real one and before the driver's other stubs.
+- Every command `firewall-setup.sh` prints for the operator (`sudo bash <dir>/firewall-setup.sh ...`, `sudo bash <dir>/edit-config.sh ...` and the like) builds its directory from `FW_CMD_DIR`, never from `SCRIPT_DIR`.
+  A timer run executes the root-owned engine copy, where `SCRIPT_DIR` is the copy, which the operator never runs and which holds no `edit-config.sh`; `FW_CMD_DIR` is `SCRIPT_DIR` in a checkout, and in the copy the recorded checkout or `~/telcoin-node-scripts`.
+  `FW_CMD_DIR` is for display only: nothing is run, sourced or read from it, and `SCRIPT_DIR` stays for sourcing and for reading the checkout's files.
+  The `commands:` rows of `p2p_committee_mode_test.sh` read the script's text and fail when a line holds `bash ${SCRIPT_DIR}/`, when `${FW_CMD_DIR}/` does not appear the number of times they pin (a new command moves that count), or when the unfinished `off`'s `printf` is not fed `$FW_CMD_DIR`.
 - The tool runs its `--nft` default, `/usr/sbin/nft` (`FW_ALLOW_NFT`), because neither the units nor the verbs pass `--nft`.
   `on` and `fw_allow_units_write` require that path executable (`fw_allow_nft_ok`) and name it in the refusal, and the boot unit writes it literally; the scripts' own nft calls still use the `nft` on `PATH`.
 - `validate_ipv6` is the grammar of Rust's `Ipv6Addr::from_str`, which the tool parses `P2P_ALLOW_FROM` with, so a source list the scripts store is one the tool reads; `validate_health_src` still refuses a dotted IPv4 tail, because `fw_allow_src_dropped` knows an IPv4-mapped host only in hex.
@@ -574,16 +638,10 @@ validator side. Rules:
   release tag of that network (`tn_release_tag_ok`), and `_gw_pin_ok` refuses a pin of another
   form or one without such a tag. Set a pin and its release together in a `chore` commit of a
   scripts release; `tools/check-gateway-pin.sh` must pass. From `scripts-v2.2.0` the testnet
-  pin is set (the image of the signed `v0.18.0-adiri` release; the line is in `lib/gateway.sh`).
-- Until telcoin-network publishes a mainnet release, the mainnet pin is a placeholder: the
-  testnet pin and its release, copied onto the mainnet line. `_gw_pin_placeholder` (mainnet, with
-  a final testnet release by `tn_release_tag_final`; a release candidate never) lets `_gw_pin_ok`
-  take it only while `tn_mainnet_enabled` is false, and `gw_status` logs that the image is a
-  placeholder. The tripwire is `tools/check-gateway-pin.sh`: at `TN_MAINNET_ENABLED=1` it refuses
-  the placeholder and an empty mainnet pin, with exit 1 and nothing downloaded, so the change that
-  flips the switch pins a signed mainnet release in the same scripts release; at 0 it prints
-  `mainnet: note: placeholder` and checks the placeholder against the testnet release's signed
-  files. Never take the placeholder for a mainnet release, and never relax the tripwire.
+  pin is set (the image of the signed `v0.18.0-adiri` release; the line is in `lib/gateway.sh`)
+  and the mainnet pin is empty, so a mainnet enable there refuses ("this scripts release pins no
+  worker-gateway image for mainnet yet"). From `scripts-v2.3.0` the mainnet pin is set too: the
+  image of the signed `v1.0.0` release.
 - The unit never pulls (`--pull=never`): `gw_image_ensure` pulls by digest before anything is
   written, and `gw_image_probe` needs every flag of `GW_REQUIRED_FLAGS` in the image's `--help`,
   so a flag added to the unit goes into that list too.
@@ -600,6 +658,19 @@ validator side. Rules:
   has no line, loads with the default (`GW_RATE_LIMIT_SUBMISSIONS_DEFAULT`, 300), and
   `--refresh` writes the line and the `--rate-limit-submissions` flag. A flag added to the
   unit goes into `GW_REQUIRED_FLAGS` too, so `gw_image_probe` refuses an image without it.
+- An empty `REDIRECT_QUERIES` in `gateway.meta` means no query endpoint
+  (`setup-gateway.sh --no-redirect-queries`): the gateway sends every call to the worker. The key
+  stays mandatory (a file without the line is refused as one that lacks it), no key is added and
+  `GATEWAY_META_VERSION` stays 1. `--no-redirect-queries` and a `--redirect-queries` URL are
+  exclusive: `gw_validate_inputs` refuses a run that gives both, and one that gives neither.
+  `gw_render_args` leaves the flag out when the URL is empty, and must keep the line with a URL
+  byte-identical, so `--refresh` does not restart an installed gateway. `GW_REQUIRED_FLAGS` is
+  every flag a unit can pass, so it still lists `--redirect-queries`. The warning comes from
+  `gw_routing_text`, which `sg_summary_enable` prints before the consent and
+  `_gw_refresh_locked` after every refresh that went through; `gateway_require_lib` lists it.
+  The unit does not pass `--denied-method-prefixes`: the gateway's default
+  (`tn_,debug_,trace_,admin_`) applies, and the second phase of `gateway_smoke.sh` pins that on
+  the real image.
 - On a host with a gateway and no node, the firewall's state (`SSH_ALLOW_FROM`) lives in
   `gateway.meta` too: `firewall-setup.sh` writes it with `meta_set`, and `lib/gateway.sh` writes
   that file key by key (`meta_set`), so each keeps the other's keys.
@@ -675,6 +746,34 @@ pins they set themselves, whatever the tree pins.
 `gateway_smoke.sh <image>` and `caddy_gateway_smoke.sh <image>` need Docker and are not run by
 `run.sh`.
 
+## Key backups
+
+`setup-backup.sh` and `lib/backup.sh` install the runner `lib/tn-key-backup.sh` as
+`/usr/local/libexec/telcoin/tn-key-backup` with `telcoin-key-backup.service`, `.path` and `.timer`.
+The runner encrypts the role's keys on the host with age and uploads the ciphertext with rclone.
+The operator guide is `docs/key-backup.md`.
+
+- No default recipients. No code path, fixture or doc example ships a real age recipient; the
+  archive goes only to the X25519 recipients in the operator's file, at least `--min-recipients`
+  of them. Nobody outside the operator's key holders, the Telcoin Association included, may be
+  able to decrypt an archive.
+- The BLS passphrase never enters an archive or the unit: `UnsetEnvironment=TN_BLS_PASSPHRASE`
+  and `InaccessiblePaths=` on the passphrase files stay in the unit.
+- A run refuses a cleartext `node-keys/bls.key`, a missing `bls.kw`, and anything in `node-keys/`
+  that is not a regular file or directory, and a refused run uploads nothing. Before an upload it
+  checks the archive's age header: exactly one X25519 stanza per recipient.
+- Uploads are write-only: `rclone copyto` with `--no-check-dest`, `--s3-no-check-bucket`,
+  `--s3-no-head`, `--gcs-no-check-bucket` and `--azureblob-no-check-container`. Never add a step
+  that lists or reads the destination; deployments give the host an identity that may only add
+  objects.
+- The destination is configuration and never inferred. `detect` and `enable` may ask the
+  metadata service where the host runs; the runner never does (only rclone, to sign in).
+- age and rclone are pinned in `lib/backup.sh` (`BK_AGE_VERSION`, `BK_RCLONE_VERSION` and a
+  sha256 per architecture). A pin moves only in a `chore` commit of a scripts release, with the
+  new sums; never "latest".
+- Fixture tests: `tools/tests/key_backup_test.sh` (the runner) and
+  `tools/tests/setup_backup_test.sh` (setup, `detect` against a metadata stand-in, `status`).
+
 ## AWS one-click stack
 
 `aws/node.yaml` is a hand-written CloudFormation template that operators launch from a
@@ -714,8 +813,12 @@ from a Session Manager shell, so the BLS passphrase never enters AWS. Rules:
 - Publishing is a contract with ta-aws-infra: `publish-aws-templates.yml` runs on a `scripts-v*`
   tag on main, in the GitHub environment `aws-templates`, assumes `vars.AWS_TEMPLATES_ROLE_ARN`
   (the role `tn-node-templates-publish`) in us-east-1, and writes
-  `templates/<tag>/node.yaml` in `vars.AWS_TEMPLATES_BUCKET` with one `s3:PutObject`. The role
-  may only put objects under `templates/*`, so the workflow never lists, deletes or sets ACLs.
+  `templates/<tag>/node.yaml` in `vars.AWS_TEMPLATES_BUCKET` with one `s3:PutObject`. Its check
+  job runs `tools/check-release-tag.sh <tag>` and
+  `release-scripts.sh --check --tag <tag> --require-fresh` before cfn-lint. The put passes
+  `--if-none-match '*'`, so it never overwrites a published template: a run for a tag whose
+  template exists fails and says so. The role may only put objects under `templates/*`, so
+  the workflow never lists, deletes or sets ACLs.
   Change the environment, the variables or the key layout only together with ta-aws-infra.
 - The `cfn lint` CI job (not a required check) installs cfn-lint by hash from
   `aws/requirements-ci.txt` and cfn-guard by sha256; the cfn-guard version and sha256 appear in
@@ -1028,7 +1131,10 @@ the repository root, and `RELEASE` on main (one line, `<tag> <date>`) names the 
   root: it verifies `MANIFEST.asc` with it, then installs only files that match the signed
   `MANIFEST`, the release's own `lib/release-keys/*.asc` among them, so a release may add a key.
 - `serial` rises with every release. The updater refuses a serial lower than the installed
-  one, and the same serial with a different manifest. `min_updater` is the oldest
+  one, and the same serial with a different manifest; from 2.2.2 it warns when there is no
+  installed `MANIFEST` to compare with. `install.sh` applies the same rule after it verifies a
+  release, refuses an installed record without a readable serial too, and with `--allow-older`
+  (or `TN_ALLOW_OLDER=1`) installs with a warning instead. `min_updater` is the oldest
   `update-scripts.sh` that can install the release (`--min-updater`; by default the previous
   release's value, and never above the tree's own `SCRIPT_VERSION`). A host whose updater and
   the release's copy of it are both older is told to rerun the installer one-liner.
@@ -1163,8 +1269,8 @@ the same command again carries on where a run stopped. The tool never sets `comm
      and warns when the expiry is on or before today. `--check` prints the release date and
      expiry, fails when `RELEASE` and `MANIFEST` disagree on the date, `expires=` is not after
      `date=`, or the keys embedded in `install.sh` differ from `lib/release-keys/*.asc`, and
-     only warns about an expired release unless `--require-fresh` is given (CI does not pass
-     it).
+     only warns about an expired release unless `--require-fresh` is given (the "release
+     manifest" CI job does not pass it; both publish workflows do).
 2. The "release manifest" CI job runs `release-scripts.sh --check --require-sig` on the release
    pull request. Merge it with a merge commit, so the signed release commit stays on main as
    it was made.
@@ -1187,11 +1293,23 @@ the same command again carries on where a run stopped. The tool never sets `comm
    tag in its `TN_SCRIPTS_TAG` line. `RELEASE` on main names the tag from the merge on, and
    until the tag exists every updater that reads it fails to fetch the release, including the
    first signed run on a host that has just bootstrapped.
-4. The tag push runs `publish-installer.yml`, which checks that the tag is on main and that
-   `release-scripts.sh --check --tag` passes, then publishes that tag's `install.sh` to GitHub
-   Pages as `https://install.telcoin.network`. The `github-pages` environment must allow
-   `scripts-v*` tags. `install.sh` is pinned to its tag and carries the release keys; a copy
-   without a tag refuses ("names no release").
+4. The tag push runs `publish-installer.yml`. Its build job checks that the tag is on main,
+   that `tools/check-release-tag.sh TAG` passes (it builds a private keyring from
+   `lib/release-keys/*.asc` and runs `git verify-tag --raw`, so a release key must have
+   signed the tag) and that `release-scripts.sh --check --tag TAG --require-fresh` passes, so
+   an expired release is refused. `tools/assemble-site.sh` then reads the `MANIFEST` the live
+   site serves and refuses a serial lower than the live one, or equal to it with a different
+   manifest; a re-run of the same release passes, and when the site has no `MANIFEST` yet it
+   reads the tag from the live `install.sh` and takes that tag's serial from git. The job
+   publishes the site to GitHub Pages as `https://install.telcoin.network`: `/` and
+   `/install.sh` are the tag's installer, `/MANIFEST` and `/MANIFEST.asc` its release record,
+   and `/<tag>/install.sh`, `/<tag>/MANIFEST` and `/<tag>/MANIFEST.asc` are there for the
+   published release and every earlier signed release on main, so each release keeps a
+   stable installer URL. The `github-pages` environment must allow `scripts-v*` tags.
+   `install.sh` is pinned to its tag and carries the release keys; a copy without a tag
+   refuses ("names no release"). The same tag runs `publish-aws-templates.yml`, which makes
+   the same two checks before cfn-lint and never overwrites a published template (the
+   ta-aws-infra contract above).
 5. `bash tools/cut-release.sh status` prints what exists for the newest `release/*` branch and
    `scripts-v*` tag: the branch and its commit, the `MANIFEST` serial, whether `MANIFEST.asc`
    verifies, which release key signed the tag (a key of `lib/release-keys` at the tag) and the
@@ -1371,9 +1489,9 @@ into a pass. The jobs:
   `tools/check-gateway-pin.sh` on every `scripts-v*` tag and every push to main, and on a pull
   request that changes `lib/gateway.sh`, `lib/common.sh`, `lib/release-keys/`, the tool, `ci.yml`,
   `publish-installer.yml`, `MANIFEST`, `MANIFEST.asc` or `RELEASE`; with both pins empty it
-  downloads nothing and passes, and with the testnet pin set, as from `scripts-v2.2.0`, it
-  downloads that release's signed files and checks the pin against them. The mainnet placeholder
-  is checked against the testnet release it names, and refused once `TN_MAINNET_ENABLED` is 1.
+  downloads nothing and passes, and for each pin that is set (testnet from `scripts-v2.2.0`, and
+  mainnet from `scripts-v2.3.0`) it downloads that release's signed files and checks the pin
+  against them.
 - `opentofu` ("opentofu static checks", not a required check): `bash tools/check-opentofu.sh`
   on pull requests and pushes to main, never on a tag (`if: github.ref_type != 'tag'`), since it
   fetches providers and rulesets from public registries and an outage there must not fail a
@@ -1397,9 +1515,12 @@ each installs logrotate, ufw, openssh-server and nftables and runs every
 new assertion file needs the `P0-` prefix.
 
 `.github/workflows/publish-installer.yml` runs on a `scripts-v*` tag (or by hand on one). Its
-`build` job checks that the tag is on main, that `release-scripts.sh --check --tag` passes and
-that `tools/check-gateway-pin.sh` passes, then assembles the Pages site (`index.html`,
-`install.sh` and `CNAME`; no `.nojekyll`, since
+`build` job checks that the tag is on main, that `tools/check-release-tag.sh` finds a good
+signature by a release key on it, that `release-scripts.sh --check --tag --require-fresh`
+passes and that `tools/check-gateway-pin.sh` passes, then `tools/assemble-site.sh` checks the
+serial against the live site (release step 4) and assembles the Pages site (`index.html`,
+`install.sh`, `MANIFEST`, `MANIFEST.asc`, a `<tag>/` directory per signed release and
+`CNAME`; no `.nojekyll`, since
 `upload-pages-artifact` v4 and later drop dotfiles and artifact deploys never run Jekyll);
 `deploy` publishes it to GitHub Pages.
 
@@ -1482,7 +1603,7 @@ line.
   `gpgv` print the real status lines, so the status parser runs in every environment.
   `cut_release_test.sh` drives `cut-release.sh` against a bare repository on disk with
   stand-in `gh`, `gpg` and `curl`.
-- The P2P committee allowlist has `p2p_allow_install_test.sh` (the signed install of the tool and every refusal, each leaving an installed binary byte-identical, the config writer, and the floor capture: the union of files it hands the tool, the refusal without a peers map or committee file, the shrink refusal and `--accept-floor-shrink`, and the empty-floor warning) and `p2p_committee_mode_test.sh` (the verbs, the units, the kill switch, the lock rule and the `p2p_committee` status object), both on the stubs of `tools/tests/fwstub.sh`: a `#!/bin/sh` `tn-p2p-allow-sync` stand-in that records argv, environment and stdin, takes its output and exit codes from `TN_P2P_STUB_*` and writes a capture's floor from `TN_P2P_STUB_FLOOR`, and an nft stub that models `table inet tn_p2p_allow`; its systemctl stub prints `$SYSTEMCTL_SHOW` as it is for `show` (nothing when unset), which feeds check-node's and the status screen's read of the sync unit's last run.
+- The P2P committee allowlist has `p2p_allow_install_test.sh` (the signed install of the tool and every refusal, each leaving an installed binary byte-identical, the config writer, and the floor capture: the union of files it hands the tool, the refusal without a peers map or committee file, the shrink refusal and `--accept-floor-shrink`, and the empty-floor warning) and `p2p_committee_mode_test.sh` (the verbs, the units, the kill switch, the lock rule, `auto` with its timer, runner and record, and the `p2p_committee` status object), both on the stubs of `tools/tests/fwstub.sh`: a `#!/bin/sh` `tn-p2p-allow-sync` stand-in that records argv, environment and stdin, takes its output and exit codes from `TN_P2P_STUB_*` and writes a capture's floor from `TN_P2P_STUB_FLOOR`, and an nft stub that models `table inet tn_p2p_allow`; its systemctl stub prints `$SYSTEMCTL_SHOW` as it is for `show` (nothing when unset), which feeds check-node's and the status screen's read of the sync unit's last run.
   `p2p_reason_text_test.sh` checks that `fw_allow_reason_text rpc-method-missing` appears byte for byte in check-node.sh, and that both scripts word a failed sync and a failed unit run the same.
   `edit_config_resync_test.sh` covers edit-config's resync hook and its three call sites; `edit_config_admission_test.sh` and `setup_node_admission_test.sh` cover the resync after a changed trusted nodes or bootstrap peers map.
 - `release_keys_test.sh` drives `tools/check-release-keys.sh` on a fixture superproject and

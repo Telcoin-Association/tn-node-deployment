@@ -595,6 +595,7 @@ setup_take_lock() { rec lock; }
 setup_release_lock() { rec unlock; }
 for f in setup_read_passphrase init_public_rpc_flags init_install_flags init_node_inputs init_node_extra_flags \
          json_check_install_flags json_refuse_installed finalize_install_inputs finalize_node_extra_flags \
+         finalize_keys_ready finalize_chain_configs \
          step_welcome step_preflight step_config step_create_infrastructure step_generate_keys \
          step_write_config step_create_service step_public_rpc step_testnet_addons step_alerts step_final_summary; do
     eval "${f}() { rec ${f}; return 0; }"
@@ -1089,7 +1090,7 @@ export HB_NOLIB=1
 addon_run firewall-setup json
 unset HB_NOLIB
 check "firewall-setup --json --enable, lib without tn_host_baseline_refresh: rc 0, done ok, silent" "0 yes yes" "$RC $(done_ok) $(no_cnf)"
-check "firewall-setup: every change that writes a covered file refreshes (menu, --json, CLI, node ports, health sources, P2P committee on, sync and off)" "10" \
+check "firewall-setup: every change that writes a covered file refreshes (menu, --json, CLI, node ports, health sources, P2P committee on, sync, off, off's removal of the auto pieces and the auto engine copy)" "12" \
     "$(grep -c '^ *fw_baseline_refresh$' "$TN_TEST_REPO/firewall-setup.sh")"
 
 # --- setup-vpn.sh: enable, --sync-keys with a root flag, --disable -----------------

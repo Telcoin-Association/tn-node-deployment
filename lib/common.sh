@@ -33,10 +33,14 @@ readonly MAINNET_EXPLORER="https://telscan.io"
 # Mainnet is offered only when this is 1: option 2 of the interactive network
 # menu (select_network), --network mainnet in a setup-node --json run, and a
 # Node Manager UI setup on mainnet (the UI helper asks tn_mainnet_enabled). At
-# 0 each of them refuses before anything on the host changes. It is flipped to 1
-# at launch, in the same release that pins the mainnet chain configs
-# (tn_chain_config_pin) and sets MIN_SOURCE_VERSION_MAINNET.
-readonly TN_MAINNET_ENABLED=0
+# 0 each of them refuses before anything on the host changes. It was flipped to 1
+# for the launch, in the same change that pins the mainnet chain configs
+# (tn_chain_config_pin), the mainnet bootstrap servers
+# (MAINNET_BOOTSTRAP_SERVERS_SHA256) and the worker gateway (lib/gateway.sh
+# GW_MAINNET_IMAGE_PIN with GW_MAINNET_PIN_RELEASE), and sets
+# MIN_SOURCE_VERSION_MAINNET, all from telcoin-network v1.0.0.
+# ui/test_mainnet_flag.py fails when this is 1 and any of them is empty.
+readonly TN_MAINNET_ENABLED=1
 
 # tn_mainnet_enabled -- rc 0 when this script release offers mainnet
 # (TN_MAINNET_ENABLED is 1), rc 1 otherwise.
@@ -49,11 +53,8 @@ tn_mainnet_enabled() {
 # binary (--install-method existing --binary-path), so validators can generate
 # their keys and proofs of possession before the mainnet genesis, its chain
 # configs or a signed mainnet release exist. That run needs no chain configs and
-# never starts the node. Finalize, a full install and the Node Manager UI stay
-# refused by TN_MAINNET_ENABLED; at 0 this keygen is refused too. The worker
-# gateway is refused by neither flag, but lib/gateway.sh reads TN_MAINNET_ENABLED:
-# at 0 it takes a testnet release's image as the mainnet placeholder pin and
-# only warns about a query URL off mainnet's chain; at 1 it refuses both.
+# never starts the node. Finalize, a full install, the gateway and the Node
+# Manager UI stay refused by TN_MAINNET_ENABLED; at 0 this keygen is refused too.
 readonly TN_MAINNET_KEYGEN_ENABLED=1
 
 # tn_mainnet_keygen_enabled -- rc 0 when this script release offers mainnet key
@@ -128,7 +129,7 @@ readonly DEFAULT_WORKER_PORT="49594"
 readonly DEFAULT_RPC_PORT="8545"
 # network-gated: the comment names the testnet fleet; 9101 is the default on every network
 readonly DEFAULT_METRICS_PORT="9101"   # node loopback Prometheus endpoint (matches the adiri fleet)
-readonly COMMON_VERSION="2.2.8"
+readonly COMMON_VERSION="2.2.12"
 
 # The operator runbook, for any message that should point operators at it.
 readonly TN_OPERATOR_GUIDE_URL="https://github.com/Telcoin-Association/tn-node-deployment/blob/main/OPERATOR.md"
@@ -183,7 +184,7 @@ readonly NETWORK_TAG_SUFFIX_MAINNET=""
 # all three. main and custom refs stay available in the picker.
 # Bump this when the Telcoin team retires a baseline.
 readonly MIN_SOURCE_VERSION_TESTNET="0.13.0"
-readonly MIN_SOURCE_VERSION_MAINNET=""  # mainnet not launched; no minimum yet
+readonly MIN_SOURCE_VERSION_MAINNET="1.0.0"  # v1.0.0, the first mainnet release
 
 # -----------------------------------------------------------------------------
 # COLOURS
@@ -4661,6 +4662,12 @@ _tn_start_script_checked() {
 # log-reader group, which lets the node through the root:telcoin-log log dir
 # into its setgid node log dir; UMask=0027 then leaves the files it writes
 # there group-readable for the log shipper.
+# On a start-limit hit (five failed starts in 60 s) or any other failed stop,
+# OnFailure= starts telcoin-heartbeat.service, the private alerts add-on's
+# runner, which pushes the node's state and the unit's Result to the operator's
+# monitors at once. When the add-on is not enabled that unit does not exist;
+# systemd logs one "Failed to enqueue OnFailure= job" line per failure and
+# nothing else happens.
 _tn_node_unit_text() {
     local method="${1:-}" cred="" out err rw dbin
     _tn_gen_settings "$method" || return 1
@@ -4684,6 +4691,7 @@ After=network-online.target docker.service
 Wants=network-online.target docker.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
+OnFailure=telcoin-heartbeat.service
 
 [Service]
 Type=simple
@@ -4719,6 +4727,7 @@ After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
+OnFailure=telcoin-heartbeat.service
 
 [Service]
 Type=simple
@@ -5679,16 +5688,21 @@ _tn_wait_say() {
 # Environment: TN_SKIP_EPOCH_WAIT=1 skips the wait; TN_EPOCH_MARGIN is how close
 # the boundary must be before waiting; TN_EPOCH_SETTLE is the pause after the
 # epoch changes. Left unset, both follow the epoch length once an epoch read
-# gives it (_tn_epoch_timing): margin epochDuration/72 clamped to 300-900 s,
-# settle epochDuration/240 clamped to 90-300 s, which is 300 and 90 for a 6 h
-# epoch and 900 and 300 for a 7-day one; a whole number of seconds set in the
-# environment is used as given. When no epoch read gives the length (the blind
-# wait) they follow the network's epoch constant the same way
-# (tn_network_epoch_duration: 21600 s on mainnet and testnet, so 300 and 90),
-# and are 300 and 90 on a network without one. TN_EPOCH_WAIT_MAX (1800) caps
-# the whole wait as set, settle included, and 0 turns the wait off; once the
-# epoch length is known, a cap shorter than margin + settle + two polls is kept
-# and warned about, since the wait may then end before the epoch has settled.
+# gives it (_tn_epoch_timing): margin epochDuration/72 clamped to 300-900 s plus
+# the stop-and-start allowance, settle epochDuration/240 clamped to 90-300 s,
+# which is 480 and 90 for a 6 h epoch and 1080 and 300 for a 7-day one; a whole
+# number of seconds set in the environment is used as given.
+# TN_EPOCH_STOP_ALLOWANCE (180, 0 off) is that allowance: the margin must also
+# cover the stop itself (TimeoutStopSec up to 120 s), the post-stop backup and
+# re-render, and the data dir open, so a derived or default margin gets it and a
+# TN_EPOCH_MARGIN from the environment does not (_tn_epoch_stop_allowance).
+# When no epoch read gives the length (the blind wait) they follow the network's
+# epoch constant the same way (tn_network_epoch_duration: 21600 s on mainnet and
+# testnet, so 480 and 90), and are 480 and 90 on a network without one.
+# TN_EPOCH_WAIT_MAX (1800) caps the whole wait as set, settle included, and 0
+# turns the wait off; once the epoch length is known, a cap shorter than
+# margin + settle + two polls is kept and warned about, since the wait may then
+# end before the epoch has settled.
 # TN_EPOCH_POLL (15, clamped to 5-20) is the poll and heartbeat interval. Each
 # epoch read while waiting may take at most 30 - poll seconds, so two heartbeats
 # are never more than 30 s apart.
@@ -5706,7 +5720,7 @@ _tn_wait_say() {
 #   2. Time to the boundary unreadable: warn and return; but for a node whose
 #      mode was unreadable (step 1), warn and wait TN_EPOCH_MARGIN +
 #      TN_EPOCH_SETTLE seconds (unless set, derived from the network's epoch
-#      constant: 300 + 90 on mainnet and testnet), at most TN_EPOCH_WAIT_MAX
+#      constant: 480 + 90 on mainnet and testnet), at most TN_EPOCH_WAIT_MAX
 #      as set (_tn_wait_blind). Otherwise margin and settle follow the epoch length
 #      read with the boundary, and the cap is checked against them. More than
 #      the margin away: log and return. Passed more than the margin ago
@@ -5789,13 +5803,29 @@ _tn_wait_blind() {
     return 0
 }
 
+# _tn_epoch_stop_allowance -- the seconds a derived or default restart margin
+# adds for the restart itself: TN_EPOCH_STOP_ALLOWANCE when it is a whole number
+# of seconds, else 180. The margin must also cover the stop itself
+# (TimeoutStopSec up to 120 s), the post-stop backup and re-render, and the data
+# dir open, so the derived or default margin gets this allowance; a
+# TN_EPOCH_MARGIN from the environment is used as given and gets none.
+_tn_epoch_stop_allowance() {
+    if [[ "${TN_EPOCH_STOP_ALLOWANCE:-}" =~ ^[0-9]{1,9}$ ]]; then
+        printf '%s\n' "$(( 10#$TN_EPOCH_STOP_ALLOWANCE ))"
+        return 0
+    fi
+    printf '%s\n' 180
+}
+
 # _tn_epoch_timing DUR -- the margin and settle of tn_wait_restart_window for an
 # epoch of DUR seconds (0 when the length is not known), printed as
 #   <margin> <margin-source> <settle> <settle-source>
 # A TN_EPOCH_MARGIN or TN_EPOCH_SETTLE that is a whole number of seconds is used
 # as given, never clamped (source "env"). Otherwise margin is DUR/72 clamped to
 # 300-900 and settle DUR/240 clamped to 90-300 (source "derived"); with DUR 0 the
-# fixed 300 and 90 apply (source "default").
+# fixed 300 and 90 apply (source "default"). A derived or default margin then
+# gets the stop-and-start allowance on top (_tn_epoch_stop_allowance, 180 s by
+# default), so a 6 h epoch gives 480.
 _tn_epoch_timing() {
     local dur="${1:-0}" margin settle msrc ssrc
     [[ "$dur" =~ ^[0-9]{1,18}$ ]] || dur=0
@@ -5816,6 +5846,10 @@ _tn_epoch_timing() {
         margin=$(( 10#$TN_EPOCH_MARGIN ))
         msrc="env"
     fi
+    # A derived or default margin also covers the stop and start themselves.
+    if [[ "$msrc" != "env" ]]; then
+        margin=$(( margin + $(_tn_epoch_stop_allowance) ))
+    fi
     if [[ "${TN_EPOCH_SETTLE:-}" =~ ^[0-9]{1,9}$ ]]; then
         settle=$(( 10#$TN_EPOCH_SETTLE ))
         ssrc="env"
@@ -5824,16 +5858,36 @@ _tn_epoch_timing() {
 }
 
 # _tn_epoch_timing_text MARGIN MSRC SETTLE SSRC DUR -- one sentence for the wait's
-# messages saying which margin and settle are in effect and where they came from.
+# messages saying which margin and settle are in effect and where they came from,
+# then the allowance sentence of _tn_epoch_allowance_text.
 _tn_epoch_timing_text() {
     local margin="$1" msrc="$2" settle="$3" ssrc="$4" dur="$5"
     if [[ "$msrc" == "derived" && "$ssrc" == "derived" ]]; then
         printf 'Margin %ss and settle %ss, derived from a %s s epoch.' "$margin" "$settle" "$dur"
+        _tn_epoch_allowance_text "$msrc"
         return 0
     fi
     printf 'Margin %s; settle %s.' \
         "$(_tn_epoch_source_text "$margin" "$msrc" TN_EPOCH_MARGIN "$dur")" \
         "$(_tn_epoch_source_text "$settle" "$ssrc" TN_EPOCH_SETTLE "$dur")"
+    _tn_epoch_allowance_text "$msrc"
+}
+
+# _tn_epoch_allowance_text MSRC -- " The margin includes the <N>s stop-and-start
+# allowance (TN_EPOCH_STOP_ALLOWANCE).", with its leading space, when the margin
+# source MSRC is not env and the allowance is above 0; else nothing, so the
+# timing texts with TN_EPOCH_STOP_ALLOWANCE=0 read as they did before it. Always
+# rc 0.
+_tn_epoch_allowance_text() {
+    local allow
+    if [[ "${1:-}" == "env" ]]; then
+        return 0
+    fi
+    allow="$(_tn_epoch_stop_allowance)"
+    if (( allow > 0 )); then
+        printf ' The margin includes the %ss stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).' "$allow"
+    fi
+    return 0
 }
 
 # _tn_epoch_source_text VALUE SOURCE NAME DUR -- "300s from TN_EPOCH_MARGIN",
@@ -5850,9 +5904,11 @@ _tn_epoch_source_text() {
 # naming the margin and settle in effect and where each came from: the network's
 # epoch constant DUR (tn_network_epoch_duration, source "derived"),
 # TN_EPOCH_MARGIN or TN_EPOCH_SETTLE ("env"), or the fixed default when the
-# network has no constant ("default"). "Margin 300s and settle 90s (network
+# network has no constant ("default"). "Margin 480s and settle 90s (network
 # default: epoch 21600 s)." or "Margin 120s (TN_EPOCH_MARGIN) and settle 90s
-# (network default: epoch 21600 s)."
+# (network default: epoch 21600 s).", then the allowance sentence of
+# _tn_epoch_allowance_text. The blind wait prints only this text, so the
+# allowance is named once.
 _tn_blind_timing_text() {
     local margin="$1" msrc="$2" settle="$3" ssrc="$4" dur="$5" m="default" s="default"
     case "$msrc" in
@@ -5870,6 +5926,7 @@ _tn_blind_timing_text() {
     else
         printf 'Margin %ss (%s) and settle %ss (%s).' "$margin" "$m" "$settle" "$s"
     fi
+    _tn_epoch_allowance_text "$msrc"
 }
 
 tn_wait_restart_window() {
@@ -8002,33 +8059,38 @@ tn_host_baseline_status() {
 # the servers, unchanged, into the binary). A node these scripts start has no
 # --chain, so it dials the servers its data dir's committee.yaml names: new
 # installs keep the file at the tag.
-# Mainnet: the tag and the hashes are empty until the genesis ceremony
-# publishes the files and a signed script release carries both; while the tag
-# is empty nothing is fetched, and while any hash is empty a mainnet install or
-# refresh refuses (tn_chain_configs_check). Devnet has neither.
+# Mainnet: chain-configs/mainnet in the telcoin-network repository at
+# MAINNET_CHAIN_CONFIGS_TAG, the tag of v1.0.0, the first mainnet release; one
+# hash per file. An empty tag would fetch nothing, and an empty hash would make
+# a mainnet install or refresh refuse (tn_chain_configs_check). Devnet has
+# neither.
 readonly TESTNET_CHAIN_CONFIGS_TAG="v0.16.0-adiri"  # network-gated: testnet constant: the tag of the testnet chain-config pins
 readonly TESTNET_GENESIS_SHA256="670c94e3816686bd4da5aedbfa994d4f362452eaf2552b2757f05226608188c2"
 readonly TESTNET_COMMITTEE_SHA256="009b6d7b568f7d04734b657080d55621eed70f68ecefe1284dd8cdd0f42f15ce 886f016b6ce8970f3019ec8f48c0847cf113950b6dc7a7d950e3be4aac50cd1f"
 readonly TESTNET_PARAMETERS_SHA256="7c6a44712faef1dc47dbc5b4f21f62d1eeabf1f0d54d2cb600ad6c65d4eda091"
-readonly MAINNET_CHAIN_CONFIGS_TAG=""
-readonly MAINNET_GENESIS_SHA256=""
-readonly MAINNET_COMMITTEE_SHA256=""
-readonly MAINNET_PARAMETERS_SHA256=""
-# The testnet bootstrap servers: chain-configs/testnet/bootstrap_servers.yaml at
-# TESTNET_CHAIN_CONFIGS_TAG. telcoin-network #1848 moved the servers out of
+readonly MAINNET_CHAIN_CONFIGS_TAG="v1.0.0"
+readonly MAINNET_GENESIS_SHA256="68a48905036da787ed2519216ee0eca564b939355ab4db60d07aa8e4a1289612"
+readonly MAINNET_COMMITTEE_SHA256="9c23d791b924f99f451133521ebf90ed2596e472cfc574114c33256ba92049e7"
+readonly MAINNET_PARAMETERS_SHA256="ef669af21abaf85ef0e91d966e8f6c8d88632d6f60a59ea31503a3067bc2595b"
+# The bootstrap servers: chain-configs/<network>/bootstrap_servers.yaml at the
+# network's chain-config tag. telcoin-network #1848 moved the servers out of
 # committee.yaml (which keeps "bootstrap_servers: {}") into that file, which the
 # node reads only when started with --chain; these scripts start it without, so
 # a new install with no --bootstrap-peers map gets the file as its map
-# (setup-node's setup_default_bootstrap_peers). Empty while the tag carries no
-# network-gated: testnet tag history; the pin below is read on testnet only
-# such file, as v0.16.0-adiri does (its committee.yaml still names the servers):
-# then nothing is read and nothing changes. The pin says what the tag carries:
-# a tag with the file and no pin, or a pin and a tag without the file, refuses
-# the install. Moving the tag past #1848 sets it in the same change, from
+# (setup-node's setup_default_bootstrap_peers). Each pin says what its tag
+# carries: a tag with the file and no pin, or a pin and a tag without the file,
+# refuses the install (tn_chain_configs_from_tag).
+# Testnet: empty while the tag carries no such file, as
+# network-gated: testnet tag history; TESTNET_BOOTSTRAP_SERVERS_SHA256 is read on testnet only
+# v0.16.0-adiri does (its committee.yaml still names the servers): then nothing
+# is read and nothing changes. Moving the tag past #1848 sets it in the same
+# change, from
 #   git show <tag>:chain-configs/testnet/bootstrap_servers.yaml | sha256sum
-# Mainnet has no such pin and its file is never read: until the genesis
-# ceremony it holds a placeholder set, not the servers of the network.
+# Mainnet: the file at MAINNET_CHAIN_CONFIGS_TAG, which carries it, from
+#   git show <tag>:chain-configs/mainnet/bootstrap_servers.yaml | sha256sum
+# A mainnet tag that carries the file while this pin is empty is refused.
 readonly TESTNET_BOOTSTRAP_SERVERS_SHA256=""
+readonly MAINNET_BOOTSTRAP_SERVERS_SHA256="0a91877fe8ab695e7143bfa0a15c3b4e21bdb2f757cc840e55b71e7e96e7c1bd"
 
 # tn_chain_config_pin NETWORK FILE -- the pinned sha256 of FILE (genesis.yaml,
 # committee.yaml or parameters.yaml) for NETWORK: one hash, or several
@@ -8059,13 +8121,14 @@ tn_chain_config_pin_ok() {
 }
 
 # tn_bootstrap_servers_pin NETWORK -- the pinned sha256 of bootstrap_servers.yaml
-# at NETWORK's chain-config tag (TESTNET_BOOTSTRAP_SERVERS_SHA256). rc 0 on
-# testnet, printing the pin, or nothing while the tag carries no such file; rc 1
-# on any other network, whose bootstrap_servers.yaml is never read (mainnet's
-# holds a placeholder set until the genesis ceremony).
+# at NETWORK's chain-config tag (TESTNET_BOOTSTRAP_SERVERS_SHA256,
+# MAINNET_BOOTSTRAP_SERVERS_SHA256). rc 0 on testnet and mainnet, printing the
+# pin, or nothing while the network's tag carries no such file; rc 1 on devnet
+# and any other network, whose bootstrap_servers.yaml is never read.
 tn_bootstrap_servers_pin() {
     case "${1:-}" in
         testnet) [[ -z "$TESTNET_BOOTSTRAP_SERVERS_SHA256" ]] || printf '%s\n' "$TESTNET_BOOTSTRAP_SERVERS_SHA256" ;;
+        mainnet) [[ -z "$MAINNET_BOOTSTRAP_SERVERS_SHA256" ]] || printf '%s\n' "$MAINNET_BOOTSTRAP_SERVERS_SHA256" ;;
         *) return 1 ;;
     esac
     return 0
@@ -8157,7 +8220,7 @@ tn_chain_configs_check() {
 
 # tn_chain_configs_tag NETWORK -- print the telcoin-network tag NETWORK's
 # chain-config pins come from: TESTNET_CHAIN_CONFIGS_TAG on testnet,
-# MAINNET_CHAIN_CONFIGS_TAG on mainnet (empty until the genesis ceremony).
+# MAINNET_CHAIN_CONFIGS_TAG on mainnet.
 # Prints nothing for an empty tag, devnet or any other network. rc 0.
 tn_chain_configs_tag() {
     local tag=""
@@ -8292,9 +8355,11 @@ tn_chain_configs_from_tag() {
             break
         fi
     done
-    # A tag that keeps its bootstrap servers in a file no pin covers: its
-    # committee.yaml names none, so a node set up from it would dial no one.
-    if [[ $rc -eq 0 && -n "$ref" ]] && bpin="$(tn_bootstrap_servers_pin "$net" 2>/dev/null)" && [[ -z "$bpin" ]] \
+    # A tag that keeps its bootstrap servers in a file no pin covers, on any
+    # network (an empty pin, or none at all: rc 1): its committee.yaml names
+    # none, so a node set up from it would dial no one.
+    bpin="$(tn_bootstrap_servers_pin "$net" 2>/dev/null)" || bpin=""
+    if [[ $rc -eq 0 && -n "$ref" && -z "$bpin" ]] \
         && [[ -n "$(_tn_chain_configs_git "$dir" ls-tree --name-only "$ref" -- "chain-configs/${net}/bootstrap_servers.yaml" 2>/dev/null)" ]]; then
         _tn_guard_say warn "${tag} carries chain-configs/${net}/bootstrap_servers.yaml, but these scripts pin no sha256 for it; nothing was installed." "$fn"
         rc=1
@@ -8655,10 +8720,10 @@ readonly TN_RELEASE_BASE_URL="https://github.com/Telcoin-Association/telcoin-net
 # as root on every validator changes only with a reviewed scripts release, never
 # by fetching "latest".
 readonly TN_P2P_ALLOW_BASE_URL="https://github.com/Telcoin-Association/tn-p2p-allow-sync/releases/download"
-readonly TN_P2P_ALLOW_VERSION="v0.1.2"
+readonly TN_P2P_ALLOW_VERSION="v0.1.3"
 # The sha256 of the TN_P2P_ALLOW_VERSION tarball, from the SHA256SUMS of its signed
 # release; without a pin the install refuses.
-readonly TN_P2P_ALLOW_TARBALL_SHA256="1177ee11c48a5ff27a2de78fed8de8168360e4810ed23956cd169aa5cc0765d8"
+readonly TN_P2P_ALLOW_TARBALL_SHA256="bb5e28e8e46f7b62ded70e10d02a90e6ac31e168d3b28ae45b6613efd6a15531"
 # The installed binary (root 0755), and the config format firewall-setup.sh writes
 # for it (CONFIG_VERSION=), which its --version must name as its config-version.
 readonly TN_P2P_ALLOW_BIN="${TN_ROOT_PREFIX:-}/usr/local/libexec/telcoin/tn-p2p-allow-sync"

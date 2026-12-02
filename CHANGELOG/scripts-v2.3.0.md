@@ -1,18 +1,13 @@
-# scripts-v2.3.0 (not released yet)
+# scripts-v2.3.0 (December 2026)
 
-<!-- release: remove this paragraph when the release is cut, and give the title its month -->
-`scripts-v2.3.0` will follow `scripts-v2.2.0`. It is not cut yet. This note collects what has
-merged into `main` since `scripts-v2.2.0`; `update-scripts.sh` and the installer keep installing
-`scripts-v2.2.0` until the release is tagged. Its serial and dates are set then, and its number
-may still change.
-
-So far it holds five fixes for what could cut a mainnet validator off, or stop it, on genesis day,
-a way to generate mainnet keys before the mainnet genesis exists, an RPC URL for a mainnet
-validator's worker gateway from those keys on, a worker gateway that can run for mainnet before
-genesis with checks of its public side, and an OpenTofu deployment of a validator and its gateway.
-Mainnet starts with ten staked validators on a closed subnet that the rest of the network reaches
-through trusted observer hubs, and a validator that cannot be reached at genesis cannot be fixed in
-time.
+`scripts-v2.3.0` follows `scripts-v2.2.0`. It holds five fixes for what could cut a mainnet
+validator off, or stop it, on genesis day, a way to generate mainnet keys before the mainnet
+genesis exists, an RPC URL for a mainnet validator's worker gateway from those keys on, a finalize
+that checks those keys before it writes anything, an update that starts the node again when its
+run is cut short after the stop, and mainnet itself, switched on with the pins of telcoin-network
+`v1.0.0`. Mainnet starts with ten staked validators on a closed subnet that the rest of the
+network reaches through trusted observer hubs, and a validator that cannot be reached at genesis
+cannot be fixed in time.
 
 1. The kill switch opens the P2P ports. `firewall-setup.sh --p2p-committee off` on a host with a
    static source list put the per-source rules back and cut off every committee peer outside
@@ -31,35 +26,51 @@ time.
    mainnet the node-side public RPC site and a worker gateway no longer front one node together
    (see [setup-node 2.1.7](#setup-node-217) and [install-caddy 2.2.2](#install-caddy-222);
    OPERATOR.md sections 2.12 and 4.15).
-7. A mainnet worker gateway can be set up, and its name and certificate checked, before genesis:
-   the testnet release's gateway image stands in as the mainnet pin while mainnet is not enabled,
-   and check-node checks a gateway host's DNS, certificate and firewall (see
-   [setup-gateway 2.3.0 and lib/gateway 2.3.0](#setup-gateway-230-and-libgateway-230) and
-   [check-node 2.2.2](#check-node-222); OPERATOR.md section 4.15).
-8. An OpenTofu deployment for AWS, Google Cloud and Azure builds a validator host and its
-   worker-gateway host, with a Terragrunt layer for client-side state encryption, an opt-in
-   backup of the node keys, opt-in snapshots of the data disk and Ubuntu 26.04 as the default
-   image; it is not shipped to hosts, and its hosts need this release from the installer (see
-   [OpenTofu deployment](#opentofu-deployment); OPERATOR.md section 2.13).
+7. A `--json` finalize checks the network keygen recorded, the keys and the stored passphrase
+   before it writes the configuration, gets the pinned chain configs itself or takes
+   `--genesis-dir`, and reports done only once the node answers RPC (see [setup-node
+   2.1.8](#setup-node-218) and [Node Manager UI 2.1.4](#node-manager-ui-214-and-install-ui-211);
+   OPERATOR.md section 7.1).
+8. update-node starts the node again when its run ends between the stop and the start, refuses an
+   unknown running release on mainnet, checks the floor and the downgrade again at apply, and
+   leaves room for the restart in the epoch margin; a failed start of the node unit reaches the
+   alerts add-on at once (see [update-node 2.2.0](#update-node-220),
+   [lib/common 2.2.11](#libcommon-2211) and
+   [lib/alerts 2.1.1 and lib/tn-heartbeat 2.2.1](#libalerts-211-and-libtn-heartbeat-221);
+   OPERATOR.md sections 4.2 and 9).
+9. Mainnet is switched on, with the chain configs, the bootstrap servers and the worker-gateway
+   image of telcoin-network `v1.0.0`, the first mainnet release, pinned; a mainnet keygen is then
+   an ordinary keygen, and the keygen-only run of item 5 no longer applies (see
+   [lib/common 2.2.12, lib/gateway 2.4.1 and Node Manager UI
+   2.1.5](#libcommon-2212-libgateway-241-and-node-manager-ui-215); OPERATOR.md sections 1.5, 2.12
+   and 4.15).
 
-Nothing here enables mainnet: `TN_MAINNET_ENABLED` stays 0, and finalize, the interactive install
-and the Node Manager UI stay refused on mainnet. The mainnet gateway pin is a placeholder that the
-release enabling mainnet must replace with a mainnet release.
+This release enables mainnet: `TN_MAINNET_ENABLED` is 1, and setup, finalize, the interactive
+install, the worker gateway and the Node Manager UI take mainnet with the pins of telcoin-network
+`v1.0.0`. `scripts-v2.2.0` keeps mainnet off, with no mainnet pins.
 
 | Component | Version |
 |---|---|
 | firewall-setup | 2.2.1 |
-| setup-node | 2.1.7 |
+| setup-node | 2.1.8 |
 | edit-config | 2.2.4 |
-| check-node | 2.2.2 |
+| check-node | 2.3.0 |
+| prepare-stake | 2.1.0 |
 | install-caddy | 2.2.2 |
-| setup-gateway | 2.3.0 |
 | migrate-node-naming | 2.0.1 |
-| lib/common (`COMMON_VERSION`) | 2.2.8 |
-| lib/gateway (`GATEWAY_VERSION`) | 2.3.0 |
+| update-scripts | 2.2.2 |
+| setup-gateway | 2.4.0 |
+| lib/common (`COMMON_VERSION`) | 2.2.12 |
+| lib/gateway (`GATEWAY_VERSION`) | 2.4.1 |
+| lib/tn-heartbeat (`HEARTBEAT_VERSION`) | 2.2.1 |
+| telcoin-ui (`UI_VERSION`) | 2.1.5 |
+| install-ui | 2.1.1 |
+| update-node | 2.2.0 |
+| lib/alerts (`ALERTS_VERSION`) | 2.1.1 |
 
-Every other script, library and UI file keeps its version. setup-node 2.1.7 and edit-config 2.2.4
-need lib/common 2.2.8, which the release installs with them.
+Every other script, library and UI file keeps its version; `ui/telcoin-ui-helper.sh` has no
+version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2.0 need lib/common
+2.2.11, which the release installs with them.
 
 ## What changed
 
@@ -105,7 +116,7 @@ need lib/common 2.2.8, which the release installs with them.
   `--json --phase=keygen --network mainnet` stopped at `Mainnet is not enabled in this script release ...` for every install method, and with only that switch on it still stopped before key generation, at the empty chain-config pins, after it had created the service user, the directories and `.node-meta`.
   It now runs with `--install-method existing --binary-path <binary>`: a binary whose `--version` lists any build feature is refused before anything on the host changes, the chain configs are skipped, the keytool signs the proof of possession for `--address`, the passphrase is stored as an encrypted credential, and the run says to send `node-info.yaml` and never `node-keys/` or the passphrase.
   `release`, `docker` and `source` are refused with a message that names this way.
-  Finalize, the interactive install and the Node Manager UI stay refused on mainnet with the message of before.
+  Finalize, the interactive install and the Node Manager UI stay refused on mainnet with the message of before while `TN_MAINNET_ENABLED` is 0; [lib/common 2.2.12](#libcommon-2212-libgateway-241-and-node-manager-ui-215) sets it to 1, and a mainnet keygen is then an ordinary keygen.
 - An existing binary on mainnet is held to the build-feature rule of mainnet releases and images (none), so a testnet or test build is refused.
   The mainnet keygen ran the `--binary-path` file as root for its `--version` before it checked that the file is root-owned, and with no time limit.
   It now runs it only once it is a root-owned file, not group- or other-writable, in root-owned directories (else `refusing <path>: the node binary must be a root-owned file, ...`, as on testnet), after every other input passed, and gives it 30 seconds (`... its --version did not finish within 30 seconds, ...`).
@@ -145,6 +156,28 @@ need lib/common 2.2.8, which the release installs with them.
   With `--rpc-domain <d>` over such a record, or on a mainnet validator, setup enables no public RPC site: it says that `https://<d>/` is advertised for the gateway, or warns that the record is kept and names the way to `<d>` (on a validator, and on testnet and devnet, `rpc-advertise --rpc-domain <d>`; on a mainnet node that is not a validator `rpc-unadvertise`, then `rpc-enable --rpc-domain <d>`), and the closing summary shows the gateway's URL in place of the https and wss endpoints, with those two commands for a mainnet node that is not a validator.
 - On mainnet the interactive RPC prompt says that Enter accepts the default name, shown after key generation; on a mainnet validator it asks for the worker gateway's name, with no inbound IP question.
 
+### setup-node 2.1.8
+
+- Fix for `--json --phase=finalize` on a host whose keys, stored passphrase or network record do not match what finalize is given (this repository's #91).
+  Finalize checked only that a stored passphrase file was there, wrote the configuration and the unit, started the node and reported `"ok":true` after one `systemctl is-active` 3 seconds later, so a node that stopped after that was still reported as finalized.
+  Before it writes the configuration, finalize now checks that `node-keys/bls.kw` and `node-info.yaml` are regular files in the data directory, decrypts the stored passphrase, and has the release's `keytool verify` open the BLS key with it.
+  A missing file (`finalize needs the keys keygen made, and <path> is missing ...`), a credential that does not decrypt on the host (`The stored passphrase credential <cred> does not decrypt on this host, ...`), a passphrase that does not open the key (`The stored passphrase does not open the BLS key in <data dir> (keytool verify, exit <N>). ...`) and a keytool that cannot start (`keytool verify could not run (exit <N>: <first line>); nothing was written.`) stop it.
+  A release with no `keytool verify` is not refused: the run logs `keytool verify is not in this release; the stored passphrase is not checked against the key before the start.` and goes on.
+  The passphrase stays in an unexported shell variable: it is never on a command line or in a message.
+- After the start, finalize waits until the unit is active and its RPC answers `eth_chainId` on `127.0.0.1`, every 3 seconds for up to `TN_CRED_HEALTH_SECS` seconds (default 300).
+  A unit that stops, or no answer in that time, ends the run with `"ok":false` and `<service> did not hold after the start (<reason>). It stays installed and enabled; finalize is not reported as done. ...`, so a `done` event that says finalized now means the node runs and read its key.
+  An interactive install keeps its 3-second check.
+- Finalize gets the chain configs itself.
+  It ran no fetch, so a finalize whose `/etc/telcoin/chain-configs/<network>/` did not hold the pinned files stopped with `Chain config files missing and cannot prompt in non-interactive mode.` and no way out in the message.
+  It now gets the pinned files before it writes the configuration, as keygen does, and names `--genesis-dir` when it cannot (`The <network> chain configs were refused (see above); nothing was copied. Finalize can also take --genesis-dir <dir>, ...`).
+  With `--genesis-dir <dir>` it fetches nothing and checks that directory's files against the pins, as before.
+  The refusal for missing files now names the files, the directory to copy them to and `--genesis-dir <dir>`.
+- Finalize holds to the network keygen recorded.
+  Only a host recorded for mainnet refused another network, so a finalize for another network went ahead over keys made for testnet or devnet.
+  A `--network` other than the recorded `NETWORK` is now refused right after the root check: `--network <network> differs from NETWORK=<recorded>, which keygen recorded in <.node-meta>: the keys on this host were made for <recorded>. ...`.
+- On mainnet, finalize holds an existing binary to the build-feature rule of the mainnet keygen (`Refusing the node binary at <path>: it is not a mainnet build ...`), and refuses a plaintext passphrase file: `--passphrase-method stdin` at finalize as at keygen, and a recorded `PASSPHRASE_METHOD=stdin` (`PASSPHRASE_METHOD=stdin is recorded in <.node-meta>, and a plaintext passphrase file is not taken on mainnet: ...`).
+  Finalize stays refused on mainnet while `TN_MAINNET_ENABLED` is 0, so these two checks run once a release enables it.
+
 ### edit-config 2.2.4
 
 - With P2P committee mode on, an edit that changed the trusted nodes map (`--set trusted_nodes=`, or the menu) resyncs the allowlist once the node came back from its restart, as an edit of the bootstrap peers already did, so the floor holds the new hubs at once instead of after the next timer run.
@@ -170,19 +203,33 @@ need lib/common 2.2.8, which the release installs with them.
   It now prints `public RPC: https://<name>/ (the worker gateway's, RPC_ADVERTISED_VIA=gateway; no Caddy site on this host)`, compares worker 0 in `node-info.yaml` with `https://<name>/` and no WebSocket URL (a mismatch names `rpc-advertise --rpc-domain <name>`), and asks `GET https://<name>/health` once, with the options of `rpc-advertise`'s own check.
   A 200 is `public RPC: OK`. A name that does not resolve and is the node's default name (`tn_rpc_default_host`, when the library has it) gets a warning that its A record comes from the TAO, with the handoff and the route to a name of one's own; another such name gets `fix: point the A record of <name> at your worker gateway's static IP`; any other answer names `bash setup-gateway.sh --status` on the gateway host.
   It never probes wss or names `rpc-enable` there, and, like the rest of the block, it only warns: no health issue, no change to the exit code.
-- A host where Caddy fronts a worker gateway gets a section `Checking the worker gateway's public edge (Caddy)...` after the gateway section (OPERATOR.md section 4.15).
-  `/ready` not 200 while the gateway runs is a warning on a node host, and an issue on a host with no node, whose one job is to take transactions to the validator.
-  The name's DNS comes from `install-caddy.sh --json --phase=gateway-check-dns`: a name that does not resolve is an issue, and one that resolves to an address that is neither the host's nor local is a warning.
-  `GET https://<name>/health` through Caddy on the host (`curl --resolve <name>:443:127.0.0.1`) must answer 200 over a verified certificate, else an issue with its fix; with `openssl` on the host, a certificate that expires within 14 days is a warning, since Caddy's own renewal is failing.
-  `ufw` must be active and allow 80/tcp and 443/tcp from anywhere, else an issue naming `firewall-setup.sh --enable`; reading it needs root.
-  One information line says that the cloud's own firewall rules cannot be seen from the host.
-- Fix for a mainnet validator behind a worker gateway: with `GATEWAY_UPSTREAM` in `.node-meta`, the `--healthcheck` on the node line is the gateway's readiness port, which `edit-config.sh --set gateway_upstream` sets, and check-node failed it as the testnet health monitor.
-  It now reports it as OK (`--healthcheck <value> on the node line serves the worker gateway at <upstream> (GATEWAY_UPSTREAM), not the testnet health monitor`); `ENABLE_HEALTHCHECK_MONITOR=true` stays an error, and so does the flag without `GATEWAY_UPSTREAM`.
-  A `GATEWAY_UPSTREAM` set more than once gets a warning that whether `--healthcheck` on the node line serves a gateway was not checked; `ENABLE_HEALTHCHECK_MONITOR=true` is still an error then.
-- On a mainnet validator with `GATEWAY_UPSTREAM`, a `node-info.yaml` that advertises anything but an `https` URL with no WebSocket URL is now an error that counts as an issue, because transactions forwarded to the validator fail; elsewhere it stays information.
-- On mainnet, a node whose stake status is Staked, Pending Activation, Active or Pending Exit gets a section `Checking admission (mainnet validator)...` after the epoch and committee report (OPERATOR.md section 2.9).
-  Its admission mode is `ADMISSION_MODE` in `.node-meta`, else `admission.mode` in `network-config`, else unset, which the node runs as Open.
-  Any mode but closed is a warning that names `edit-config.sh --set admission=closed`, and `--set trusted_nodes=<hubs file>` too when no trusted nodes map is recorded; it never counts as an issue.
+
+### check-node 2.3.0
+
+- Fix for verdicts of healthy on a node that is not (this repository's #95).
+  These now count as issues: the network comparison that did not run (a reference RPC on another chain, or a failed probe; not with `--no-network`), more than 5 service restarts, a local RPC that is `DOWN` or has `eth_chainId` `DISABLED`, and a consensus tip older than the stale threshold (60 s).
+- A reference RPC that serves another chain is refused with an error (`<rpc> serves chain <X> (<name>), not chain <Y> (<network>) -- the network comparison is refused`), not skipped with a warning.
+  On mainnet the default reference RPC, `https://rpc.telcoin.network`, serves chain 2017 until mainnet launches, so a mainnet run needs `--network-rpc <mainnet RPC>` or `--no-network`.
+- The full check exits 1 when it found issues and 0 when it found none; before, it exited with 0 whatever it found. `--audit` keeps its exit status.
+- New `--json`: the report goes to stderr and one JSON object goes to stdout at the end: `event`, `ok`, `exit`, `verdict` (`healthy`, `catching-up`, `issues`, or `aborted` when the run ends before the verdict), `health_issues`, `script_version`, `network`, `expected_chain_id`, `network_queried`, `network_rpc`, `network_chain_id`, `network_wrong_chain`, `network_probe_failed`, `service`, `service_active`, `restarts`, `local_rpc`, `local_rpc_mode`, `local_chain_id`, `consensus_block`, `consensus_tip_age`, `consensus_tip_stale`, `evm_lag`, `catching_up`, `gateway_only`, `address` and `skipped_checks` (a list). Every field is present; block numbers and lags are strings, and a value the run did not reach is `null`.
+  `--json` does not apply to `--audit`.
+
+### prepare-stake 2.1.0
+
+- New `--network <testnet|mainnet|devnet>` (this repository's #95).
+  Without the flag and without a `NETWORK` record in `.node-meta` the run exits 1; before, it took testnet. A flag that differs from the record exits 1, and a host recorded for mainnet refuses another network.
+  `--rotate-address` reads the registry of the recorded network.
+- The local node's `eth_chainId` is read and compared with the network's chain id: a different chain exits 2, and a local RPC that does not answer is a warning.
+- New `--skip-simulation`.
+  Without it, a `stake()` simulation that did not run (an RPC error, a timeout or a malformed answer) ends `Not ready: the simulation did not run` with exit 3; before, it warned and ended with exit 0 and `Ready to stake`.
+  With it, the simulation is skipped with a warning and the commands are printed.
+- The JSON output gains `local_chain_id`, and `simulation` can be `skipped`.
+
+### lib/tn-heartbeat 2.2.0
+
+- When the RPC answers but the tn namespace does not (`tn_nodeMode` or `tn_latestConsensusHeader` missing or unreadable), an up heartbeat's reason ends with ` (consensus check unavailable)`, and the webhook JSON `mode` field reads `<mode> (consensus check unavailable)` (this repository's #95).
+  Down reasons do not change, and the state file keeps the plain mode.
+  update-scripts says when the heartbeat runner changed; refresh it then.
 
 ### install-caddy 2.2.2
 
@@ -218,55 +265,86 @@ need lib/common 2.2.8, which the release installs with them.
   The alphabet is spelled out rather than written as bracket ranges, so the locale cannot widen it.
   setup-node lists it, with `tn_node_info_field` and `tn_node_info_rpc`, in its library check; check-node calls it only when the library has it.
 
-### setup-gateway 2.3.0 and lib/gateway 2.3.0
+### lib/common 2.2.10
 
-- `setup-gateway.sh --rate-limit-submissions N` sets the submissions a second the worker gateway keeps for single `eth_sendRawTransaction` calls; the default is 300 (burst 600), and `0` turns the reservation off.
-  `gateway.meta` gains `RATE_LIMIT_SUBMISSIONS`, and the flag joins `GW_REQUIRED_FLAGS` (CHANGELOG.md has the entry).
-- A mainnet worker gateway can be set up before genesis.
-  `lib/gateway.sh` pinned no mainnet image, so `--enable` on mainnet refused (`this scripts release pins no worker-gateway image for mainnet yet`).
-  Until telcoin-network publishes a mainnet release, the mainnet pin is now the testnet pin and its release, `v0.18.0-adiri`, as a placeholder: `_gw_pin_ok` takes a final testnet release for mainnet only while `TN_MAINNET_ENABLED` is 0, and never a release candidate.
-  `--status` and check-node say `The worker-gateway image is a placeholder: <image> is the image of the testnet release v0.18.0-adiri, pinned for mainnet until telcoin-network publishes a mainnet release. ...` (OPERATOR.md section 4.15).
-  A scripts release that enables mainnet refuses the placeholder as a defect of the release.
-- On mainnet, `--enable` and `--refresh` ask the `--redirect-queries` URL for `eth_chainId`, waiting up to 5 seconds for each answer (`--enable` asks twice, before its confirmation and again under its lock), before anything on the host changes; `--status` and `--remove` never ask, and testnet and devnet runs ask nothing.
-  An answer of chain 731 passes without a word.
-  Another chain, an error or no answer is a warning, said once per run, while `TN_MAINNET_ENABLED` is 0, and the run goes on to its normal result: `The query URL <url> (--redirect-queries) did not answer eth_chainId with chain 731 (mainnet). Going on only because this scripts release does not enable mainnet yet. ...`.
-  Once a scripts release enables mainnet, the same answers refuse `--enable` and `--refresh` with exit 1 and nothing changed: `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.`
-  Before mainnet's genesis no URL answers chain 731, so today every mainnet gateway setup logs the warning, and an OpenTofu mainnet gateway host's first boot gets past its `gateway` step with the warning in `/var/log/telcoin-first-boot.log`.
-  Under the release that enables mainnet, a gateway host whose URL does not answer chain 731 is refused at that step, which first boot tries three times, 60 seconds apart, before it stops.
-- `tools/check-gateway-pin.sh`, which CI and the installer's publication run, checks the placeholder against the signed files of the testnet release it names, with a line `mainnet: note: placeholder: ...`.
-  At `TN_MAINNET_ENABLED=1` it refuses the placeholder and an empty mainnet pin, with exit 1 and before any download, so the release that enables mainnet pins a signed mainnet release.
-  The tool is maintainer tooling and is not shipped to hosts.
+- Pins `tn-p2p-allow-sync` v0.1.3: `TN_P2P_ALLOW_VERSION` moves from v0.1.2 and `TN_P2P_ALLOW_TARBALL_SHA256` to `bb5e28e8e46f7b62ded70e10d02a90e6ac31e168d3b28ae45b6613efd6a15531`, the hash on the tarball's line of the release's signed `SHA256SUMS`.
+  v0.1.3 keeps the keys a swarm with a bad key omits, fails a far-regressed epoch instead of keeping it stale, marks every early exit and bounds the `nft` child, and validates only the snapshot fields the decision reads (tn-p2p-allow-sync #21, #20, #15 and #14).
+  Its `SHA256SUMS.asc` is signed by the key in `lib/release-keys/MavenRain.asc`; `firewall-setup.sh --p2p-committee sync` and `on` install it on a validator that runs v0.1.2.
 
-### OpenTofu deployment
+### Node Manager UI 2.1.4 and install-ui 2.1.1
 
-- New `opentofu/`: root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network (`opentofu/README.md`, OPERATOR.md section 2.13).
-  The tool is OpenTofu (`tofu`); the modules also stay valid for Terraform >= 1.9, which runs them without the client-side state encryption and the committed lock files' pinning (OPERATOR.md section 2.13 lists what Terraform loses).
-  A first apply builds the network, both static IPs, every firewall rule and the validator host; a second apply, once `rpc_domain` is set, creates the gateway host and leaves the validator alone.
-- The validator's first boot mounts the data disk and installs the scripts, and stops there: the operator generates the keys from the commands the `next_steps` output prints, so the BLS passphrase never enters OpenTofu, its state or the hosts' user data.
-- First boot formats the validator's data disk only when it has shown the disk readable and empty: `blkid -p` finds nothing (exit 2), the disk is at least 2 MiB, its first MiB, its MiB at 128 MiB (on a disk of 129 MiB or more) and its last MiB read back in full as zeros, and `wipefs -n` exits 0 and prints nothing.
-  `blkid -p` also exits 2 for a disk it could not read and for an ext4 disk whose primary superblock is damaged, so that answer alone is never taken as blank.
-  A disk that carries a filesystem is kept, and one that is not ext4 is refused.
-  In every other case first boot stops at its `data-disk` step with the disk untouched, and its message names what it saw, where `opentofu/README.md` says how to check a disk you kept, and the `mkfs.ext4` command for a disk you are certain holds nothing.
-- On AWS and Google Cloud the session opens as another user than the one who owns the node scripts (`ssm-user` in `sh` under Session Manager, the operator's own OS Login user on Google Cloud), so the printed steps start with `sudo -iu ubuntu`, which makes the operator `ubuntu` in a bash shell, first in every new session on the host.
-  On Azure the session is the admin user's, who owns the scripts, and there is no such step.
-  The header says to paste one numbered step at a time.
-- The key-generation step starts with a guard that ends a shell that is not bash before anything asks for the passphrase (`Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.`, on Azure `run bash` in place of `run sudo -iu ubuntu`).
-  In bash it asks at the prompt `Key passphrase (not shown):` and reads the passphrase without showing it; two comment lines say to type it only at that prompt and to press Enter if nothing happens after the paste, because a passphrase typed before that Enter lands on the command line.
-- `opentofu/README.md` "Back up the keys" has a copy recipe for each cloud, because OPERATOR.md section 2.5's `scp user@SERVER_IP` does not reach these hosts by default.
-- The gateway host sets itself up unattended: Docker from Docker's apt repository with its signing key checked against the fingerprint `setup-node.sh` pins, `setup-gateway.sh --enable --mode standalone` behind Caddy, `firewall-setup.sh --enable` and `check-node.sh`.
-- Both hosts install the release the installer serves, and stop at their `scripts-release` step on one older than `min_scripts_release`, `scripts-v2.3.0` by default, with the command that runs first boot again once the installer serves it.
-- The deployment was converted from Terraform to OpenTofu plus Terragrunt.
-  `opentofu/terragrunt/` is the only place OpenTofu-only features, such as client-side state encryption, are generated; the roots and `opentofu/modules/host-plan` use no OpenTofu-only syntax.
-  Terraform >= 1.9 still runs the roots but loses the state encryption, the lock files' pinning (they hold OpenTofu registry hashes, so Terraform regenerates them with `terraform init -upgrade`) and support, because CI and the tests run OpenTofu only.
-- New opt-in `node_keys_backup` (`enabled`, `writers`, `readers`, `retention_days`) on all three roots, with an output of the same name, backs up the node keys.
-  See `opentofu/README.md`.
-- New opt-in `data_disk_snapshots` (`enabled`, `daily_retention`, `monthly_retention`) on all three roots, with an output of the same name, takes daily and monthly snapshots of the validator's data disk.
-- New `p2p_forwarding` input on the Google Cloud root only.
-  See `opentofu/README.md`.
-- The default image of all three roots is now Ubuntu 26.04.
-  On AWS a mainnet validator boots the NitroTPM image Telcoin builds and provides (`ami_id`); that build is not part of this repository.
-- `opentofu/` is not shipped to hosts: `update-scripts.sh` does not track it and it has no `.sha256` sidecars.
-  `tools/check-opentofu.sh` and the CI job `opentofu static checks` (pull requests and pushes to `main`, not a required check) run its static checks (`tofu fmt`, `tofu validate`, `tofu test` and `terragrunt hcl fmt --check`, with tflint and checkov), and `opentofu/REHEARSAL.md` lists what a rehearsal on each cloud must confirm.
+- The setup wizard's finalize request takes an optional `genesis_dir`: an absolute path of letters, digits, `.`, `_`, `/` and `-`, with no `..`, checked as `data_dir` is.
+  An empty value counts as absent; a value that breaks the rule is refused with HTTP 400.
+  The server passes it to the helper as `TN_SETUP_GENESIS_DIR`, for finalize only; keygen ignores it.
+- The helper checks the value with the same rule (`invalid genesis directory: ...`) and passes `--genesis-dir <dir>` to finalize when setup-node takes the flag.
+- install-ui adds `TN_SETUP_GENESIS_DIR` to the `env_keep` list of the sudoers file it writes, so the value reaches the helper.
+  Run `sudo bash ui/install-ui.sh --update` when update-scripts prints it.
+- `ui/telcoin-ui-helper.sh` has no version line of its own; it changes with the UI.
+
+### install.sh and update-scripts 2.2.2
+
+- After it verifies the release, `install.sh` compares its serial with the installed `~/telcoin-node-scripts/MANIFEST`. It refuses an older serial, the same serial with a different manifest (the message then names support@telcoin.org) and an installed record without a readable serial, with a message that names both releases and serials and says `Nothing was changed.`; `--allow-older` (or `TN_ALLOW_OLDER=1`) installs with a warning instead. A newer serial, or the same release again, installs as before; with no installed record it says so and installs.
+- `update-scripts.sh` warns when there is no installed `MANIFEST` to compare the serial with; it passed without a word before.
+- From this release on, `https://install.telcoin.network/<tag>/install.sh` serves it and every earlier signed release, each with its `MANIFEST` and `MANIFEST.asc` at `/<tag>/`. The publish workflows refuse a tag that no release key signed, an expired release and a serial below the live site's, and never overwrite a published AWS template (this repository's #94).
+
+### setup-gateway 2.4.0
+
+- `setup-gateway.sh --enable --no-redirect-queries`, on every network, enables a worker gateway with no query endpoint, for a gateway host that cannot reach one, such as the gateway of a validator that sits behind a firewall and takes bridge transactions (OPERATOR.md section 4.15).
+  `--enable` needed `--redirect-queries <url>` before; it now takes one of the two, never both.
+  The gateway then forwards every call to the node's worker, reads included, and a batch that mixes submissions with reads goes whole to the worker.
+  It refuses methods that start with `tn_`, `debug_`, `trace_` or `admin_` with `403` and JSON-RPC error `-32011` (`method not allowed through this gateway`), and while the worker is not ready every call gets `503` / `-32000`, not only submissions.
+- The scripts warn that no query is redirected: `No query is redirected (--no-redirect-queries): the worker gateway forwards every request to the node's worker at http://<host>:<port>, reads included. It still refuses tn_, debug_, trace_ and admin_ methods.`
+  The enable prints it in the summary before it asks, with `--yes` too, and in `--json` mode inside the summary's one `warn` event; every `--refresh` that goes through prints it again, also when nothing had to change.
+  The first line of `--status`, and the last lines of an enable or a refresh that changed something, say `for every call (no query redirect)` where a gateway with a query endpoint has `queries to <url>`, and the `--status` line for a worker that is not ready ends `every call gets 503 until it is.`
+- `gateway.meta` keeps `REDIRECT_QUERIES=` with an empty value (no new key: `GATEWAY_META_VERSION` stays 1, and a file without the line is still refused), the unit passes no `--redirect-queries`, and `--status --json` gives `"redirect_queries":null`.
+  To go back to a query endpoint, run `--enable` again with `--redirect-queries <url>` and the full set of options.
+- A gateway enabled with `--redirect-queries` sees no change: its unit is byte for byte what it was, so `--refresh` does not restart it.
+- `lib/gateway.sh` 2.4.0 holds the change, and `setup-gateway.sh` 2.4.0 needs it: against an older library it stops with exit 2 and names `update-scripts.sh`.
+- `setup-gateway.sh` 2.3.0 and `lib/gateway.sh` 2.3.0, also in this release, added `--rate-limit-submissions N`, the submissions a second the gateway keeps for single `eth_sendRawTransaction` calls out of its global bucket (300 by default, `0` turns the reservation off; OPERATOR.md section 4.15).
+
+### update-node 2.2.0
+
+- From the stop of the node unit (`wait_for_service_stopped`) to its start (`start_service`), update-node ignores a terminal hang-up (SIGHUP, a dropped SSH session), so the run completes (#96).
+  When the run still ends in that window (TERM, INT, an internal failure), the EXIT trap puts the previous binary and launch files back from the backups the run took, reloads systemd and starts the unit before it writes any output, then prints `<unit> was stopped by this run, which ended before starting it again (rc N); it is started again on the previous files. The pending update is kept: run sudo ./update-node.sh again to apply it.` (an `error` event before `done` with `--json`; the exit code does not change).
+  When the previous binary cannot be put back, the unit stays stopped, as a rollback leaves it, and the error reads `<unit> was stopped by this run and the previous binary could not be put back, so it stays stopped. Recover manually: <restore commands> && sudo systemctl start <unit>`.
+  When a launch file cannot be put back, a warning says that the unit may run with a launch file this run wrote.
+  After a one-way update reached its first start (the storage migration marker), nothing is put back and the new release's files are started. The pending update is kept in every case.
+- New `installed_binary_version`: with no version marker, update-node runs `/opt/telcoin/telcoin-network --version` (under `timeout 20` where `timeout` exists), takes the release from its `Version:` field, else the first `x.y.z` it prints, and logs `No version marker is recorded; the installed binary reports vX.Y.Z.`
+  When the running release is still unknown, mainnet refuses the update for a binary and a Docker install (`The running release is not recorded and could not be read from the installed binary, so whether <new> is older cannot be checked; on mainnet that is refused. Nothing was changed.`, for Docker `The running release is not recorded (no release tag for the running image), ...`) and prints a line that says how to record the release; `--allow-downgrade` does not lift it. Testnet and devnet keep the warning and go on.
+  With `--json` the refusal is an `error` event, then one `done` with the phase, `"downgrade":false` and `"storage_downgrade":false`.
+- New `apply_recheck`: every apply path (interactive source and Docker, `--json` source and Docker) runs the floor check and the downgrade check again first, before any backup, epoch wait or stop, since a scripts update can raise the floor after prepare and another apply can change the running release.
+  A refusal keeps the pending update and prints the same message as prepare; with `--json`, one `error` event and one `done` with `"phase":"apply"`.
+  A testnet downgrade prepared with `--allow-downgrade` needs `--allow-downgrade` again at apply.
+- The source apply paths back up the launch files before the epoch wait and the stop, so the stopped window holds only the install, the re-render and the start.
+
+### lib/common 2.2.11
+
+- Both node unit forms of `_tn_node_unit_text` (binary and Docker) carry `OnFailure=telcoin-heartbeat.service` directly after `StartLimitBurst=5`.
+  A start-limit hit (five failed starts in 60 s) or any other failed stop starts the alerts add-on's heartbeat run at once, which pushes the node's state and the unit's `Result`.
+  Without the alerts add-on that unit does not exist: systemd logs one `Failed to enqueue OnFailure= job` line per failure, and nothing else happens.
+  An installed node gets the line the next time update-node applies an update, since apply writes the unit again from `.node-meta`.
+- New `_tn_epoch_stop_allowance`: `TN_EPOCH_STOP_ALLOWANCE` when it is a whole number of 1-9 digits, else 180. `_tn_epoch_timing` adds it to a derived or default margin for the stop itself (`TimeoutStopSec` up to 120 s), the post-stop backup and re-render, and the data dir open; a `TN_EPOCH_MARGIN` from the environment gets none, and `TN_EPOCH_STOP_ALLOWANCE=0` restores the bare margin.
+  The 6 h epoch of mainnet and testnet gives a margin of 480 s (was 300), a 12 h epoch 780 (was 600), a 7-day epoch 1080 (was 900), and no epoch length 480 (was 300); settle is unchanged.
+  When the allowance applies, the timing sentences end `The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).` (`_tn_epoch_allowance_text`).
+
+### lib/alerts 2.1.1 and lib/tn-heartbeat 2.2.1
+
+- The heartbeat runner's state read (the `ExecStartPre` that lib/alerts writes) adds `-p Result`, so the state carries the node unit's `Result`.
+- lib/tn-heartbeat names that result in its down reasons when it is set and is not `success`: `service telcoin restarted after a failure (NRestarts N, result start-limit-hit)` and `service telcoin inactive (failed, result start-limit-hit)`. A `Result` of `success` adds nothing.
+
+### lib/common 2.2.12, lib/gateway 2.4.1 and Node Manager UI 2.1.5
+
+- lib/common pins the mainnet chain configs of telcoin-network `v1.0.0` (commit `b70e685c1d88cdf3a9d2fdcd40431bbf0cab61a0`), the first mainnet release: `MAINNET_CHAIN_CONFIGS_TAG` is `v1.0.0`, and `MAINNET_GENESIS_SHA256`, `MAINNET_COMMITTEE_SHA256` and `MAINNET_PARAMETERS_SHA256` hold one sha256 each, of `chain-configs/mainnet/genesis.yaml`, `committee.yaml` and `parameters.yaml` at that tag.
+  `MAINNET_BOOTSTRAP_SERVERS_SHA256` is the sha256 of `chain-configs/mainnet/bootstrap_servers.yaml` there, so a mainnet node given no `--bootstrap-peers` map gets the pinned file, and `MIN_SOURCE_VERSION_MAINNET` is `1.0.0`, so a mainnet ref older than `v1.0.0` is refused.
+- lib/gateway pins the mainnet worker-gateway image of that release: `GW_MAINNET_IMAGE_PIN` is `ghcr.io/telcoin-association/tn-worker-gateway@sha256:0acca824b63816ca0bef75a34a0d840765211202f559b1990bfa2e8af240610a` and `GW_MAINNET_PIN_RELEASE` is `v1.0.0`; `tools/check-gateway-pin.sh` passes for it and for the testnet pin.
+  `setup-gateway.sh --enable` on mainnet takes that image.
+- The mainnet switch is flipped in all three places: `readonly TN_MAINNET_ENABLED=1` in lib/common, `TN_MAINNET_ENABLED = True` in `ui/server.py` and `const SETUP_MAINNET_ENABLED = true;` in `ui/static/index.html`.
+  Option 2 of the network menu sets up mainnet with no `(coming soon)` and no `Mainnet has not launched yet.`, `--json --network mainnet` runs, and the Node Manager UI's setup wizard offers mainnet.
+  Finalize, the interactive install and the Node Manager UI are no longer refused on mainnet by the switch, and `setup-gateway.sh` no longer by an empty mainnet pin.
+  `TN_MAINNET_KEYGEN_ENABLED` stays 1 but matters only while `TN_MAINNET_ENABLED` is 0 (`setup_mainnet_keygen_only`), so a mainnet keygen is an ordinary keygen, with every install method.
+- Setup, finalize and edit-config's menu 13 fetch the mainnet chain configs from `v1.0.0` and check them against the pins.
+  A mainnet release install checks the release's chain-config lines against the pins, and a mainnet Docker install or image change is no longer refused for want of pins (`tn_docker_network_ok`).
+- The binary in the `v1.0.0` release tarball passes `tn_release_version_ok` for mainnet `v1.0.0` (version 1.0.0, no build features), and the image `ghcr.io/telcoin-association/tn-mainnet@sha256:e9999772de1280988db1720ec9731aaa03a8af19b75ab8459fc20daecdb0a1f4` passes `tn_docker_image_network_ok mainnet`.
 
 ## New keys, flags and exit codes
 
@@ -279,15 +357,26 @@ need lib/common 2.2.8, which the release installs with them.
 | `TN_MAINNET_KEYGEN_ENABLED` in `lib/common.sh` | 1: opens setup-node's mainnet keygen, and nothing else, while `TN_MAINNET_ENABLED` is 0 |
 | `.node-meta` `RPC_ADVERTISED_VIA=gateway` from key generation | A mainnet keygen writes it with the default name, or in validator posture with the operator's own gateway name; before, only `rpc-advertise` wrote it. Setup leaves it and the `PUBLIC_RPC_*` and `PUBLIC_WS_URL` keys alone when it writes the service |
 | Keygen `done` field `advertised_rpc` | `{"http":"<url>","via":"gateway","default":true\|false}`, on a mainnet keygen that recorded a URL for the worker gateway; `default` is false for the operator's own name |
-| `GW_MAINNET_IMAGE_PIN` and `GW_MAINNET_PIN_RELEASE` in `lib/gateway.sh` | The testnet pin and `v0.18.0-adiri`, a placeholder taken only while `TN_MAINNET_ENABLED` is 0 |
-| `tools/check-gateway-pin.sh` line `mainnet: note: placeholder: ...` | The mainnet pin is the placeholder; it passed against the testnet release it names |
-| `tools/check-gateway-pin.sh` exit 1 at `TN_MAINNET_ENABLED=1` | Also for an empty mainnet pin and for the placeholder |
+| `setup-node.sh --json --phase=finalize --genesis-dir <dir>` | Finalize takes its chain configs from `<dir>`, checked against the pins, and fetches nothing; without it finalize gets the pinned files itself |
+| `TN_CRED_HEALTH_SECS` at finalize | Seconds a `--json` finalize waits after the start for the unit to be active and its RPC to answer (default 300) |
+| UI finalize field `genesis_dir`, helper variable `TN_SETUP_GENESIS_DIR` | The directory the helper passes to finalize as `--genesis-dir`; install-ui keeps the variable through sudo |
+| `check-node.sh` exit 1 | The full check found one or more issues; 0 when it found none. Before, it exited with 0 whatever it found. `--audit` keeps its exit status |
+| `check-node.sh --json` | The report on stderr and one JSON object on stdout at the end, with `verdict` (`healthy`, `catching-up`, `issues` or `aborted`), `exit`, `health_issues` and the values the checks read; not with `--audit` |
+| `prepare-stake.sh --network <testnet\|mainnet\|devnet>` | The network to check. It must match `NETWORK` in `.node-meta`; with neither, the run exits 1 |
+| `prepare-stake.sh --skip-simulation` | Skips the `stake()` simulation with a warning and prints the commands |
+| `prepare-stake.sh` exit 3 with `Not ready: the simulation did not run` | The simulation got an RPC error, a timeout or a malformed answer; before, a warning and exit 0 |
+| `prepare-stake.sh --json` field `local_chain_id`; `simulation` value `skipped` | The local node's chain id; `skipped` after `--skip-simulation` |
+| Heartbeat webhook `mode` `<mode> (consensus check unavailable)` | The RPC answered but the tn namespace did not; an up reason ends with the same note |
+| `install.sh --allow-older`, or `TN_ALLOW_OLDER=1` | Installs a release the serial check refuses (an older serial, the same serial with a different manifest, or an installed record without a readable serial), with a warning instead of the refusal |
+| `setup-gateway.sh --enable --no-redirect-queries` | Enables the worker gateway with no query endpoint: the worker gets every call, reads included, and `tn_`, `debug_`, `trace_` and `admin_` methods get `403` (`-32011`). Takes no value; given in place of `--redirect-queries <url>`, never with it |
+| `gateway.meta` `REDIRECT_QUERIES=` with an empty value; `--status --json` `"redirect_queries":null` | A gateway with no query endpoint. The key is still required, and `GATEWAY_META_VERSION` stays 1 |
+| `TN_EPOCH_STOP_ALLOWANCE` | Seconds a derived or default restart margin adds for the restart itself (default 180; `0` turns it off); a `TN_EPOCH_MARGIN` you set gets none |
 
 ## Refusals and warnings you may now see
 
 | Message (shortened) | What to do |
 |---|---|
-| `--install-method <method> cannot install a mainnet node yet: before genesis no mainnet release, image or source tag can be verified. ...` (mainnet keygen) | Generate the keys with `--install-method existing --binary-path <binary>` (OPERATOR.md section 2.12). |
+| `--install-method <method> cannot install a mainnet node yet: before genesis no mainnet release, image or source tag can be verified. ...` (mainnet keygen while `TN_MAINNET_ENABLED` is 0) | Generate the keys with `--install-method existing --binary-path <binary>` (OPERATOR.md section 2.12). |
 | `Refusing the node binary at <path>: it is not a mainnet build (This build has the features <features>; a mainnet build has none.) ...` | Build `telcoin-network` with no build features (`cargo build -p telcoin-network --bin telcoin-network --release --locked`) and pass that binary. |
 | `This host is recorded for mainnet (NETWORK=mainnet in <.node-meta>, written before keygen makes mainnet keys), and a mainnet BLS key must never be used on another network, so a <network> node is refused here. ...` | Finalize this host with `--network mainnet`; set up the testnet or devnet node on another host. |
 | `Could not derive the default RPC name from bls_public_key in <node-info.yaml> (...)`, `keytool set-rpc failed (rc <n>: ...)`, `After keytool set-rpc, worker 0 of <node-info.yaml> reads ...` or `Could not record <url> for your worker gateway: ...` (mainnet keygen, warnings) | The keys are fine. Set the URL later with `install-caddy.sh --phase=rpc-advertise --rpc-domain <name>` (OPERATOR.md section 2.12). |
@@ -298,19 +387,27 @@ need lib/common 2.2.8, which the release installs with them.
 | `this host serves the public RPC site (install-caddy.sh rpc-enable), and on mainnet ...` (`edit-config.sh --set gateway_upstream=`) | `install-caddy.sh --phase=rpc-disable` first. |
 | `https://<name>/ is not verified: ...` (`install-caddy.sh rpc-advertise` on a mainnet host with no node service, warning) | Run `check-node.sh` once the node and its gateway run. |
 | `This validator now advertises no RPC URL, ...` (`install-caddy.sh rpc-unadvertise`, warning) | Advertise a name again with `rpc-advertise --rpc-domain <name>`. |
-| `The gateway's /ready is not 200, so it refuses transactions (503): ...` (`check-node.sh` on a gateway host with no node, issue) | Run `check-node.sh` on the validator host; before a mainnet validator runs this is expected. |
-| `DNS: <name> does not resolve, so nobody reaches the gateway by its name; ...` (`check-node.sh` on a gateway host, issue) | Point the name's A record at the gateway host's static public IP. |
-| `GET https://<name>/health through Caddy on this host got ... instead of 200` (`check-node.sh` on a gateway host, issue) | Follow the line under it: for a TLS or certificate error, the A record and TCP 80 and 443 from anywhere; else `setup-gateway.sh --status` and `journalctl -u caddy`. |
-| `The certificate for <name> expires <date>, within 14 days. ...` (`check-node.sh` on a gateway host, warning) | Caddy's renewal is failing: see `journalctl -u caddy`. |
-| `ufw is not active, ...` or `ufw does not allow 80/tcp ... from anywhere; ...` (`check-node.sh` on a gateway host, issue) | `sudo bash <dir>/firewall-setup.sh --enable`. |
-| `node-info.yaml advertises RPC ..., ws ...; a mainnet validator behind a worker gateway must advertise the gateway's https URL and no ws URL, ...` (`check-node.sh`, issue) | `install-caddy.sh --phase=rpc-advertise --rpc-domain <name>`. |
-| `This node is <status> on mainnet, but its admission mode is <mode> (from <source>); ...` or `... no admission mode is set, so it runs Open; ...` (`check-node.sh`, warning) | Move the validator to Closed admission with its trusted hubs, through Grace on a running node (OPERATOR.md section 2.9). |
-| `The worker-gateway image is a placeholder: ...` (`setup-gateway.sh --status`, `check-node.sh`) | Nothing until a scripts release pins a mainnet image; then `update-scripts.sh` and `setup-gateway.sh --refresh`. |
-| `The query URL <url> (--redirect-queries) did not answer eth_chainId with chain 731 (mainnet). Going on only because this scripts release does not enable mainnet yet. ...` (`setup-gateway.sh --enable` and `--refresh` on mainnet, warning) | Nothing before genesis, when no URL answers chain 731. Before you update to the scripts release that enables mainnet, make sure the gateway's `--redirect-queries` URL answers chain 731. |
-| `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.` (`setup-gateway.sh --enable` and `--refresh` on mainnet, once a scripts release enables mainnet) | Once the URL answers `eth_chainId` with chain 731 from the gateway host, run it again. To give another URL, run `setup-gateway.sh --enable` with the full set of options: `--refresh` keeps the stored URL and refuses `--redirect-queries`. |
-| `mainnet: refused: GW_MAINNET_PIN_RELEASE v0.18.0-adiri is a testnet release, the placeholder taken only while TN_MAINNET_ENABLED is 0, ...` or `mainnet: refused: GW_MAINNET_IMAGE_PIN and GW_MAINNET_PIN_RELEASE are empty, ...` (`tools/check-gateway-pin.sh`) | Pin the worker-gateway image of a signed mainnet release in the release that enables mainnet. |
-| `The installer put the node scripts <release> on this host; this deployment needs scripts-v2.3.0 or newer. ...` (OpenTofu first boot) | Once the installer serves `scripts-v2.3.0`, run the command the line names on each host. |
-| `First boot stopped at step data-disk: The data disk was left untouched: <what was seen>. If it is a disk you kept, do not format it: opentofu/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard <device>).` (OpenTofu first boot of the validator) | Check a disk you kept as `terraform/README.md` ("First boot") says. Only for a disk you are certain holds nothing, run the `mkfs.ext4` command the line names, then first boot again: `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh`. |
+| `--network <network> differs from NETWORK=<recorded>, which keygen recorded in <.node-meta>: ...` (finalize) | Finalize with `--network <recorded>`. |
+| `finalize needs the keys keygen made, and <path> is missing ...` (finalize) | Put the keys back from your backup, or run `--phase=keygen` first. |
+| `The stored passphrase credential <cred> does not decrypt on this host, ...` (finalize) | Store the passphrase again (OPERATOR.md section 2.12), then run finalize again. |
+| `The stored passphrase does not open the BLS key in <data dir> (keytool verify, exit <N>). ...` (finalize) | Store the passphrase the keys were made with, or put back the keys that go with the stored one. |
+| `keytool verify could not run (exit <N>: <first line>); nothing was written.` (finalize) | Fix what the first line names, then run finalize again. |
+| `PASSPHRASE_METHOD=stdin is recorded in <.node-meta>, and a plaintext passphrase file is not taken on mainnet: ...` (finalize) | Store the passphrase as an encrypted credential (OPERATOR.md section 2.12), then run finalize again. |
+| `The <network> chain configs were refused (see above); nothing was copied. Finalize can also take --genesis-dir <dir>, ...` or `Could not get the <network> chain configs (see above). Finalize can also take --genesis-dir <dir> ...` (finalize) | Fix the cause the warning above names, or pass `--genesis-dir <dir>` with the three files at the pinned tag. |
+| `<service> did not hold after the start (stopped)` or `(no RPC within <N> s)` (finalize) | Read `journalctl -u <service> --no-pager -n 50`. The unit stays installed and enabled. |
+| The installer names the installed and the downloaded release and their serials, then says `Nothing was changed.` and names `--allow-older` | Nothing was installed. For the same serial with a different manifest, write to support@telcoin.org. To go back to an older release on purpose, run the installer again with `--allow-older`. |
+| `<rpc> serves chain <X> (...), not chain <Y> (...) -- the network comparison is refused` (check-node) | Pass `--network-rpc <URL>` with an RPC for the node's chain, or `--no-network`. On mainnet the default RPC serves chain 2017 until mainnet launches. |
+| A refusal that names `--network` (prepare-stake, exit 1: no `--network` and no `NETWORK` in `.node-meta`, a `--network` that differs from it, or another network on a host recorded for mainnet) | Pass `--network` with the network the node runs on. |
+| The local node serves another chain than the network's (prepare-stake, exit 2) | Check `NETWORK` in `.node-meta` and the node's chain configs. |
+| `Not ready: the simulation did not run` (prepare-stake) | Run it again once the network RPC answers, or pass `--skip-simulation`. |
+| `No query is redirected (--no-redirect-queries): the worker gateway forwards every request to the node's worker at ..., reads included. ...` (`setup-gateway.sh --enable` and `--refresh`, warning) | Nothing, when the gateway is meant to run without a query endpoint. To give it one, run `setup-gateway.sh --enable` again with `--redirect-queries <url>` and the full set of options. |
+| `give --redirect-queries <url> or --no-redirect-queries, not both` (`setup-gateway.sh --enable`) | Give one of the two. |
+| `give --redirect-queries <url> (where the gateway sends every call that is not a submission), or --no-redirect-queries to send every call to the worker` (`setup-gateway.sh --enable`; it used to name `--redirect-queries` alone) | Give `--redirect-queries <url>`, or `--no-redirect-queries` for a gateway with no query endpoint (OPERATOR.md section 4.15). |
+| `The running release is not recorded and could not be read from the installed binary, so whether <new> is older cannot be checked; on mainnet that is refused. Nothing was changed.` or `The running release is not recorded (no release tag for the running image), ...` (update-node, mainnet) | Binary or source install: write one line `vX.Y.Z`, the running release, to `/opt/telcoin/telcoin-network.version` (root, 0644). Docker: set `RELEASE_TAG` and a matching `DOCKER_IMAGE_DIGEST` in `.node-meta`, or run the image by a `<repository>:<release tag>` reference. Then run the update again. |
+| `<ref> is older than v<floor>, ...` or `... is older than the running ...: downgrades are refused.`, now also at apply (update-node) | The prepared update is kept. Discard it and prepare a supported release, or on testnet pass `--allow-downgrade` at apply too. |
+| `<unit> was stopped by this run, which ended before starting it again (rc N); it is started again on the previous files. The pending update is kept: run sudo ./update-node.sh again to apply it.` (update-node, warning; an `error` event with `--json`) | Nothing for the node, which runs the previous files. Run the update again to apply it. |
+| `<unit> was stopped by this run and the previous binary could not be put back, so it stays stopped. Recover manually: ...` (update-node) | Run the commands the message names; they put the backed-up binary back and start the unit. |
+| `service telcoin inactive (failed, result start-limit-hit)` (alerts add-on push) | The node failed five starts within 60 s. Fix the cause from `journalctl -u telcoin`, then `sudo systemctl reset-failed telcoin && sudo systemctl start telcoin` (OPERATOR.md section 9). |
 
 OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is left out of
 `committee_peers` and the refusals of a trusted nodes map.
@@ -340,28 +437,6 @@ OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is lef
   `PUBLIC_RPC_DOMAIN`, as after a `--rpc-http` URL with an IP address, a port other than 443 or a
   path on a mainnet validator; it says so.
 - The default name answers only once the TAO has created its A record and a worker gateway runs
-  for it; until telcoin-network publishes a mainnet release, that gateway runs the testnet
-  release's image as a placeholder.
-- `check-node.sh` cannot see a cloud's security groups, firewall rules or network security groups;
-  it says so on a gateway host.
-- The OpenTofu deployment's points that need a cloud account or a real host, listed in
-  `opentofu/REHEARSAL.md`, are not confirmed yet, and its hosts need this release from the
-  installer.
-- The data-disk rule, the `sudo -iu ubuntu` step and the key-generation step's guard and prompt
-  were shown only locally: the fixtures, the OpenTofu tests with mocked providers, a replay of
-  the rendered key-generation step in `dash` and `bash` on a pty, and the disk rule against image
-  files with the real `blkid`, `wipefs`, `dd` and `mkfs.ext4`. Not shown anywhere: that
-  `ssm-user` and an OS Login user can run `sudo -iu ubuntu` without a password, what Session
-  Manager does with the rest of a paste after the guard has ended the shell, the disk rule on a
-  real cloud block device, and the copy recipes of `opentofu/README.md` "Back up the keys".
-- The printed steps assume that one numbered step is pasted at a time. On a terminal that
-  brackets pastes, a paste that runs past the key-generation step runs the later steps too, and a
-  paste that reaches the host in pieces more than 0.3 s apart can still feed the passphrase
-  prompt.
-- First boot reads the first MiB, the MiB at 128 MiB and the last MiB of a data disk that
-  `blkid -p` finds empty, not the whole disk: a disk whose data lies only elsewhere, with no
-  signature `blkid` or `wipefs` knows, is still formatted.
-- On Azure the testnet validator size, `Standard_D8s_v5`, caps uncached disk IOPS at 12,800, below
-  the 15,000 the data disk is provisioned with.
+  for it, from the mainnet gateway image this scripts release pins.
 - The partner guide still says that `--p2p-committee off` puts the earlier rules back. It is
   updated with the release, because the published guide describes the released scripts.

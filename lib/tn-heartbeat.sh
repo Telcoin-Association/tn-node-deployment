@@ -38,7 +38,10 @@
 # consensus header advancing within ALERTS_STALL_AFTER seconds, a committee
 # member not left CvvInactive for ALERTS_INACTIVE_AFTER seconds, and the node's
 # health endpoint not reporting the network unreachable. A restart of the node
-# within ALERTS_RESTART_GRACE seconds counts as up.
+# within ALERTS_RESTART_GRACE seconds counts as up. When the RPC answers but
+# the tn namespace does not (tn_nodeMode or tn_latestConsensusHeader missing or
+# unreadable), the reason of an up heartbeat ends with "(consensus check
+# unavailable)" and the webhook mode field says so too.
 #
 # Output: one line per run on stdout with a journald priority prefix
 # ("<6>up: CvvActive block 1234567 epoch 42 | 1 kuma@kuma.example.org ok 200"),
@@ -66,7 +69,7 @@
 
 # Version (tracked by update-scripts.sh). Plain, not readonly, so a second
 # source of this file cannot trip on a readonly redefinition.
-HEARTBEAT_VERSION="2.1.0"
+HEARTBEAT_VERSION="2.2.1"
 
 # The keys the state file may hold, in the order the runner writes them.
 HB_STATE_KEYS=(version last_run mono last_status status_since last_reason last_mode
@@ -463,6 +466,7 @@ _hb_svc_field() {
         ActiveState) s_active="$2" ;;
         SubState) s_sub="$2" ;;
         NRestarts) s_nrestarts="$2" ;;
+        Result) s_result="$2" ;;
         ActiveEnterTimestampMonotonic) s_aet="$2" ;;
         StateChangeTimestampMonotonic) s_sct="$2" ;;
     esac
@@ -477,13 +481,13 @@ _hb_svc_field() {
 # (the RPC checks decide) when neither gives an answer.
 _hb_check_service() {
     local out="" rc=0 line s_load="" s_active="" s_sub="" s_nrestarts="" s_aet="" s_sct=""
-    local since="" age sf
+    local s_result="" since="" age sf res_txt=""
     sf="${TN_HB_SERVICE_STATE:-/run/telcoin/heartbeat-service}"
     if [[ -f "$sf" && ! -L "$sf" && -r "$sf" ]]; then
         { out="$(< "$sf")"; } 2>/dev/null || out=""
     fi
     if [[ -z "$out" ]]; then
-        out="$(systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p NRestarts \
+        out="$(systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p NRestarts -p Result \
             -p ActiveEnterTimestampMonotonic -p StateChangeTimestampMonotonic "${svc_base}.service" \
             2>/dev/null)" || rc=$?
     fi
@@ -507,14 +511,20 @@ _hb_check_service() {
         inactive_since=""
         svc_since="$since"
     fi
+    # Result names why the last run ended (start-limit-hit, exit-code, signal,
+    # timeout), which is what an operator paged by OnFailure= needs first. The
+    # down reasons carry it when it is set and is not success.
+    if [[ -n "$s_result" && "$s_result" != "success" ]]; then
+        res_txt=", result ${s_result}"
+    fi
     if [[ "$s_nrestarts" =~ ^[0-9]{1,10}$ ]]; then
         if [[ -n "$svc_restarts" ]] && (( 10#$s_nrestarts > 10#$svc_restarts )); then
-            _hb_down "service ${svc_base} restarted after a failure (NRestarts $((10#$s_nrestarts)))"
+            _hb_down "service ${svc_base} restarted after a failure (NRestarts $((10#$s_nrestarts))${res_txt})"
         fi
         svc_restarts=$((10#$s_nrestarts))
     fi
     if [[ "$s_active" == "failed" || "$s_active" == "inactive" || "$s_sub" == auto-restart* ]]; then
-        _hb_down "service ${svc_base} inactive (${s_sub:-dead})"
+        _hb_down "service ${svc_base} inactive (${s_sub:-dead}${res_txt})"
     elif [[ "$s_active" == "activating" || "$s_active" == "deactivating" ]]; then
         # How long the unit has been in its current state. ActiveEnterTimestamp
         # still names the previous activation while a restart is under way, so
@@ -628,6 +638,7 @@ _hb_check_header() {
         # A node without the method (-32601) skips the check.
         re='"error"[[:space:]]*:[[:space:]]*[{][^}]*"code"[[:space:]]*:[[:space:]]*-32601([^0-9]|$)'
         if [[ "$r_body" =~ $re ]]; then
+            tn_unavailable=1
             return 0
         fi
         n="$(hb_header_number "$r_body")" || n=""
@@ -655,6 +666,10 @@ _hb_check_mode() {
     re='"result"[[:space:]]*:[[:space:]]*"(CvvActive|CvvInactive|Observer)"'
     if _hb_rpc_ok && [[ "$r_body" =~ $re ]]; then
         mode="${BASH_REMATCH[1]}"
+    fi
+    # No readable mode: the tn namespace did not answer this run.
+    if [[ "$mode" == "unknown" ]]; then
+        tn_unavailable=1
     fi
     if [[ "$mode" == "CvvInactive" ]]; then
         if [[ -z "$inactive_since" ]]; then
@@ -774,7 +789,7 @@ hb_main() {
     local status reason changed prev_status prev_mono ok_count line_out p_line p_rec p_ok
     local status_since header_since inactive_since started svc_since svc_restarts last_header
     local push_total push_ok webhook_json prio
-    local svc_active=0 rpc_up=0 ping="" mode="unknown"
+    local svc_active=0 rpc_up=0 ping="" mode="unknown" mode_out="" tn_unavailable=0
     local block="" epoch="" health_note="" down_msg="" up_msg=""
     local r_rc=0 r_code="000" r_time="" r_body=""
     local -a t_kind t_url t_host
@@ -916,6 +931,10 @@ hb_main() {
                 reason="rpc answering"
             fi
             reason="${reason}${health_note}"
+            # An up without the consensus checks says so.
+            if [[ $tn_unavailable -eq 1 ]]; then
+                reason="${reason} (consensus check unavailable)"
+            fi
         fi
     fi
     reason="$(hb_clean "$reason")"
@@ -925,7 +944,12 @@ hb_main() {
         status_since="$mono"
     fi
 
-    webhook_json="{\"status\":\"${status}\",\"reason\":$(hb_json_str "$reason"),\"node\":$(hb_json_str "$label"),\"network\":$(hb_json_str "$network"),\"mode\":\"${mode}\",\"block\":${block:-null},\"epoch\":${epoch:-null},\"ts\":${now},\"changed\":${changed}}"
+    # The state file keeps the plain mode; the webhook field carries the note.
+    mode_out="$mode"
+    if [[ $tn_unavailable -eq 1 ]]; then
+        mode_out="${mode} (consensus check unavailable)"
+    fi
+    webhook_json="{\"status\":\"${status}\",\"reason\":$(hb_json_str "$reason"),\"node\":$(hb_json_str "$label"),\"network\":$(hb_json_str "$network"),\"mode\":$(hb_json_str "$mode_out"),\"block\":${block:-null},\"epoch\":${epoch:-null},\"ts\":${now},\"changed\":${changed}}"
 
     _hb_state_clear
     ok_count=0

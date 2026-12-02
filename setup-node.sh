@@ -253,7 +253,7 @@ if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/d
 fi
 unset _tn_old
 
-readonly SCRIPT_VERSION="2.1.7"
+readonly SCRIPT_VERSION="2.1.8"
 readonly SERVICE_NAME="telcoin"
 # The node's role is decided on-chain from committee membership, and the dashboard's
 # validator view follows the on-chain stake status (ConsensusRegistry getValidator).
@@ -2990,7 +2990,7 @@ step_write_config() {
         fi
         echo ""
         if json_mode; then
-            setup_fail "Chain config files missing and cannot prompt in non-interactive mode."
+            setup_fail "Chain config files missing and cannot prompt in non-interactive mode. Copy genesis.yaml, committee.yaml and parameters.yaml into ${CONFIG_DIR}/chain-configs/${chain_subdir}/, or run again with --genesis-dir <dir>."
         fi
         read -r -p "  Press Enter once you have copied the chain config files: " || true
     done
@@ -3043,8 +3043,9 @@ _setup_copied_configs_ok() {
 # prepare_node_extra_flags in step_create_service asks the release for the flag, checks
 # the map with its parser, installs it as CONFIG_DIR/bootstrap-peers.yaml and records it,
 # as it does an operator's map, and the start wrapper passes it. A file that is missing,
-# changed or refused stops setup before anything is copied. No pin (mainnet, devnet, and
-# testnet while its tag keeps the servers in committee.yaml): nothing happens.
+# changed or refused stops setup before anything is copied. No pin (devnet; testnet and
+# mainnet while their tag keeps the servers in committee.yaml, and mainnet until the
+# ceremony sets it): nothing happens.
 setup_default_bootstrap_peers() {
     local dir="$1" pin tag msg=""
     [[ -z "$BOOTSTRAP_PEERS_SRC" ]] || return 0
@@ -3579,18 +3580,31 @@ step_create_service() {
         else
             systemctl start "$SERVICE_NAME"
         fi
-        sleep 3
-
-        if systemctl is-active --quiet "$SERVICE_NAME"; then
-            print_ok "Service is running"
-            NODE_STARTED=true
-        else
-            systemctl status "$SERVICE_NAME" --no-pager || true
-            setup_fail "Service failed to start. Check logs: journalctl -u ${SERVICE_NAME} --no-pager -n 50"
-        fi
-
         local local_rpc="http://127.0.0.1:${RPC_PORT}"
-        check_rpc_alive "$local_rpc" 15 6 || print_warn "RPC not yet responding -- normal during startup."
+        if json_mode; then
+            # A --json finalize is done only once the node holds: the unit stays
+            # active and its RPC answers, so the node read its key
+            # (setup_confirm_started). The unit is not enabled for boot yet.
+            if setup_confirm_started "$SERVICE_NAME" "$local_rpc"; then
+                print_ok "Service is running"
+                NODE_STARTED=true
+            else
+                systemctl status "$SERVICE_NAME" --no-pager || true
+                setup_fail "${SERVICE_NAME} did not hold after the start (${SETUP_START_WHY}). It stays installed, and it is not enabled for boot; finalize is not reported as done. Check: journalctl -u ${SERVICE_NAME} --no-pager -n 50"
+            fi
+        else
+            sleep 3
+
+            if systemctl is-active --quiet "$SERVICE_NAME"; then
+                print_ok "Service is running"
+                NODE_STARTED=true
+            else
+                systemctl status "$SERVICE_NAME" --no-pager || true
+                setup_fail "Service failed to start. Check logs: journalctl -u ${SERVICE_NAME} --no-pager -n 50"
+            fi
+
+            check_rpc_alive "$local_rpc" 15 6 || print_warn "RPC not yet responding -- normal during startup."
+        fi
 
         echo ""
         # `|| true` is REQUIRED, not defensive. This is a purely informational probe, but
@@ -4052,6 +4066,14 @@ step_final_summary() {
 #                              The install method and the docker image or binary
 #                              path come from its flags or, when a flag is left
 #                              out, from what keygen recorded in .node-meta.
+#                              Before it writes, it checks the network keygen
+#                              recorded, the keys keygen made, that the stored
+#                              passphrase opens the BLS key (keytool verify, when
+#                              the release has it) and, on mainnet, that an
+#                              existing binary is a mainnet build. It gets the
+#                              pinned chain configs, or takes --genesis-dir. It
+#                              reports done only once the unit is active and its
+#                              RPC answers (TN_CRED_HEALTH_SECS, default 300 s).
 #
 # fd handling mirrors update-node.sh: stdout -> fd3 (newline-delimited JSON),
 # real stdout -> stderr. main finds --json and swaps the fds before it parses
@@ -4262,6 +4284,164 @@ finalize_same_as_keygen() {
     fi
 }
 
+# finalize_network_check -- stop a finalize whose network is not the NETWORK keygen
+# recorded in .node-meta: the keys on this host were made for that network.
+# run_json_mode asks it before the lock. A mainnet record against another network
+# is refused first, by setup_keys_network_check. No record: nothing to compare.
+finalize_network_check() {
+    local meta="${CONFIG_DIR}/.node-meta" rec="" msg
+    setup_meta_read rec NETWORK "$meta"
+    if [[ -n "$rec" && "$rec" != "$NETWORK" ]]; then
+        msg="--network ${NETWORK} differs from NETWORK=${rec}, which keygen recorded in ${meta}: the keys on this host were made for ${rec}. Finalize with --network ${rec}, or run keygen again on another host."
+        [[ "$NETWORK" != "testnet" ]] || msg="${msg} A --json run without --network is a testnet run."
+        setup_fail "${msg} Nothing on this host was changed."
+    fi
+    return 0
+}
+
+# finalize_keys_ready -- before finalize writes anything, prove that the keys keygen
+# made are in DATA_DIR and that the stored passphrase opens the BLS key, with keytool
+# verify of the release finalize runs, when that release has it (tn_keytool_has).
+# The passphrase is read from the stored credential (systemd-creds decrypt) or the
+# root-only file into TN_KEYTOOL_PASS, a plain shell variable that reaches keytool
+# only on its standard input. It is cleared on every path. Only the first line of
+# keytool's output is shown, and not even that when it holds the passphrase. Stops
+# setup when a key file is missing, the stored passphrase cannot be read, or keytool
+# verify ran and failed. Goes on with a log line or a warning when no check can be
+# made.
+finalize_keys_ready() {
+    local f spec out first rc=0 cr=$'\r'
+    local cred="${CONFIG_DIR}/bls-passphrase.cred" plain="${CONFIG_DIR}/bls-passphrase"
+    for f in "${DATA_DIR}/node-keys/bls.kw" "${DATA_DIR}/node-info.yaml"; do
+        if [[ -f "$f" && ! -L "$f" ]]; then
+            continue
+        fi
+        if [[ -e "${DATA_DIR}/node-keys" ]]; then
+            setup_fail "finalize needs the keys keygen made, and ${f} is missing. $(setup_keys_found "$DATA_DIR")"
+        fi
+        setup_fail "finalize needs the keys keygen made, and ${f} is missing: run --phase=keygen first."
+    done
+    # A plain shell variable (an inherited exported one is dropped first), so
+    # tn_keytool accepts it.
+    unset TN_KEYTOOL_PASS
+    TN_KEYTOOL_PASS=""
+    case "$PASSPHRASE_METHOD" in
+        credential)
+            TN_KEYTOOL_PASS="$(systemd-creds decrypt "--name=${TN_CRED_NAME}" "$cred" - 2>/dev/null)" || TN_KEYTOOL_PASS=""
+            if [[ -z "$TN_KEYTOOL_PASS" ]]; then
+                unset TN_KEYTOOL_PASS
+                setup_fail "The stored passphrase credential ${cred} does not decrypt on this host, so the node could not read its key: a credential bound to TPM PCRs stops opening after a firmware or kernel update, and a credential restored from another host never opens here. Store the passphrase again (OPERATOR.md section 2.12 shows the systemd-creds encrypt command) and run finalize again. Nothing was written."
+            fi
+            ;;
+        stdin)
+            if ! _tn_cred_plain_ok "$plain" || ! _tn_passfile_trim_safe "$plain"; then
+                unset TN_KEYTOOL_PASS
+                setup_fail "The stored passphrase file ${plain} must be a root-owned regular file of one line with no whitespace at its end, so the node could not read its key. Store the passphrase again and run finalize again. Nothing was written."
+            fi
+            IFS= read -r TN_KEYTOOL_PASS < "$plain" || true
+            TN_KEYTOOL_PASS="${TN_KEYTOOL_PASS%"$cr"}"
+            ;;
+        *)
+            unset TN_KEYTOOL_PASS
+            setup_fail "No stored BLS passphrase recorded in ${CONFIG_DIR}/.node-meta (PASSPHRASE_METHOD): run --phase=keygen first."
+            ;;
+    esac
+    # What keygen ran: the image, or the binary. A release or source install whose
+    # keygen predates the BINARY_PATH record runs INSTALL_DIR/telcoin-network, as
+    # step_create_service derives it.
+    spec="$(node_runner_spec)"
+    if [[ "$spec" == "binary:" ]]; then
+        spec="binary:${INSTALL_DIR}/telcoin-network"
+    fi
+    tn_keytool_has "$spec" verify || rc=$?
+    case "$rc" in
+        0) ;;
+        1)
+            unset TN_KEYTOOL_PASS
+            setup_progress log "keytool verify is not in this release; the stored passphrase is not checked against the key before the start."
+            return 0
+            ;;
+        *)
+            unset TN_KEYTOOL_PASS
+            setup_progress warn "Could not run the node binary of ${spec} to see whether it has keytool verify; the stored passphrase is not checked against the key before the start."
+            return 0
+            ;;
+    esac
+    rc=0
+    out="$(tn_keytool "$spec" "$DATA_DIR" verify 2>&1)" || rc=$?
+    # Only the first line of keytool's output is ever shown, and not even that
+    # when it holds the passphrase.
+    first="$(printf '%s\n' "$out" | awk 'NF { print; exit }')"
+    [[ "$first" != *"$TN_KEYTOOL_PASS"* ]] || first=""
+    out=""
+    unset TN_KEYTOOL_PASS
+    case "$rc" in
+        0)
+            setup_progress log "keytool verify: the stored passphrase opens the BLS key in ${DATA_DIR}"
+            ;;
+        4|125|126|127)
+            # tn_keytool or docker could not start it.
+            setup_fail "keytool verify could not run (exit ${rc}${first:+: ${first}}); nothing was written."
+            ;;
+        *)
+            setup_fail "The stored passphrase does not open the BLS key in ${DATA_DIR} (keytool verify, exit ${rc}). The key and the stored passphrase drifted apart since keygen (a restored backup, a re-stored passphrase). Nothing was written."
+            ;;
+    esac
+    return 0
+}
+
+# finalize_chain_configs -- get the pinned chain configs of NETWORK before
+# step_write_config looks for them, as keygen does in step_create_infrastructure: a
+# keygen ahead of genesis has none. With --genesis-dir nothing is fetched
+# (step_write_config checks that directory against the pins). A network without a
+# pinned tag (devnet) is searched for as before. It runs under the lock with
+# TN_ASSUME_YES=true, so the clone asks nothing.
+finalize_chain_configs() {
+    local tag="" cc_rc=0 alt
+    if [[ -n "$TN_GENESIS_DIR" ]]; then
+        setup_progress info "Chain configs come from --genesis-dir ${TN_GENESIS_DIR}; nothing is fetched."
+        return 0
+    fi
+    tag="$(tn_chain_configs_tag "$NETWORK")"
+    [[ -n "$tag" ]] || return 0
+    json_event step "Getting the ${NETWORK} chain configs at ${tag}"
+    ensure_chain_configs_available "$NETWORK" setup_progress || cc_rc=$?
+    alt="Finalize can also take --genesis-dir <dir>, a directory that holds genesis.yaml, committee.yaml and parameters.yaml at ${tag}."
+    case "$cc_rc" in
+        0) ;;
+        1) setup_fail "The ${NETWORK} chain configs were refused (see above); nothing was copied. ${alt}" ;;
+        *) setup_fail "Could not get the ${NETWORK} chain configs (see above). ${alt}" ;;
+    esac
+    return 0
+}
+
+# setup_confirm_started SVC URL -- rc 0 once SVC is active and its RPC at URL
+# answers eth_chainId: the node read its key. It asks every 3 s for up to
+# TN_CRED_HEALTH_SECS (default 300). rc 1 at once when the unit is no longer active,
+# or when the limit passes with no answer; SETUP_START_WHY says which.
+SETUP_START_WHY=""
+setup_confirm_started() {
+    local svc="$1" url="$2" limit waited=0
+    SETUP_START_WHY=""
+    limit="${TN_CRED_HEALTH_SECS:-300}"
+    [[ "$limit" =~ ^[0-9]{1,4}$ ]] || limit=300
+    while :; do
+        if ! systemctl is-active --quiet "$svc" 2>/dev/null; then
+            SETUP_START_WHY="stopped"
+            return 1
+        fi
+        if tn_rpc_call "$url" eth_chainId '[]' 5 >/dev/null 2>&1; then
+            setup_progress log "${svc} is running and answering RPC: it read its key."
+            return 0
+        fi
+        (( waited < limit )) || break
+        sleep 3
+        waited=$(( waited + 3 ))
+    done
+    SETUP_START_WHY="no RPC within ${limit} s"
+    return 1
+}
+
 # Finalize is a new process. The install method, the data dir and the docker image or
 # binary come from its flags or, for any the flags leave out, from what keygen recorded
 # in .node-meta; a flag that differs from the recorded value stops it. --data-dir is
@@ -4274,7 +4454,10 @@ finalize_same_as_keygen() {
 # another image than the recorded one, replaces it (finalize_docker_override), so a
 # recorded image that fails those rules can be corrected without a new keygen; the
 # refusals say which of the two flags does that on the network
-# (_finalize_image_way_out).
+# (_finalize_image_way_out). An existing binary on mainnet also gets
+# check_binary_mainnet: it must be a mainnet build. A recorded PASSPHRASE_METHOD=stdin
+# is refused on a network other than testnet and devnet: the plaintext passphrase
+# file is not taken there.
 finalize_install_inputs() {
     local meta="${CONFIG_DIR}/.node-meta" rec="" repo way
     # The passphrase form keygen recorded wins over a flag: the stored file is that one.
@@ -4282,6 +4465,9 @@ finalize_install_inputs() {
     setup_meta_read pm PASSPHRASE_METHOD "$meta"
     [[ "$pm" == "loadcredential" ]] && pm=stdin
     PASSPHRASE_METHOD="${pm:-$PASSPHRASE_METHOD}"
+    if [[ "$PASSPHRASE_METHOD" == "stdin" && "$NETWORK" != "testnet" && "$NETWORK" != "devnet" ]]; then
+        setup_fail "PASSPHRASE_METHOD=stdin is recorded in ${meta}, and a plaintext passphrase file is not taken on ${NETWORK}: the passphrase is kept only as an encrypted credential there. Store it as one (OPERATOR.md section 2.12 shows the systemd-creds encrypt command and the .node-meta lines), then run finalize again. Nothing was changed."
+    fi
     local why=""
     case "$PASSPHRASE_METHOD" in
         credential) [[ -f "${CONFIG_DIR}/bls-passphrase.cred" ]] || why="PASSPHRASE_METHOD=credential but ${CONFIG_DIR}/bls-passphrase.cred is missing" ;;
@@ -4356,6 +4542,9 @@ finalize_install_inputs() {
             setup_fail "No node binary to run: pass --binary-path PATH, or run --phase=keygen first (it records the binary in ${meta})."
         fi
         check_binary_path
+        if [[ "$NETWORK" == "mainnet" ]]; then
+            check_binary_mainnet
+        fi
     fi
     return 0
 }
@@ -4438,6 +4627,10 @@ json_phase_finalize() {
     # pulls and rewrites .node-meta, so every other input check refuses first and
     # leaves .node-meta as keygen wrote it.
     finalize_install_inputs
+    # The keys and the stored passphrase keygen left must open the key before
+    # anything is written; then the pinned chain configs.
+    finalize_keys_ready
+    finalize_chain_configs
     json_event step "Writing configuration"
     step_write_config
     json_event step "Creating service and starting node"
@@ -4565,9 +4758,13 @@ json_require_root() {
 # four multiaddrs and the BLS passphrase (TN_SETUP_PASS, from --passphrase-stdin or
 # TN_BLS_PASSPHRASE), which must pass tn_passphrase_ok for the network. The form of the
 # others is checked in init_node_inputs; step_generate_keys keeps its own checks as a
-# safety net. Finalize needs none of them.
+# safety net. Finalize needs none of them. --passphrase-method stdin is refused on a
+# network other than testnet and devnet in both phases.
 json_check_keygen_inputs() {
     local pair flag var
+    if [[ "$PASSPHRASE_METHOD" == "stdin" && "$NETWORK" != "testnet" && "$NETWORK" != "devnet" ]]; then
+        setup_fail "--passphrase-method stdin is not taken on ${NETWORK}: the passphrase is kept only as an encrypted credential there."
+    fi
     [[ "$JSON_PHASE" == "keygen" ]] || return 0
     if [[ -z "$VALIDATOR_ADDRESS" ]]; then
         setup_fail "--address is missing: keygen needs the node's execution address (0x followed by 40 hex digits)."
@@ -4589,9 +4786,6 @@ json_check_keygen_inputs() {
     if ! tn_passphrase_ok "$TN_SETUP_PASS" "$NETWORK"; then
         setup_fail "$(setup_passphrase_rule "$NETWORK")"
     fi
-    if [[ "$PASSPHRASE_METHOD" == "stdin" && "$NETWORK" != "testnet" && "$NETWORK" != "devnet" ]]; then
-        setup_fail "--passphrase-method stdin is not taken on ${NETWORK}: the passphrase is kept only as an encrypted credential there."
-    fi
     return 0
 }
 
@@ -4612,6 +4806,10 @@ run_json_mode() {
     fi
     json_require_root
     setup_keys_network_check
+    # A finalize runs on the network keygen recorded.
+    if [[ "$JSON_PHASE" == "finalize" ]]; then
+        finalize_network_check
+    fi
     # An installed node is refused before the lock, whose layout migration would
     # otherwise change an older install first; the phase checks again under the lock.
     json_refuse_installed "$JSON_PHASE"

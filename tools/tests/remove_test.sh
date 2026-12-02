@@ -14,7 +14,10 @@
 # (every scope, the menu, the leftover path; not the chain-data-only wipe; also
 # with no lib/alerts.sh), and the P2P committee allowlist taken down with the
 # last node under the tool's lock (held around the delete and the state dir;
-# busy, not openable or no flock: the table and the state dir stay, said).
+# busy, not openable or no flock: the table and the state dir stay, said),
+# with what --p2p-committee auto left (its units, runner, engine copy and record
+# directory, also as leftovers; a symlinked record directory or engine copy
+# left alone).
 #
 #   bash tools/tests/remove_test.sh
 #   docker run --rm -v "$PWD:/w" -w /w bash:3.2 bash tools/tests/remove_test.sh
@@ -293,14 +296,57 @@ check_has "legacy key shredded" "shred -u -- $DATA/validator/node-keys/bls.key" 
 check_has "top-level credential shredded" "shred -u -- $ETC/bls-passphrase.cred" "$(calls)"
 gone "legacy config dir" "$ETC/validator"
 
-# --- remove_chain_data: the keys inside the data dir are shredded -------------
+# --- remove_chain_data: the chain data goes, the keys inside the data dir stay --
+mkfixture
+printf 'g\n' > "$DATA/genesis.yaml"
+CONFIRM_ANSWER=yes
+remove_chain_data > "$T/out" 2>&1
+CONFIRM_ANSWER=no
+gone "chain-data removal: the db" "$DATA/db"
+gone "chain-data removal: a file beside the db" "$DATA/genesis.yaml"
+kept "chain-data removal: the node key" "$DATA/node-keys/bls.key"
+kept "chain-data removal: the nested node key" "$DATA/node-keys/sub/worker.key"
+kept "chain-data removal: the data dir (it still holds the keys)" "$DATA"
+check_lacks "chain-data removal: nothing shredded" "shred" "$(calls)"
+check_has "chain-data removal: says the keys are kept" "yes" "$(grep -q "Node keys kept at $DATA/node-keys" "$T/out" && echo yes)"
+
+# Declined: nothing changes.
+mkfixture
+before="$(snapshot)"
+remove_chain_data > /dev/null 2>&1
+check "chain-data removal declined: nothing removed" "$before" "$(snapshot)"
+
+# Then the keys, with DELETE: node-keys and the now empty data dir go.
 mkfixture
 CONFIRM_ANSWER=yes
 remove_chain_data > /dev/null 2>&1
 CONFIRM_ANSWER=no
-gone "data dir" "$DATA"
-check_has "chain-data removal shreds node keys" "shred -u -- $DATA/node-keys/bls.key" "$(calls)"
-check_lacks "chain-data removal does not shred the db" "$DATA/db/data" "$(calls)"
+remove_keys <<< "DELETE" > /dev/null 2>&1
+check_has "chain data then keys: key shredded" "shred -u -- $DATA/node-keys/bls.key" "$(calls)"
+gone "chain data then keys: node-keys dir" "$DATA/node-keys"
+gone "chain data then keys: data dir" "$DATA"
+
+# The keys declined after the chain data: the data dir stays with the keys in it.
+mkfixture
+CONFIRM_ANSWER=yes
+remove_chain_data > /dev/null 2>&1
+CONFIRM_ANSWER=no
+remove_keys <<< "" > /dev/null 2>&1
+kept "chain data then keys declined: the node key" "$DATA/node-keys/bls.key"
+kept "chain data then keys declined: the data dir" "$DATA"
+
+# A data dir that is a symlink: the link goes, the target and its keys stay.
+mkfixture
+mkdir -p "$OUT/datadir/node-keys" "$OUT/datadir/db"
+printf 'k\n' > "$OUT/datadir/node-keys/bls.key"
+ln -s "$OUT/datadir" "$DATA/linked"
+printf 'DATA_DIR=%s\n' "$DATA/linked" >> "$ETC/.node-meta"
+CONFIRM_ANSWER=yes
+remove_chain_data > /dev/null 2>&1
+CONFIRM_ANSWER=no
+gone "symlinked data dir: the link" "$DATA/linked"
+kept "symlinked data dir: the target's key" "$OUT/datadir/node-keys/bls.key"
+kept "symlinked data dir: the target's db" "$OUT/datadir/db"
 
 # --- node keys: odd names, symlinks, and the account that shreds them ---------
 # mkkeys -- the fixture plus, inside node-keys, a file whose path carries a
@@ -323,11 +369,9 @@ decoys_intact() {
 # A data dir only this account can change: shredded here, by find.
 mkkeys
 if [[ -f "$DATA/node-keys/k${NL}${OUT}/decoy-nl" ]]; then
-    CONFIRM_ANSWER=yes
-    remove_chain_data tnrmtest tnrmtest > "$T/out" 2>&1
-    CONFIRM_ANSWER=no
+    remove_keys tnrmtest tnrmtest <<< "DELETE" > "$T/out" 2>&1
     decoys_intact "private tree"
-    gone "private tree: data dir" "$DATA"
+    gone "private tree: node-keys dir" "$DATA/node-keys"
     check_has "private tree: key shredded" "shred -u -- $DATA/node-keys/bls.key" "$(calls)"
     check_has "private tree: nested key shredded" "shred -u -- $DATA/node-keys/sub/worker.key" "$(calls)"
     check_lacks "private tree: no account switch" "setpriv" "$(calls)"
@@ -341,28 +385,24 @@ fi
 mkkeys
 chmod o+w "$DATA"
 KNOWN_USER=tnrmtest
-CONFIRM_ANSWER=yes
-remove_chain_data tnrmtest tnrmtest > "$T/out" 2>&1
-CONFIRM_ANSWER=no
+remove_keys tnrmtest tnrmtest <<< "DELETE" > "$T/out" 2>&1
 KNOWN_USER=""
 check_has "service-owned tree: find runs as the service account" \
     "setpriv --reuid 991 --regid 991 --clear-groups --no-new-privs -- find $DATA/node-keys -xdev -type f -exec shred -u -- {} ;" "$(calls)"
 check_has "service-owned tree: key shredded" "shred -u -- $DATA/node-keys/bls.key" "$(calls)"
 decoys_intact "service-owned tree"
-gone "service-owned tree: data dir" "$DATA"
+gone "service-owned tree: node-keys dir" "$DATA/node-keys"
 
 # The account is gone: nothing is overwritten as root in a tree it owned; the
 # files are still deleted and a note says so.
 mkkeys
 chmod o+w "$DATA"
-CONFIRM_ANSWER=yes
-remove_chain_data tnrmtest tnrmtest > "$T/out" 2>&1
-CONFIRM_ANSWER=no
-check_lacks "account gone: nothing shredded" "shred" "$(calls)"
+remove_keys tnrmtest tnrmtest <<< "DELETE" > "$T/out" 2>&1
+check_lacks "account gone: no key shredded" "$DATA/node-keys" "$(calls)"
 check_lacks "account gone: no account switch" "setpriv" "$(calls)"
 check_has "account gone: note printed" "yes" "$(grep -q 'deleted without being overwritten first' "$T/out" && echo yes)"
 decoys_intact "account gone"
-gone "account gone: data dir" "$DATA"
+gone "account gone: node-keys dir" "$DATA/node-keys"
 
 # --json --scope keys: the keys are shredded as the account before it is removed.
 mkkeys
@@ -775,6 +815,19 @@ kept "json service: start script" "$LX/tn-start"
 kept "json service: backups" "$BK/bls-passphrase.Ef34Gh"
 check_lacks "json service: no groupdel" "groupdel" "$(calls)"
 
+# --scope data removes the chain data and keeps the keys, the passphrase and the account.
+mkfixture
+( set -e; json_remove validator data ) 3> "$T/json" > "$T/out" 2>&1; rc=$?
+check_rc "json data rc 0" 0 "$rc"
+check_has "json data: done event" "yes" "$(grep -q '"event":"done","ok":true' "$T/json" && echo yes)"
+check_has "json data: the step says the keys stay" "yes" "$(grep -q 'Removing chain data .* (the node keys under it stay)' "$T/json" && echo yes)"
+gone "json data: the db" "$DATA/db"
+kept "json data: the node key" "$DATA/node-keys/bls.key"
+kept "json data: the data dir" "$DATA"
+kept "json data: the passphrase" "$ETC/bls-passphrase.cred"
+check_lacks "json data: nothing under node-keys shredded" "$DATA/node-keys" "$(calls)"
+check_lacks "json data: no userdel" "userdel" "$(calls)"
+
 # _rm_build_account: the build account's processes are stopped before userdel, and
 # OK is printed only when userdel succeeds.
 for urc in 1 0; do
@@ -880,7 +933,8 @@ chmod +x "$T/bin/flock"; hash -r
 fd8_state() { if { : >&8; } 2>/dev/null; then echo open; else echo closed; fi; }
 lockseq() { grep -E '^flock (-w 30|-u) 8|^nft\| ' "$CALLS"; }
 # p2p_allow_fixture -- what firewall-setup.sh --p2p-committee on leaves: the three
-# units, the state dir, the tool binary and the table.
+# units, the state dir, the tool binary and the table; and the engine copy of
+# --p2p-committee auto.
 p2p_allow_fixture() {
     local u
     mkdir -p "$SD" "$LX" "$AL_DIR"
@@ -893,8 +947,39 @@ p2p_allow_fixture() {
     chmod 0600 "$AL_DIR/lock"
     printf '#!/bin/sh\necho "TOOL-RAN $*" >> "$CALLS"\n' > "$AL_BIN"
     chmod 0755 "$AL_BIN"
+    mkdir -p "$LX/tn-p2p-committee-engine/lib"
+    printf '#!/bin/bash\n' > "$LX/tn-p2p-committee-engine/firewall-setup.sh"
+    : > "$LX/tn-p2p-committee-engine/lib/common.sh"
     printf 'table inet tn_p2p_allow {\n}\n' > "$NFT_ALLOW_FILE"
     : > "$CALLS"
+}
+# p2p_auto_fixture [PIECE...] -- what firewall-setup.sh --p2p-committee auto
+# leaves besides the engine copy: the timer and the service, the runner and the
+# record directory with its last-run record. PIECE (timer, service, runner,
+# record, engine) makes only those; engine is not in the default, because
+# p2p_allow_fixture makes it. The runner logs a line if it ever runs.
+AU_DIR="$R/var/lib/telcoin-p2p-committee"
+AU_RUN="$LX/tn-p2p-committee-auto"
+p2p_auto_fixture() {
+    local p
+    [[ $# -gt 0 ]] || set -- timer service runner record
+    for p in "$@"; do
+        case "$p" in
+            timer|service)
+                mkdir -p "$SD"
+                printf '[Unit]\nDescription=auto\n' > "$SD/telcoin-p2p-committee.$p" ;;
+            runner)
+                mkdir -p "$LX"
+                printf '#!/bin/sh\necho "AUTO-RAN $*" >> "$CALLS"\n' > "$AU_RUN"
+                chmod 0755 "$AU_RUN" ;;
+            record)
+                mkdir -p "$AU_DIR"
+                printf 'ok\n' > "$AU_DIR/last" ;;
+            engine)
+                mkdir -p "$LX/tn-p2p-committee-engine/lib"
+                printf '#!/bin/bash\n' > "$LX/tn-p2p-committee-engine/firewall-setup.sh" ;;
+        esac
+    done
 }
 # allow_said -- the teardown's own lines from the last output, in order.
 allow_said() {
@@ -907,6 +992,7 @@ for u in $AL_UNITS; do
 done
 gone "p2p allow state dir" "$AL_DIR"
 gone "p2p allow binary" "$AL_BIN"
+gone "p2p committee engine copy" "$LX/tn-p2p-committee-engine"
 gone "p2p allow: libexec dir removed once empty" "$LX"
 check "p2p allow: table deleted" "no" "$(exists "$NFT_ALLOW_FILE")"
 check "p2p allow: units stopped, the timer first, the sync service only stopped" "systemctl disable --now telcoin-p2p-allow-sync.timer
@@ -934,6 +1020,125 @@ nft| delete table inet tn_p2p_allow
 flock -u 8 dir=no bin=no" "$(lockseq)"
 check "p2p allow: fd 8 closed again" "closed" "$(fd8_state)"
 check "p2p allow: umask as before" "$UMASK0" "$(umask)"
+# What --p2p-committee auto left goes with the last node too: the timer
+# (disabled before the service is stopped), the service, the runner, the engine
+# copy and the record directory. The runner never runs.
+mkfixture; p2p_allow_fixture; p2p_auto_fixture
+remove_node_host_files > "$T/out" 2>&1
+gone "p2p auto timer" "$SD/telcoin-p2p-committee.timer"
+gone "p2p auto service" "$SD/telcoin-p2p-committee.service"
+gone "p2p auto runner" "$AU_RUN"
+gone "p2p auto record directory" "$AU_DIR"
+check "p2p auto: the timer disabled before the service is stopped" "systemctl disable --now telcoin-p2p-committee.timer
+systemctl stop telcoin-p2p-committee.service" "$(grep '^systemctl .*telcoin-p2p-committee' "$CALLS")"
+check "p2p auto: said, in order, the record directory last" "Removed /etc/systemd/system/telcoin-p2p-committee.timer
+Removed /etc/systemd/system/telcoin-p2p-committee.service
+Removed /usr/local/libexec/telcoin/tn-p2p-committee-auto
+Removed /usr/local/libexec/telcoin/tn-p2p-committee-engine
+Removed /var/lib/telcoin-p2p-committee" \
+    "$(awk '/p2p-committee/ { i = index($0, "Removed /"); if (i) print substr($0, i) }' "$T/out")"
+check_lacks "p2p auto: the runner never runs" "AUTO-RAN" "$(calls)"
+# Each piece of it left alone is a leftover: found, listed and removed.
+for part in timer runner record engine; do
+    rm -rf "$R"; mkdir -p "$R/run/telcoin"; rm -f "$NFT_ALLOW_FILE"
+    p2p_auto_fixture "$part"
+    case "$part" in
+        timer) au_name="the auto timer"; au_path="$SD/telcoin-p2p-committee.timer"
+            au_item="/etc/systemd/system/telcoin-p2p-committee.timer (--p2p-committee auto, its service and its runner)" ;;
+        runner) au_name="the auto runner"; au_path="$AU_RUN"
+            au_item="/usr/local/libexec/telcoin/tn-p2p-committee-auto (the runner of --p2p-committee auto)" ;;
+        record) au_name="the auto record directory"; au_path="$AU_DIR"
+            au_item="/var/lib/telcoin-p2p-committee (the last-run record of --p2p-committee auto)" ;;
+        engine) au_name="the auto engine copy"; au_path="$LX/tn-p2p-committee-engine"
+            au_item="/usr/local/libexec/telcoin/tn-p2p-committee-engine (the root-owned engine copy of --p2p-committee auto)" ;;
+    esac
+    : > "$CALLS"
+    check_rc "leftovers, only ${au_name}: found" 0 "$(rm_leftovers_present; echo $?)"
+    CONFIRM_ANSWER=yes
+    ( remove_leftovers; echo "rc=$?" ) > "$T/out" 2>&1
+    CONFIRM_ANSWER=no
+    check_has "leftovers, only ${au_name}: rc 0" "rc=0" "$(cat "$T/out")"
+    check_has "leftovers, only ${au_name}: listed" "  ->    ${au_item}" "$(cat "$T/out")"
+    gone "leftovers, only ${au_name}" "$au_path"
+done
+# A symlinked record directory is left, its target untouched, with a warning;
+# alone it is not a leftover.
+mkfixture; p2p_auto_fixture timer service runner
+mkdir -p "$OUT/auto-target"; printf 'ok\n' > "$OUT/auto-target/last"
+ln -s "$OUT/auto-target" "$AU_DIR"
+remove_node_host_files > "$T/out" 2>&1
+kept "p2p auto, symlinked record directory: the link" "$AU_DIR"
+kept "p2p auto, symlinked record directory: its target's file" "$OUT/auto-target/last"
+# The prefix is cut up to the first space after [WARN]: print_warn colours it
+# when the test runs in a terminal.
+check_has "p2p auto, symlinked record directory: warned" \
+    "/var/lib/telcoin-p2p-committee is a symlink: it is left in place. Check where it points and remove it by hand." \
+    "$(sed -n 's/^.*\[WARN\][^ ]* //p' "$T/out")"
+rm -rf "$R" "$OUT"; mkdir -p "$R/var/lib" "$R/run/telcoin" "$OUT/auto-target"
+ln -s "$OUT/auto-target" "$AU_DIR"
+# (the link is checked first here and below: a "not found" row must not pass on
+# a state that was never made)
+check "leftovers, a symlinked auto record directory alone: a link to a directory" yes "$(if [[ -L "$AU_DIR" && -d "$AU_DIR" ]]; then echo yes; else echo no; fi)"
+check_rc "leftovers, only a symlinked auto record directory: not found" 1 "$(rm_leftovers_present; echo $?)"
+# Nothing of it is removed through a symlinked libexec dir.
+mkfixture; p2p_auto_fixture runner engine
+mkdir -p "$OUT/lx"; mv "$AU_RUN" "$LX/tn-p2p-committee-engine" "$OUT/lx/"; rm -rf "$LX"; ln -s "$OUT/lx" "$LX"
+remove_node_host_files > "$T/out" 2>&1
+kept "p2p auto, symlinked libexec: the runner behind it" "$OUT/lx/tn-p2p-committee-auto"
+kept "p2p auto, symlinked libexec: the engine copy behind it" "$OUT/lx/tn-p2p-committee-engine/firewall-setup.sh"
+# Its units without the allowlist's are followed by a daemon-reload too.
+mkfixture; rm -f "$NFT_ALLOW_FILE"; p2p_auto_fixture timer service
+remove_node_host_files > "$T/out" 2>&1
+check "p2p auto without the allowlist: daemon-reload after its units" "systemctl daemon-reload" \
+    "$(awk 'p { print; exit } $0 == "systemctl stop telcoin-p2p-committee.service" { p = 1 }' "$CALLS")"
+# A symlinked engine copy is left, its target untouched; alone it is not a
+# leftover.
+mkfixture; rm -f "$NFT_ALLOW_FILE"; p2p_auto_fixture
+mkdir -p "$OUT/engine-target"; printf '#!/bin/bash\n' > "$OUT/engine-target/firewall-setup.sh"
+ln -s "$OUT/engine-target" "$LX/tn-p2p-committee-engine"
+remove_node_host_files > "$T/out" 2>&1
+kept "p2p auto, symlinked engine copy: the link" "$LX/tn-p2p-committee-engine"
+kept "p2p auto, symlinked engine copy: its target's file" "$OUT/engine-target/firewall-setup.sh"
+rm -rf "$R" "$OUT"; mkdir -p "$LX" "$R/run/telcoin" "$OUT/engine-target"; rm -f "$NFT_ALLOW_FILE"
+ln -s "$OUT/engine-target" "$LX/tn-p2p-committee-engine"
+check "leftovers, only a symlinked auto engine copy: a link to a directory" yes "$(if [[ -L "$LX/tn-p2p-committee-engine" && -d "$LX/tn-p2p-committee-engine" ]]; then echo yes; else echo no; fi)"
+check_rc "leftovers, only a symlinked auto engine copy: not found" 1 "$(rm_leftovers_present; echo $?)"
+( remove_leftovers; echo "rc=$?" ) > "$T/out" 2>&1
+check_has "leftovers, only a symlinked auto engine copy: rc 3" "rc=3" "$(cat "$T/out")"
+# Behind a symlinked libexec dir, the runner or the engine copy alone is not a
+# leftover either.
+for part in runner engine; do
+    rm -rf "$R" "$OUT"; mkdir -p "$R/usr/local/libexec" "$R/run/telcoin" "$OUT/lx"; rm -f "$NFT_ALLOW_FILE"
+    ln -s "$OUT/lx" "$LX"
+    p2p_auto_fixture "$part"
+    case "$part" in
+        runner) au_name="the auto runner"; au_path="$OUT/lx/tn-p2p-committee-auto" ;;
+        engine) au_name="the auto engine copy"; au_path="$OUT/lx/tn-p2p-committee-engine/firewall-setup.sh" ;;
+    esac
+    kept "leftovers, only ${au_name} behind a symlinked libexec: the piece" "$au_path"
+    check_rc "leftovers, only ${au_name} behind a symlinked libexec: not found" 1 "$(rm_leftovers_present; echo $?)"
+    ( remove_leftovers; echo "rc=$?" ) > "$T/out" 2>&1
+    check_has "leftovers, only ${au_name} behind a symlinked libexec: rc 3" "rc=3" "$(cat "$T/out")"
+done
+# A symlinked record directory alone is not listed either.
+rm -rf "$R" "$OUT"; mkdir -p "$R/var/lib" "$R/run/telcoin" "$OUT/auto-target"; rm -f "$NFT_ALLOW_FILE"
+ln -s "$OUT/auto-target" "$AU_DIR"
+check "leftovers, only a symlinked auto record directory: a link to a directory" yes "$(if [[ -L "$AU_DIR" && -d "$AU_DIR" ]]; then echo yes; else echo no; fi)"
+( remove_leftovers; echo "rc=$?" ) > "$T/out" 2>&1
+check_has "leftovers, only a symlinked auto record directory: rc 3" "rc=3" "$(cat "$T/out")"
+check_lacks "leftovers, only a symlinked auto record directory: not listed" \
+    "/var/lib/telcoin-p2p-committee (the last-run record of --p2p-committee auto)" "$(cat "$T/out")"
+# A dangling link at the timer's path is a leftover too: found, listed and
+# removed.
+rm -rf "$R" "$OUT"; mkdir -p "$SD" "$R/run/telcoin"; rm -f "$NFT_ALLOW_FILE"
+ln -s "$OUT/nowhere" "$SD/telcoin-p2p-committee.timer"
+check_rc "leftovers, only a dangling auto timer link: found" 0 "$(rm_leftovers_present; echo $?)"
+CONFIRM_ANSWER=yes
+( remove_leftovers; echo "rc=$?" ) > "$T/out" 2>&1
+CONFIRM_ANSWER=no
+check_has "leftovers, only a dangling auto timer link: listed" \
+    "  ->    /etc/systemd/system/telcoin-p2p-committee.timer (--p2p-committee auto, its service and its runner)" "$(cat "$T/out")"
+gone "leftovers, only a dangling auto timer link" "$SD/telcoin-p2p-committee.timer"
 # Nothing of it here: no unit call and no delete transaction for it.
 mkfixture; : > "$CALLS"; rm -f "$NFT_ALLOW_FILE"
 remove_node_host_files > /dev/null 2>&1
@@ -1144,7 +1349,7 @@ gone "p2p allow: json binary" "$AL_BIN"
 check "p2p allow: json table deleted" "no" "$(exists "$NFT_ALLOW_FILE")"
 rm -f "$NFT_ALLOW_FILE" "$T/h/firewall-setup.sh"
 rm -f "$T/bin/flock"; hash -r
-unset -f p2p_allow_fixture allow_said fd8_state lockseq
+unset -f p2p_allow_fixture p2p_auto_fixture allow_said fd8_state lockseq
 
 # FW
 # --- the P2P new-flow limit goes with the last node: unit, ruleset, table -------

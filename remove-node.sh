@@ -27,7 +27,7 @@ if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/d
 fi
 unset _tn_old
 
-readonly SCRIPT_VERSION="2.2.0"
+readonly SCRIPT_VERSION="2.2.2"
 
 # Root prepended to the systemd unit directory and to the host files removed
 # beside the node (unit backups and drop-ins, start scripts, node.env, backups,
@@ -448,6 +448,20 @@ _rm_dir() {
     return 0
 }
 
+# _rm_chain_data DIR -- remove the chain data: every entry of the real directory
+# DIR except node-keys, then DIR itself when nothing is left in it. The keys go
+# only with the typed DELETE of remove_keys or with --scope keys, never here. A
+# symlink named DIR is unlinked and its target left alone. Always returns 0.
+_rm_chain_data() {
+    if [[ -L "$1" ]]; then
+        rm -f -- "$1" 2>/dev/null || true
+    elif [[ -d "$1" ]]; then
+        find "$1" -mindepth 1 -maxdepth 1 ! -name node-keys -exec rm -rf -- {} + 2>/dev/null || true
+        rmdir -- "$1" 2>/dev/null || true
+    fi
+    return 0
+}
+
 # remove_unit_leftovers UNIT [check] -- remove what older releases and an
 # interrupted removal leave beside the node unit files, for UNIT and for every
 # other node unit name (tn_all_node_services) whose unit file is gone: the
@@ -570,8 +584,12 @@ remove_docker_container() {
 # remove_chain_data [USER GROUP] -- ask, then remove the data dir; the node keys
 # in it are shredded first as USER:GROUP (the service account, which owns the
 # data dir; default SERVICE_USER and SERVICE_GROUP), see _rm_shred_tree.
+# remove_chain_data [USER GROUP] -- ask, then remove the chain data: everything
+# under the data dir except node-keys (_rm_chain_data). The keys stay for
+# remove_keys and its typed DELETE, so a yes here (or TN_ASSUME_YES) never takes
+# them. USER and GROUP are accepted for the callers that still pass the account
+# the keys are shredded as; nothing is shredded here.
 remove_chain_data() {
-    local user="${1:-${SERVICE_USER:-telcoin}}" group="${2:-${SERVICE_GROUP:-telcoin}}"
     local data_dir
     if ! data_dir="$(detect_data_dir)" || [[ -z "$data_dir" ]]; then
         print_error "Chain data not removed: the data directory is unknown."
@@ -582,13 +600,12 @@ remove_chain_data() {
         local size
         size=$(du -sh "$data_dir" 2>/dev/null | cut -f1)
         print_info "Chain data at ${data_dir} (${size})"
-        if confirm "Remove chain data? (node will need to resync if reinstalled)"; then
-            # The node keys under the data dir go with it: shred them first.
-            if [[ ! -L "$data_dir" ]]; then
-                _rm_shred_tree "${data_dir}/node-keys" "$user" "$group"
-            fi
-            rm -rf "$data_dir"
+        if confirm "Remove chain data? (the node keys stay; the node will need to resync if reinstalled)"; then
+            _rm_chain_data "$data_dir"
             print_ok "Chain data removed"
+            if [[ -d "${data_dir}/node-keys" ]]; then
+                print_info "Node keys kept at ${data_dir}/node-keys (the key removal asks for them separately)"
+            fi
         else
             print_info "Chain data kept at ${data_dir}"
         fi
@@ -662,6 +679,9 @@ remove_keys() {
             fi
             shred_key_files "$keys_dir" "$config_dir" "$user" "$group" "$keep"
             _rm_config_dir "$config_dir" "$keep"
+            # The data dir goes with the keys when they were the last thing in
+            # it (the chain data went first); with the chain data kept it stays.
+            rmdir -- "$data_dir" 2>/dev/null || true
             print_ok "Keys and passphrase removed"
         else
             print_info "Keys kept -- skipping key removal"
@@ -755,16 +775,26 @@ _rm_p2p_limit() {
 # run held it for 30 seconds, it cannot be opened, or flock is missing), the
 # table and the state directory stay the same way, said, and the binary still
 # goes, as off removes it. With no state directory, or a symlink there, there is
-# no lock to take and the table is deleted without it. Never fails.
+# no lock to take and the table is deleted without it. The units of
+# --p2p-committee auto (telcoin-p2p-committee.timer, stopped first, and
+# telcoin-p2p-committee.service), its runner
+# /usr/local/libexec/telcoin/tn-p2p-committee-auto and its engine copy
+# /usr/local/libexec/telcoin/tn-p2p-committee-engine (a real directory; neither
+# through a symlinked libexec dir) and its record directory
+# /var/lib/telcoin-p2p-committee (a real directory only) go the same way, with
+# no lock to take. Never fails.
 _rm_p2p_allow() {
     local r="$TN_RM_ROOT" u f any=false tables keep=false try=false held=false old_umask
     local dir=/var/lib/telcoin-p2p-allow bin=/usr/local/libexec/telcoin/tn-p2p-allow-sync
-    for u in telcoin-p2p-allow-sync.timer telcoin-p2p-allow-sync.service telcoin-p2p-allow.service; do
+    local adir=/var/lib/telcoin-p2p-committee abin=/usr/local/libexec/telcoin/tn-p2p-committee-auto
+    local edir=/usr/local/libexec/telcoin/tn-p2p-committee-engine
+    for u in telcoin-p2p-committee.timer telcoin-p2p-committee.service telcoin-p2p-allow-sync.timer telcoin-p2p-allow-sync.service telcoin-p2p-allow.service; do
         f="/etc/systemd/system/${u}"
         [[ -e "${r}${f}" || -L "${r}${f}" ]] || continue
         any=true
-        # the sync service has no [Install] section, so it is only stopped
-        if [[ "$u" == telcoin-p2p-allow-sync.service ]]; then
+        # the sync service and the auto service have no [Install] section, so
+        # they are only stopped
+        if [[ "$u" == telcoin-p2p-allow-sync.service || "$u" == telcoin-p2p-committee.service ]]; then
             systemctl stop "$u" >/dev/null 2>&1 || true
         else
             systemctl disable --now "$u" >/dev/null 2>&1 || true
@@ -825,6 +855,20 @@ _rm_p2p_allow() {
     if [[ ! -L "${r}/usr/local/libexec/telcoin" ]] && [[ -e "${r}${bin}" || -L "${r}${bin}" ]]; then
         rm -f -- "${r}${bin}" 2>/dev/null || true
         print_ok "Removed ${bin}"
+    fi
+    if [[ ! -L "${r}/usr/local/libexec/telcoin" ]] && [[ -e "${r}${abin}" || -L "${r}${abin}" ]]; then
+        rm -f -- "${r}${abin}" 2>/dev/null || true
+        print_ok "Removed ${abin}"
+    fi
+    if [[ ! -L "${r}/usr/local/libexec/telcoin" && -d "${r}${edir}" && ! -L "${r}${edir}" ]]; then
+        rm -rf -- "${r}${edir}" 2>/dev/null || true
+        print_ok "Removed ${edir}"
+    fi
+    if [[ -L "${r}${adir}" ]]; then
+        print_warn "${adir} is a symlink: it is left in place. Check where it points and remove it by hand."
+    elif [[ -d "${r}${adir}" ]]; then
+        rm -rf -- "${r}${adir}" 2>/dev/null || true
+        print_ok "Removed ${adir}"
     fi
     if [[ -L "${r}${dir}" ]]; then
         print_warn "${dir} is a symlink: it is left in place. Check where it points and remove it by hand."
@@ -943,6 +987,20 @@ rm_leftovers_present() {
         || [[ -d "${r}/var/lib/telcoin-p2p-allow" && ! -L "${r}/var/lib/telcoin-p2p-allow" ]]; then
         return 0
     fi
+    # so do the auto timer of --p2p-committee auto, its runner and its engine
+    # copy (under a real libexec dir) and its record directory (a real one)
+    if [[ -e "${r}/etc/systemd/system/telcoin-p2p-committee.timer" || -L "${r}/etc/systemd/system/telcoin-p2p-committee.timer" ]] \
+        || [[ -d "${r}/var/lib/telcoin-p2p-committee" && ! -L "${r}/var/lib/telcoin-p2p-committee" ]]; then
+        return 0
+    fi
+    if [[ -d "${r}/usr/local/libexec/telcoin" && ! -L "${r}/usr/local/libexec/telcoin" ]] \
+        && [[ -e "${r}/usr/local/libexec/telcoin/tn-p2p-committee-auto" || -L "${r}/usr/local/libexec/telcoin/tn-p2p-committee-auto" ]]; then
+        return 0
+    fi
+    if [[ -d "${r}/usr/local/libexec/telcoin" && ! -L "${r}/usr/local/libexec/telcoin" ]] \
+        && [[ -d "${r}/usr/local/libexec/telcoin/tn-p2p-committee-engine" && ! -L "${r}/usr/local/libexec/telcoin/tn-p2p-committee-engine" ]]; then
+        return 0
+    fi
     if [[ -d "${r}/usr/local/libexec/telcoin" && ! -L "${r}/usr/local/libexec/telcoin" ]]; then
         for m in source docker; do
             f="$(tn_start_script_path "$m")" || continue
@@ -1005,6 +1063,20 @@ remove_leftovers() {
     fi
     if [[ -d "${r}/var/lib/telcoin-p2p-allow" && ! -L "${r}/var/lib/telcoin-p2p-allow" ]]; then
         shown+=("/var/lib/telcoin-p2p-allow (the P2P committee allowlist's state)")
+    fi
+    if [[ -e "${r}/etc/systemd/system/telcoin-p2p-committee.timer" || -L "${r}/etc/systemd/system/telcoin-p2p-committee.timer" ]]; then
+        shown+=("/etc/systemd/system/telcoin-p2p-committee.timer (--p2p-committee auto, its service and its runner)")
+    fi
+    if [[ -d "${r}/usr/local/libexec/telcoin" && ! -L "${r}/usr/local/libexec/telcoin" ]] \
+        && [[ -e "${r}/usr/local/libexec/telcoin/tn-p2p-committee-auto" || -L "${r}/usr/local/libexec/telcoin/tn-p2p-committee-auto" ]]; then
+        shown+=("/usr/local/libexec/telcoin/tn-p2p-committee-auto (the runner of --p2p-committee auto)")
+    fi
+    if [[ -d "${r}/usr/local/libexec/telcoin" && ! -L "${r}/usr/local/libexec/telcoin" ]] \
+        && [[ -d "${r}/usr/local/libexec/telcoin/tn-p2p-committee-engine" && ! -L "${r}/usr/local/libexec/telcoin/tn-p2p-committee-engine" ]]; then
+        shown+=("/usr/local/libexec/telcoin/tn-p2p-committee-engine (the root-owned engine copy of --p2p-committee auto)")
+    fi
+    if [[ -d "${r}/var/lib/telcoin-p2p-committee" && ! -L "${r}/var/lib/telcoin-p2p-committee" ]]; then
+        shown+=("/var/lib/telcoin-p2p-committee (the last-run record of --p2p-committee auto)")
     fi
     if [[ -e "${r}/etc/systemd/system/telcoin-p2p-limit.service" || -L "${r}/etc/systemd/system/telcoin-p2p-limit.service" ]]; then
         shown+=("/etc/systemd/system/telcoin-p2p-limit.service (the P2P new-flow limit, and its nftables table)")
@@ -1996,8 +2068,10 @@ main_menu() {
 #              remove_gateway, before the node stops; the gateway image is
 #              kept), then stop+disable+rm unit, its old backups (shredded) and
 #              drop-in dir (+ docker container)
-#   data    -> service + remove chain data (node keys inside it shredded)
-#   keys    -> data + shred keys and passphrase files, remove config/.node-meta,
+#   data    -> service + remove the chain data: everything under the data dir
+#              except node-keys, which stays
+#   keys    -> data + shred the node keys and passphrase files, remove the data
+#              dir, config/.node-meta,
 #              the service account, the log-reader group and, when no other
 #              node unit is installed, the shared host files
 #              (remove_node_host_files)
@@ -2142,13 +2216,15 @@ json_remove() {
 
     if [[ "$scope" == "data" || "$scope" == "keys" ]]; then
         if [[ -d "$data_dir" ]]; then
-            json_event step "Removing chain data ${data_dir}"
-            # The node keys under the data dir go with it: shred them first, as
-            # the service account (before that account is removed below).
-            if [[ ! -L "$data_dir" ]]; then
-                _rm_shred_tree "${data_dir}/node-keys" "$svc_user" "$svc_group"
+            # Everything under the data dir except node-keys: the keys go only
+            # with --scope keys, below (shredded as the service account, before
+            # that account is removed).
+            if [[ "$scope" == "data" ]]; then
+                json_event step "Removing chain data ${data_dir} (the node keys under it stay)"
+            else
+                json_event step "Removing chain data ${data_dir}"
             fi
-            rm -rf "$data_dir"
+            _rm_chain_data "$data_dir"
         fi
     fi
 
@@ -2162,6 +2238,8 @@ json_remove() {
         fi
         shred_key_files "${data_dir}/node-keys" "$config_dir" "$svc_user" "$svc_group" "$keep"
         _rm_config_dir "$config_dir" "$keep"
+        # The data dir goes with the keys: the chain data went above.
+        rmdir -- "$data_dir" 2>/dev/null || true
 
         # Full removal: tear down the testnet add-ons too -- the Alloy log shipper holds
         # the ingest token file (0640), and the WireGuard overlay leaves a sudo tnadmin user

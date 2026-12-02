@@ -7,8 +7,11 @@
 # no capability). The gateway answers JSON-RPC POSTs: a transaction submission
 # goes to the worker of the node it fronts (that node's RPC port, with its
 # /health/workers answer as the readiness signal), every other call is proxied
-# to the URL of --redirect-queries. It has no TLS, no WebSocket and no auth of
-# its own; it limits each client IP to 100 requests a second and 32 connections.
+# to the URL of --redirect-queries. With --no-redirect-queries instead, the
+# worker gets every call, reads included, and the gateway refuses methods that
+# start with tn_, debug_, trace_ or admin_. It has no TLS, no WebSocket and no
+# auth of its own; it limits each client IP to 100 requests a second and 32
+# connections.
 # With --front caddy the public side is https://<domain>/ through this host's
 # Caddy (install-caddy.sh writes the block); with --front none the gateway itself
 # listens on 0.0.0.0:<listen port> over plain HTTP, and the firewall is yours.
@@ -20,7 +23,8 @@
 #
 # USAGE:
 #   sudo bash setup-gateway.sh --enable --mode same-host|standalone \
-#     --image <repo>@sha256:<digest> --redirect-queries <url> [options] [--yes] [--json]
+#     --image <repo>@sha256:<digest> (--redirect-queries <url> | --no-redirect-queries) \
+#     [options] [--yes] [--json]
 #   bash setup-gateway.sh --status [--json]          # no root needed
 #   sudo bash setup-gateway.sh --refresh [--image <repo>@sha256:<digest>] [--yes] [--json]
 #   sudo bash setup-gateway.sh --remove [--yes] [--json]
@@ -44,6 +48,8 @@
 #                                testnet, mainnet: only the digest this release pins
 #                                (then --image may be left out)
 #   --redirect-queries URL       http(s) URL that gets every call but submissions
+#   --no-redirect-queries        no query endpoint: the worker gets every call,
+#                                reads included. Give this or --redirect-queries
 #   --network NAME               devnet, testnet or mainnet; required on a host with
 #                                no node, else .node-meta NETWORK, which it must equal
 #   --front caddy|none           default caddy
@@ -91,7 +97,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/common.sh"
 
-readonly SCRIPT_VERSION="2.3.0"
+readonly SCRIPT_VERSION="2.4.0"
 
 # The run's settings, from the command line (sg_parse_args). The library inputs
 # GW_IN_* are set by sg_inputs_reset and sg_set_value.
@@ -344,7 +350,8 @@ gateway_require_lib() {
     local what msg a b
     _sg_lib_gap lib/common.sh node_meta_path meta_get tn_gateway_meta_get \
         tn_remove_inflight_tmp tn_release_update_lock
-    _sg_lib_gap lib/gateway.sh gw_validate_inputs gw_enable gw_refresh gw_remove gw_status
+    _sg_lib_gap lib/gateway.sh gw_validate_inputs gw_enable gw_refresh gw_remove gw_status \
+        gw_routing_text
     [[ "$SG_GAP_N" -eq 0 ]] && return 0
     IFS='|' read -r a b <<< "$SG_GAP_LIBS" || true
     case "$SG_GAP_N" in
@@ -446,16 +453,17 @@ sg_resolve_network() {
     return 0
 }
 
-# sg_summary_enable -- what --enable exposes, one sentence per line, from the
-# values gw_validate_inputs resolved (GW_V_*).
+# sg_summary_enable -- what --enable exposes, three lines, from the values
+# gw_validate_inputs resolved (GW_V_*): who can reach the gateway, where it sends
+# a call (gw_routing_text: with no query endpoint, the warning), and its limits.
 sg_summary_enable() {
     if [[ "${GW_V_FRONT:-}" == "none" ]]; then
         printf '%s\n' "The worker gateway answers JSON-RPC from anyone who reaches port ${GW_V_LISTEN_PORT:-?} on any address of this host, over plain HTTP (no TLS); this script changes no firewall rule."
     else
         printf '%s\n' "The worker gateway answers JSON-RPC from anyone on the internet at https://${GW_V_DOMAIN:-?}/, through this host's Caddy."
     fi
+    gw_routing_text
     printf '%s\n' \
-        "Transaction submissions go to the node's worker at http://${GW_V_UPSTREAM_HOST:-?}:${GW_V_RPC_PORT:-?}; every other call is proxied to ${GW_V_REDIRECT:-?}." \
         "There is no auth: each client IP gets at most 100 requests a second and 32 connections. The node is not stopped or restarted."
 }
 
@@ -597,7 +605,7 @@ sg_inputs_reset() {
     GW_IN_MODE="" GW_IN_NETWORK="" GW_IN_IMAGE="" GW_IN_DOMAIN="" GW_IN_FRONT=""
     GW_IN_UPSTREAM="" GW_IN_RPC_PORT="" GW_IN_HEALTH_PORT="" GW_IN_REDIRECT=""
     GW_IN_LISTEN_PORT="" GW_IN_PROBE_PORT="" GW_IN_METRICS_PORT="" GW_IN_TRUSTED_PROXIES=""
-    GW_IN_RATE_LIMIT_SUBMISSIONS=""
+    GW_IN_RATE_LIMIT_SUBMISSIONS="" GW_IN_NO_REDIRECT=""
     GW_CADDY_SCRIPT="${SCRIPT_DIR}/install-caddy.sh"
 }
 
@@ -676,6 +684,7 @@ sg_unknown_arg() {
     arg_fail "Unknown argument (not shown); see --help. Nothing was changed."
 }
 
+# shellcheck disable=SC2034  # GW_IN_NO_REDIRECT is read by lib/gateway.sh
 sg_parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -687,6 +696,14 @@ sg_parse_args() {
             --yes)
                 SG_YES=true
                 shift
+                ;;
+            --no-redirect-queries)
+                GW_IN_NO_REDIRECT=1
+                SG_ENABLE_FLAG="${SG_ENABLE_FLAG:-$1}"
+                shift
+                ;;
+            --no-redirect-queries=*)
+                arg_fail "--no-redirect-queries takes no value. Nothing was changed."
                 ;;
             --mode|--image|--redirect-queries|--network|--domain|--front|--upstream|--rpc-port|--health-port|--listen-port|--probe-port|--metrics-port|--trusted-proxies|--rate-limit-submissions)
                 # A value flag needs a value; the next option is not one.

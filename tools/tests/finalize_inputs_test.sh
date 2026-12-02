@@ -7,8 +7,11 @@
 # --docker-image, which goes to the override that replaces the recorded image, as
 # --release-tag does for a docker install. An
 # installed node is refused before the update lock and its layout migration
-# (run_json_mode). A copy of setup-node.sh without its last line is sourced at
-# the top level. Maintainer tooling (not updater-tracked). bash 3.2 safe.
+# (run_json_mode). On mainnet an existing binary also gets the mainnet build
+# rule (check_binary_mainnet), and a recorded stdin passphrase is refused.
+# finalize_network_check refuses a finalize on another network than keygen
+# recorded; run_json_mode asks it before the lock, for finalize only. A copy of
+# setup-node.sh without its last line is sourced at the top level. Maintainer tooling (not updater-tracked). bash 3.2 safe.
 # shellcheck source=tools/tests/lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 T="$TN_TEST_TMP"
@@ -26,6 +29,9 @@ NETWORK=testnet
 CONFIG_DIR="$T/conf"
 printf 'stored\n' > "$CONFIG_DIR/bls-passphrase"
 check_binary_path() { return 0; }
+# check_binary_mainnet runs the binary's --version (mainnet_keygen_test.sh tests it):
+# here it only records what it was asked.
+check_binary_mainnet() { printf 'cbm %s\n' "$BINARY_PATH" >> "$T/cbm"; }
 # The recorded image's build-feature check runs the image (docker_image_test.sh and
 # setup_release_test.sh test it): here it only records what it was asked.
 tn_docker_image_network_ok() { printf '%s %s\n' "$1" "$2" >> "$T/featcheck"; return 0; }
@@ -51,9 +57,10 @@ keygen_meta() { printf '%s\n' "PASSPHRASE_METHOD=stdin" "$@" > "$CONFIG_DIR/.nod
 # (The body is a function of its own: bash 3.2 misreads a case inside $(...).)
 fin_body() {
     local kv
-    INSTALL_METHOD="" DATA_DIR="$DEFAULT_DATA_DIR" DOCKER_IMAGE="" BINARY_PATH="" RELEASE_TAG=""
+    INSTALL_METHOD="" DATA_DIR="$DEFAULT_DATA_DIR" DOCKER_IMAGE="" BINARY_PATH="" RELEASE_TAG="" NETWORK=testnet
     for kv in "$@"; do
         case "$kv" in
+            NETWORK=*) NETWORK="${kv#*=}" ;;
             INSTALL_METHOD=*) INSTALL_METHOD="${kv#*=}" ;;
             RELEASE_TAG=*) RELEASE_TAG="${kv#*=}" ;;
             DATA_DIR=*) DATA_DIR="${kv#*=}" ;;
@@ -132,6 +139,51 @@ keygen_meta "INSTALL_METHOD=existing" "DATA_DIR=/mnt/x y" "BINARY_PATH=${BIN}"
 fin
 check_rc "a recorded data dir with a space: refused" 1 "$RC"
 
+# On mainnet an existing binary also gets the mainnet build rule; on testnet it does
+# not. The passphrase is recorded as a credential here: a recorded stdin is refused
+# on mainnet (below).
+cred_meta() { printf '%s\n' "PASSPHRASE_METHOD=credential" "$@" > "$CONFIG_DIR/.node-meta"; }
+: > "$CONFIG_DIR/bls-passphrase.cred"
+cred_meta "INSTALL_METHOD=existing" "DATA_DIR=${DEFAULT_DATA_DIR}" "BINARY_PATH=${BIN}"
+: > "$T/cbm"
+fin NETWORK=mainnet
+check "existing on mainnet: the mainnet build rule runs once" "0 cbm ${BIN}" "$RC $(cat "$T/cbm")"
+: > "$T/cbm"
+fin
+check "existing on testnet: no mainnet build rule" "0 " "$RC $(cat "$T/cbm")"
+check_binary_mainnet() { setup_fail "Refusing the node binary at ${BINARY_PATH}: it is not a mainnet build (test)."; }
+fin NETWORK=mainnet
+check_rc "existing on mainnet, not a mainnet build: refused" 1 "$RC"
+check "the binary refusal says why" yes "$(has "$ERR" "it is not a mainnet build")"
+check_binary_mainnet() { printf 'cbm %s\n' "$BINARY_PATH" >> "$T/cbm"; }
+rm -f "$CONFIG_DIR/bls-passphrase.cred"
+
+# A recorded stdin passphrase is refused on mainnet; testnet takes it.
+keygen_meta "INSTALL_METHOD=existing" "DATA_DIR=${DEFAULT_DATA_DIR}" "BINARY_PATH=${BIN}"
+fin NETWORK=mainnet
+check_rc "recorded stdin on mainnet: refused" 1 "$RC"
+check "the stdin refusal names the record" yes "$(has "$ERR" "PASSPHRASE_METHOD=stdin is recorded in")"
+check "the stdin refusal names the encrypted credential" yes "$(has "$ERR" "encrypted credential")"
+fin
+check_rc "recorded stdin on testnet: taken" 0 "$RC"
+
+# fnc NETWORK -- finalize_network_check in a subshell for a finalize on NETWORK; RC, ERR.
+fnc() {
+    : > "$T/err"
+    RC=0
+    ( NETWORK="$1"; finalize_network_check ) >/dev/null 2>"$T/err" || RC=$?
+    ERR="$(cat "$T/err")"
+}
+keygen_meta "NETWORK=testnet" "INSTALL_METHOD=existing" "BINARY_PATH=${BIN}"
+fnc mainnet
+check_rc "network check: a mainnet finalize over a testnet record is refused" 1 "$RC"
+check "network check: the refusal names the record" yes "$(has "$ERR" "differs from NETWORK=testnet")"
+fnc testnet
+check_rc "network check: the recorded network passes" 0 "$RC"
+keygen_meta "INSTALL_METHOD=existing" "BINARY_PATH=${BIN}"
+fnc mainnet
+check_rc "network check: no record passes" 0 "$RC"
+
 # run_json_mode refuses an installed node before the update lock and the layout
 # migration it brings, so an older install is left as it is; with no unit the
 # lock, the migration and the phase run in that order.
@@ -165,4 +217,16 @@ rm -f "$TN_ROOT_PREFIX/etc/systemd/system/telcoin.service"
 : > "$T/ev"
 rc=0; ( JSON_PHASE=finalize run_json_mode ) > "$T/out" 2>&1 || rc=$?
 check "no unit: lock, migration, then the phase" "0 lock migrate phase" "$rc $(evs)"
+# For finalize the network record check runs after the keys' network check and
+# before the lock; keygen does not run it.
+setup_keys_network_check() { printf 'keysnet\n' >> "$T/ev"; }
+finalize_network_check() { printf 'netcheck\n' >> "$T/ev"; }
+setup_keygen_keys_refuse() { :; }
+: > "$T/ev"
+rc=0; ( JSON_PHASE=finalize run_json_mode ) > "$T/out" 2>&1 || rc=$?
+check "finalize: the network record check runs between the network check and the lock" \
+    "0 keysnet netcheck lock migrate phase" "$rc $(evs)"
+: > "$T/ev"
+rc=0; ( JSON_PHASE=keygen run_json_mode ) > "$T/out" 2>&1 || rc=$?
+check "keygen: no network record check" "0 keysnet lock migrate phase" "$rc $(evs)"
 finish

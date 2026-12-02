@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # =============================================================================
 # tools/tests/prepare_stake_test.sh -- prepare-stake.sh: duplicated .node-meta
-# keys stop the run, HOST_SERVICE_USER/GROUP select the service account, and
-# --rotate-address hands keytool the passphrase as an unexported TN_KEYTOOL_PASS
-# (never TN_BLS_PASSPHRASE), migrates the ownership layout under the lock
-# before any write, and backs up and restores node-info.yaml as the service
-# account (root never chowns or chmods inside the data dir).
+# keys stop the run, HOST_SERVICE_USER/GROUP select the service account, the
+# network comes from --network or the NETWORK record (there is no default), a
+# local node on another chain stops the run, a simulation that did not run
+# means not ready (unless --skip-simulation), and --rotate-address hands
+# keytool the passphrase as an unexported TN_KEYTOOL_PASS (never
+# TN_BLS_PASSPHRASE), migrates the ownership layout under the lock before any
+# write, and backs up and restores node-info.yaml as the service account (root
+# never chowns or chmods inside the data dir).
 #
 #   bash tools/tests/prepare_stake_test.sh
 #   docker run --rm -v "$PWD:/w" -w /w bash:3.2 bash tools/tests/prepare_stake_test.sh
@@ -100,6 +103,92 @@ fixture "DATA_DIR=/a" "DATA_DIR=/b"
 resolve
 check_rc "duplicate DATA_DIR: stops" 1 "$RC"
 check "duplicate DATA_DIR: says why" yes "$(has "$ERR" "DATA_DIR is set more than once")"
+
+# -----------------------------------------------------------------------------
+# The network: --network, else NETWORK in .node-meta. There is no default.
+# -----------------------------------------------------------------------------
+META="$T/fx/etc/telcoin/.node-meta"
+
+# meta_net [VALUE] -- the fixture's NETWORK line set to VALUE, or taken out.
+meta_net() {
+    awk 'index($0, "NETWORK=") != 1' "$META" > "$META.new"
+    [[ -z "${1:-}" ]] || printf 'NETWORK=%s\n' "$1" >> "$META.new"
+    mv "$META.new" "$META"
+}
+
+# net_resolve [FLAG] -- resolve with --network FLAG; NET is "<network>|<source>".
+net_resolve() {
+    PS_NETWORK_ARG="${1:-}"
+    resolve
+    NET="$( ( ps_resolve_node >/dev/null 2>&1 || exit $?; printf '%s|%s' "$NETWORK" "$NETWORK_SRC" ) 2>&1)"
+    PS_NETWORK_ARG=""
+}
+
+fixture
+rm -f "$META"
+net_resolve
+check_rc "no .node-meta, no --network: stops" 1 "$RC"
+check "no .node-meta, no --network: asks for --network" "yes yes" \
+    "$(has "$ERR" "There is no .node-meta") $(has "$ERR" "Pass --network")"
+
+fixture
+rm -f "$META"
+net_resolve testnet
+check_rc "no .node-meta, --network testnet: rc" 0 "$RC"
+check "no .node-meta, --network testnet: testnet, from --network" "testnet|from --network" "$NET"
+
+fixture
+meta_net
+net_resolve
+check_rc "no NETWORK line, no --network: stops" 1 "$RC"
+check "no NETWORK line, no --network: names the file and --network" "yes yes" \
+    "$(has "$ERR" "${META} has no NETWORK line") $(has "$ERR" "Pass --network")"
+
+fixture
+meta_net
+net_resolve testnet
+check_rc "no NETWORK line, --network testnet: rc" 0 "$RC"
+check "no NETWORK line, --network testnet: testnet, from --network" "testnet|from --network" "$NET"
+
+fixture
+net_resolve
+check "NETWORK=testnet, no --network: testnet, from .node-meta" "testnet|from .node-meta" "$NET"
+
+fixture
+net_resolve devnet
+check_rc "NETWORK=testnet, --network devnet: stops" 1 "$RC"
+check "NETWORK=testnet, --network devnet: says why" yes \
+    "$(has "$ERR" "--network devnet, but .node-meta records NETWORK=testnet")"
+
+fixture
+meta_net mainnet
+net_resolve testnet
+check_rc "NETWORK=mainnet, --network testnet: stops" 1 "$RC"
+check "NETWORK=mainnet, --network testnet: refused as a mainnet host" "yes yes" \
+    "$(has "$ERR" "This host is recorded for mainnet") $(has "$ERR" "--network testnet is refused")"
+
+fixture
+meta_net mainnet
+net_resolve mainnet
+check_rc "NETWORK=mainnet, --network mainnet: rc" 0 "$RC"
+check "NETWORK=mainnet, --network mainnet: mainnet, from --network" "mainnet|from --network" "$NET"
+
+# parse [ARG...] -- ps_parse_args in a subshell; RC, ERR, then OUT "<--network>|<--skip-simulation>".
+parse() {
+    ERR="$( ( ps_parse_args "$@" ) 2>&1)"
+    RC=$?
+    OUT="$( ( ps_parse_args "$@" >/dev/null 2>&1; printf '%s|%s' "$PS_NETWORK_ARG" "$PS_SKIP_SIM" ) 2>&1)"
+}
+parse --network foo
+check_rc "--network foo: stops" 1 "$RC"
+check "--network foo: says why" yes "$(has "$ERR" "--network foo is not testnet, mainnet or devnet")"
+parse --network
+check_rc "--network without a value: stops" 1 "$RC"
+parse --network mainnet --skip-simulation
+check_rc "--network mainnet --skip-simulation: rc" 0 "$RC"
+check "--network mainnet --skip-simulation: both set" "mainnet|1" "$OUT"
+parse --rotate-address "$NEW" --skip-simulation
+check_rc "--skip-simulation with --rotate-address: stops" 1 "$RC"
 
 # -----------------------------------------------------------------------------
 # --rotate-address
@@ -239,6 +328,109 @@ psr() {  # psr AFTER-RC -- "<order>|<RESTARTED>" for one ps_restart_node
 }
 check "rotate restart: guard, wait, guard, restart" "guard wait guard restart|true" "$(psr 0)"
 check "rotate restart: refused after the wait, not restarted" "guard wait guard|false" "$(psr 1)"
+
+# -----------------------------------------------------------------------------
+# The local node's chain id
+# -----------------------------------------------------------------------------
+# lchain ANSWER -- ps_check_local_chain with the local eth_chainId answering
+# ANSWER ("silent": no answer); RC, then OUT ending "|<LOCAL_CHAIN_ID>|<warnings>".
+lchain() {
+    OUT="$( (
+        LC_ANSWER="$1"
+        ps_rpc_uint() {
+            if [[ "$LC_ANSWER" == silent ]]; then
+                printf 'connection refused\n'
+                return 1
+            fi
+            printf '%s\n' "$LC_ANSWER"
+        }
+        NETWORK=testnet EXPECTED_CHAIN_ID="$TESTNET_CHAIN_ID" LOCAL_RPC=http://127.0.0.1:8545 PS_WARNINGS=""
+        ps_check_local_chain
+        printf '|%s|%s' "$LOCAL_CHAIN_ID" "$PS_WARNINGS"
+    ) 2>&1)"
+    RC=$?
+}
+lchain "$TESTNET_CHAIN_ID"
+check_rc "local chain matches: rc" 0 "$RC"
+check "local chain matches: recorded" yes "$(has "$OUT" "|${TESTNET_CHAIN_ID}|")"
+lchain "$MAINNET_CHAIN_ID"
+check_rc "local chain is another network: rc 2" 2 "$RC"
+check "local chain is another network: says why" yes \
+    "$(has "$OUT" "The local node at http://127.0.0.1:8545 serves chain ${MAINNET_CHAIN_ID} (mainnet), not chain ${TESTNET_CHAIN_ID} (testnet). This node was set up for another network.")"
+lchain silent
+check_rc "local RPC silent: the run goes on" 0 "$RC"
+check "local RPC silent: a warning, no chain id" yes "$(has "$OUT" "||Could not read the chain id of the local node")"
+
+# -----------------------------------------------------------------------------
+# The verdict: a simulation that did not run is not ready, unless skipped
+# -----------------------------------------------------------------------------
+# prep SKIP SIM-RC SIM-BODY -- ps_prepare in a subshell with PS_SKIP_SIM=SKIP,
+# over stubbed checks. eth_estimateGas answers SIM-BODY with rc SIM-RC; the
+# local node answers chain PREP_LOCAL_ID (default: the expected one). RC, OUT,
+# and PJ, the JSON object; $T/sim.calls lists the estimateGas calls.
+prep() {
+    rm -f "$T/prep.json" "$T/sim.calls"
+    OUT="$( (
+        PS_SKIP_SIM="$1" SIM_RPC_RC="$2" SIM_BODY="$3"
+        ps_resolve_node >/dev/null 2>&1
+        ps_rpc_uint() { printf '%s\n' "${PREP_LOCAL_ID:-$EXPECTED_CHAIN_ID}"; }
+        ps_rpc_raw() {
+            printf '%s\n' "$2" >> "$T/sim.calls"
+            printf '%s\n' "$SIM_BODY"
+            return "$SIM_RPC_RC"
+        }
+        ps_check_whitelist() { WHITELISTED=true; }
+        ps_check_status() { return 0; }
+        ps_stake_amount() { STAKE_WEI=1000000000000000000000000; STAKE_TEL=1000000; STAKE_HEX=0xd3c21bcecceda1000000; }
+        ps_check_balance() { BALANCE_OK=true; }
+        ps_export_calldata() { CALLDATA=0x2fb0d025; }
+        ps_check_sync() { :; }
+        ps_print_epochs() { :; }
+        trap 'ps_json_object $? > "$T/prep.json"' EXIT
+        ps_prepare
+    ) 2>&1)"
+    RC=$?
+    PJ="$(cat "$T/prep.json" 2>/dev/null)"
+}
+SIM_OK='{"jsonrpc":"2.0","id":1,"result":"0x3d090"}'
+
+fixture
+prep 0 1 "timed out after 30 s"
+check_rc "estimateGas fails: not ready, rc 3" 3 "$RC"
+check "estimateGas fails: says the simulation did not run" yes \
+    "$(has "$OUT" "Not ready: the simulation did not run (timed out after 30 s). Fix the RPC and run this again, or pass --skip-simulation to print the commands without it.")"
+check "estimateGas fails: no ready verdict" no "$(has "$OUT" "Ready to stake")"
+check "estimateGas fails: json simulation failed" yes "$(has "$PJ" '"simulation":"failed"')"
+
+prep 0 0 '{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"the method eth_estimateGas does not exist"}}'
+check_rc "estimateGas rpc error: not ready, rc 3" 3 "$RC"
+check "estimateGas rpc error: says the simulation did not run" yes \
+    "$(has "$OUT" "Not ready: the simulation did not run (rpc-error -32601")"
+
+prep 0 0 'not json'
+check_rc "estimateGas malformed answer: not ready, rc 3" 3 "$RC"
+check "estimateGas malformed answer: says the simulation did not run" yes \
+    "$(has "$OUT" "Not ready: the simulation did not run (malformed)")"
+
+prep 1 1 "timed out after 30 s"
+check_rc "--skip-simulation: ready, rc 0" 0 "$RC"
+check "--skip-simulation: eth_estimateGas never called" no "$([[ -e "$T/sim.calls" ]] && echo yes || echo no)"
+check "--skip-simulation: warns, then the ready verdict" "yes yes" \
+    "$(has "$OUT" "Simulation skipped (--skip-simulation): the registry's answer to stake() was not checked.") $(has "$OUT" "Ready to stake")"
+check "--skip-simulation: json simulation skipped, with the warning" "yes yes" \
+    "$(has "$PJ" '"simulation":"skipped"') $(has "$PJ" 'Simulation skipped (--skip-simulation)')"
+
+prep 0 0 "$SIM_OK"
+check_rc "simulation ok: ready, rc 0" 0 "$RC"
+check "simulation ok: json simulation and local_chain_id" "yes yes" \
+    "$(has "$PJ" '"simulation":"ok"') $(has "$PJ" "\"local_chain_id\":${TESTNET_CHAIN_ID},")"
+
+PREP_LOCAL_ID="$MAINNET_CHAIN_ID"
+prep 0 0 "$SIM_OK"
+PREP_LOCAL_ID=""
+check_rc "local node on another chain: rc 2 before the simulation" 2 "$RC"
+check "local node on another chain: json local_chain_id, no simulation" "yes yes no" \
+    "$(has "$PJ" "\"local_chain_id\":${MAINNET_CHAIN_ID},") $(has "$PJ" '"simulation":null') $([[ -e "$T/sim.calls" ]] && echo yes || echo no)"
 
 # ps_chain_name: the mainnet chain id is 731; 487, the old one, is a devnet
 # genesis id upstream now and names no network here.
