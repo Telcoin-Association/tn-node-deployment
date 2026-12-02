@@ -7,6 +7,15 @@ It covers the scripts in this repository, run on the node itself, plus the `cast
 The README is the reference; this is the path.
 When you need every option of a script, follow the links into the [README](README.md).
 
+<!-- release: remove this block when the next script release is cut -->
+> **Not in a script release yet.**
+> `setup-node.sh` 2.1.9, `edit-config.sh` 2.2.5 and `lib/common.sh` 2.2.13 are on `main` only, and this runbook already describes them: sections 2.4, 2.7, 2.9, 2.12 and 4.3.
+> The entry "Default trusted nodes and the genesis validators' peer map on closed installs" under Unreleased in [CHANGELOG.md](CHANGELOG.md) lists the changes.
+> On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today:
+>
+> - A closed install trusts only the trusted nodes file you give: the trusted nodes and bootstrap servers the network publishes are not merged in, there is no `/etc/telcoin/trusted-nodes.local.yaml`, `--trusted-nodes` takes no `default` or `none` and `--set trusted_nodes=` no `default`, and a genesis validator does not take `committee_peers.yaml` as its bootstrap peers map (section 2.9).
+> - `trusted_nodes.yaml` and `committee_peers.yaml` are not pinned, so a mainnet install fetches four chain-config files at `v1.0.0`, not six; a closed mainnet install trusts no node unless you pass `--trusted-nodes`, takes the bootstrap servers as its bootstrap peers map when you pass no `--bootstrap-peers`, and writes no `committee_peers`.
+
 Contents:
 
 - [0. Who this is for and vocabulary](#0-who-this-is-for-and-vocabulary)

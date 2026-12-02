@@ -2214,6 +2214,43 @@ prints the exact fix command.
 > independently, so entries are titled `<script> vX.Y.Z`. Earlier entries used
 > a flat "all scripts bumped to vX.Y.Z" convention.
 
+<!-- release: remove this block when the next script release is cut -->
+> **Not released yet:** the entries from here down to `lib/common.sh v2.2.13` are on `main` only and
+> come with the next script release (see the Unreleased section of [CHANGELOG.md](CHANGELOG.md)).
+> `scripts-v2.3.0` ends at `lib/common.sh v2.2.12, lib/gateway.sh v2.4.1 and telcoin-ui v2.1.5` below.
+
+### setup-node v2.1.9 — closed installs trust the published nodes and bootstrap servers, and genesis validators dial the committee peers
+On a closed install whose network pins `trusted_nodes.yaml` or `bootstrap_servers.yaml`, setup writes as `trusted_nodes` the operator's entries, then the entries of the pinned `trusted_nodes.yaml` they do not name, then those of the pinned `bootstrap_servers.yaml`, each file checked against its pin first ([#105](https://github.com/Telcoin-Association/tn-node-deployment/issues/105), [#106](https://github.com/Telcoin-Association/tn-node-deployment/issues/106)).
+The merge leaves out this node's own key, keeps the operator's entry for a key named twice, leaves out with a warning a published entry that lacks one of the node's worker ids, and stops setup before anything is written when the maps give one key two network keys, one network key two keys, or another key one of this node's network keys, which the node refuses at start.
+The merged map is checked as the operator's is, by its size, its shape and the release that runs the node, and installed as `/etc/telcoin/trusted-nodes.yaml` (`TRUSTED_NODES_FILE`).
+The operator's map given with `--trusted-nodes FILE` is kept apart as `/etc/telcoin/trusted-nodes.local.yaml` (`TRUSTED_NODES_LOCAL_FILE`), so every later run merges again from it and the current pins; on a host set up by an older release, the map `TRUSTED_NODES_FILE` named is taken as that copy once.
+`--trusted-nodes default` keeps the published nodes alone, and `--trusted-nodes none` trusts no node at all, the published ones included.
+A genesis validator of a closed install takes the pinned `committee_peers.yaml` as its bootstrap peers map when no `--bootstrap-peers` is given, so it dials the other validators at start, and the map is written as `committee_peers` when it passes the committee check; every other node keeps `bootstrap_servers.yaml`, and when that is its map an ordinary line says that `committee_peers` is not written, in place of the warning that the map lacks the genesis validators.
+A closed install prints the number of privileged peers per swarm past the 25 the node's connection reserve is sized for, as a warning past 64; nothing is dropped for the count.
+The mainnet warning for a closed install with no trusted node comes after the merge and names `--trusted-nodes default`, so a `--json` keygen no longer prints it.
+Open and grace installs, and a network that pins neither file (testnet), get the operator's map alone as before; mainnet pins both at `v1.0.0`, so a closed mainnet install trusts the published nodes and a mainnet genesis validator takes `committee_peers.yaml`.
+See [Node admission settings](#node-admission-settings) and [Bootstrap peers](#bootstrap-peers).
+It needs lib/common.sh 2.2.13 or later.
+
+### edit-config v2.2.5 — trusted_nodes=default|none and the same merge on admission edits and chain-config refreshes
+`--set trusted_nodes=` takes a path, `default` or `none`, as setup's `--trusted-nodes` does: a path is kept as the operator's copy, `/etc/telcoin/trusted-nodes.local.yaml`, `default` removes that copy, and `none` removes both maps and trusts no node, the published ones included ([#105](https://github.com/Telcoin-Association/tn-node-deployment/issues/105), [#106](https://github.com/Telcoin-Association/tn-node-deployment/issues/106)).
+The map the node runs with is merged again, as setup merges it, on a `trusted_nodes` edit, an `admission` edit, a `bootstrap_peers` edit with a mode recorded and, on a network that pins `trusted_nodes.yaml` or `bootstrap_servers.yaml`, the chain-config refresh (menu 13).
+In mode closed the merge adds the pinned published files from `/etc/telcoin/chain-configs/<network>/`, each checked against its pin first; an edit that finds one missing or changed is refused and names menu 13, and open and grace keep the operator's map alone.
+On a host set up by an older release, the first edit that merges keeps the map `TRUSTED_NODES_FILE` named as the copy, and does not restart the node when it changes nothing the node reads.
+The refresh merges before it copies the chain configs into the data dir, so a refused merge leaves them unchanged; once they are copied it puts nothing back.
+A new pin for one of the published files alone is now something to refresh.
+A genesis validator switched to closed is told to run `--set bootstrap_peers=` with the pinned `committee_peers.yaml`, and its launch line is not changed.
+After each merge a closed node prints the number of privileged peers as setup does, and on mainnet one with no trusted node gets setup's warning, naming `--set trusted_nodes=default`.
+Menu 12 takes a path, `default` or `none`, and the menu and the config display show the operator's map beside the installed one.
+See [Node admission settings](#node-admission-settings).
+It needs lib/common.sh 2.2.13 or later.
+
+### lib/common.sh v2.2.13 — trusted_nodes.yaml and committee_peers.yaml pinned with the chain configs, the trusted nodes merge, and the privileged peers count
+`trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files of a network's pinned chain configs, under the new `TESTNET_TRUSTED_NODES_SHA256` and `TESTNET_COMMITTEE_PEERS_SHA256`, empty, and `MAINNET_TRUSTED_NODES_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256`, the sha256 of the two files at `v1.0.0`, so the mainnet set is six files; a tag that carries one of the three with no pin for it is refused with nothing installed, and `ui/test_mainnet_flag.py` requires both mainnet pins while mainnet is on.
+New `tn_trusted_nodes_merge`, the merge setup-node and edit-config share, `tn_genesis_authority`, which tells whether a BLS key is a genesis validator, and `tn_privileged_peers_check` with `TN_PRIVILEGED_PEERS_SIZED` (25) and `TN_PRIVILEGED_PEERS_MAX` (64).
+New `tn_trusted_nodes_pin`, `tn_committee_peers_pin`, `tn_chain_config_extra_pin`, `tn_chain_config_extra_check` and `tn_chain_config_extras_check`; `tn_bootstrap_servers_check` keeps its arguments, messages and return codes.
+`_tn_node_info_flat` reads past a byte order mark on the first line of `node-info.yaml`.
+
 ### lib/common.sh v2.2.12, lib/gateway.sh v2.4.1 and telcoin-ui v2.1.5 -- mainnet is on, pinned to telcoin-network v1.0.0
 
 - `lib/common.sh` pins the mainnet chain configs of telcoin-network `v1.0.0`, the first mainnet release: `MAINNET_CHAIN_CONFIGS_TAG` is `v1.0.0`, `MAINNET_GENESIS_SHA256`, `MAINNET_COMMITTEE_SHA256` and `MAINNET_PARAMETERS_SHA256` hold one sha256 each, of `chain-configs/mainnet/genesis.yaml`, `committee.yaml` and `parameters.yaml` at that tag, and `MAINNET_BOOTSTRAP_SERVERS_SHA256` that of `chain-configs/mainnet/bootstrap_servers.yaml`. `MIN_SOURCE_VERSION_MAINNET` is `1.0.0`, so a mainnet release older than `v1.0.0` is refused.
