@@ -1,19 +1,13 @@
-# scripts-v2.3.0 (not released yet)
+# scripts-v2.3.0 (December 2026)
 
-<!-- release: remove this paragraph when the release is cut, and give the title its month -->
-`scripts-v2.3.0` will follow `scripts-v2.2.0`. It is not cut yet. This note collects what has
-merged into `main` since `scripts-v2.2.0`; `update-scripts.sh` and the installer keep installing
-`scripts-v2.2.0` until the release is tagged. Its serial and dates are set then, and its number
-may still change.
-
-So far it holds five fixes for what could cut a mainnet validator off, or stop it, on genesis day,
-a way to generate mainnet keys before the mainnet genesis exists, an RPC URL for a mainnet
-validator's worker gateway from those keys on, a finalize that checks those keys before it
-writes anything, an update that starts the node again when its run is cut short after the
-stop, and mainnet itself, switched on with the pins of telcoin-network `v1.0.0`. Mainnet starts
-with ten staked validators on a
-closed subnet that the rest of the network reaches through trusted observer hubs, and a validator
-that cannot be reached at genesis cannot be fixed in time.
+`scripts-v2.3.0` follows `scripts-v2.2.0`. It holds five fixes for what could cut a mainnet
+validator off, or stop it, on genesis day, a way to generate mainnet keys before the mainnet
+genesis exists, an RPC URL for a mainnet validator's worker gateway from those keys on, a finalize
+that checks those keys before it writes anything, an update that starts the node again when its
+run is cut short after the stop, and mainnet itself, switched on with the pins of telcoin-network
+`v1.0.0`. Mainnet starts with ten staked validators on a closed subnet that the rest of the
+network reaches through trusted observer hubs, and a validator that cannot be reached at genesis
+cannot be fixed in time.
 
 1. The kill switch opens the P2P ports. `firewall-setup.sh --p2p-committee off` on a host with a
    static source list put the per-source rules back and cut off every committee peer outside
@@ -53,7 +47,7 @@ that cannot be reached at genesis cannot be fixed in time.
 
 This release enables mainnet: `TN_MAINNET_ENABLED` is 1, and setup, finalize, the interactive
 install, the worker gateway and the Node Manager UI take mainnet with the pins of telcoin-network
-`v1.0.0`. `scripts-v2.2.0` keeps mainnet off, with no mainnet pins, until this release is cut.
+`v1.0.0`. `scripts-v2.2.0` keeps mainnet off, with no mainnet pins.
 
 | Component | Version |
 |---|---|
@@ -291,7 +285,7 @@ version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2
 
 - After it verifies the release, `install.sh` compares its serial with the installed `~/telcoin-node-scripts/MANIFEST`. It refuses an older serial, the same serial with a different manifest (the message then names support@telcoin.org) and an installed record without a readable serial, with a message that names both releases and serials and says `Nothing was changed.`; `--allow-older` (or `TN_ALLOW_OLDER=1`) installs with a warning instead. A newer serial, or the same release again, installs as before; with no installed record it says so and installs.
 - `update-scripts.sh` warns when there is no installed `MANIFEST` to compare the serial with; it passed without a word before.
-- When this release is published, `https://install.telcoin.network/<tag>/install.sh` serves it and every earlier signed release, each with its `MANIFEST` and `MANIFEST.asc` at `/<tag>/`. The publish workflows refuse a tag that no release key signed, an expired release and a serial below the live site's, and never overwrite a published AWS template (this repository's #94).
+- From this release on, `https://install.telcoin.network/<tag>/install.sh` serves it and every earlier signed release, each with its `MANIFEST` and `MANIFEST.asc` at `/<tag>/`. The publish workflows refuse a tag that no release key signed, an expired release and a serial below the live site's, and never overwrite a published AWS template (this repository's #94).
 
 ### setup-gateway 2.4.0
 
