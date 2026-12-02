@@ -81,7 +81,7 @@ fails unless the three agree. All three are 1 on main, flipped in one change tog
 the mainnet chain-config tag and pins (`MAINNET_CHAIN_CONFIGS_TAG`, `tn_chain_config_pin`),
 `MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MIN_SOURCE_VERSION_MAINNET` and, in `lib/gateway.sh`,
 `GW_MAINNET_IMAGE_PIN` with `GW_MAINNET_PIN_RELEASE`, all from telcoin-network `v1.0.0`, the
-first mainnet release; the released `scripts-v2.2.0` still has 0 and no mainnet pins.
+first mainnet release; the older `scripts-v2.2.0` still has 0 and no mainnet pins.
 `ui/test_mainnet_flag.py` fails when the flag is 1 and any of them is empty (presence only;
 `tools/check-gateway-pin.sh` checks the gateway pin against the signed release). The
 bootstrap-servers pin is required because
@@ -93,7 +93,7 @@ prints `Build Features: `, empty on a feature-free build, and `tools/tests/relea
 carries that form.
 
 A second switch, `readonly TN_MAINNET_KEYGEN_ENABLED=1` (`tn_mainnet_keygen_enabled`), opens one mainnet path while `TN_MAINNET_ENABLED` is 0: `setup-node.sh --json --phase=keygen --network mainnet`, because validators generate their keys and proofs of possession before the genesis that is built from their `node-info.yaml` files.
-It matters only while the first switch is 0 (the released `scripts-v2.2.0` has that switch at 0 and no second switch, so it refuses the mainnet keygen too); with the first switch at 1, as on main, `setup_mainnet_keygen_only` never matches and a mainnet keygen is an ordinary keygen of the full install path, with every install method.
+It matters only while the first switch is 0 (the older `scripts-v2.2.0` has that switch at 0 and no second switch, so it refuses the mainnet keygen too); with the first switch at 1, as on main, `setup_mainnet_keygen_only` never matches and a mainnet keygen is an ordinary keygen of the full install path, with every install method.
 setup-node's `setup_mainnet_keygen_only` names that run (`--json`, keygen, mainnet, the first switch 0, the second 1), and only it passes `json_set_network`.
 `json_check_install_flags` then takes `--install-method existing --binary-path` only, because no mainnet release, image or source tag can be verified before genesis; the other methods are refused with a message that names this way.
 `check_binary_mainnet` refuses a binary whose `--version` lists any build feature (`tn_release_version_ok ... mainnet`); it runs again in `_preflight_existing` on every mainnet existing install.
@@ -628,8 +628,8 @@ validator side. Rules:
   scripts release; `tools/check-gateway-pin.sh` must pass. From `scripts-v2.2.0` the testnet
   pin is set (the image of the signed `v0.18.0-adiri` release; the line is in `lib/gateway.sh`)
   and the mainnet pin is empty, so a mainnet enable there refuses ("this scripts release pins no
-  worker-gateway image for mainnet yet"). On main the mainnet pin is set too: the image of the
-  signed `v1.0.0` release.
+  worker-gateway image for mainnet yet"). From `scripts-v2.3.0` the mainnet pin is set too: the
+  image of the signed `v1.0.0` release.
 - The unit never pulls (`--pull=never`): `gw_image_ensure` pulls by digest before anything is
   written, and `gw_image_probe` needs every flag of `GW_REQUIRED_FLAGS` in the image's `--help`,
   so a flag added to the unit goes into that list too.
@@ -1384,7 +1384,8 @@ into a pass. The jobs:
   request that changes `lib/gateway.sh`, `lib/common.sh`, `lib/release-keys/`, the tool, `ci.yml`,
   `publish-installer.yml`, `MANIFEST`, `MANIFEST.asc` or `RELEASE`; with both pins empty it
   downloads nothing and passes, and for each pin that is set (testnet from `scripts-v2.2.0`, and
-  mainnet too on main) it downloads that release's signed files and checks the pin against them.
+  mainnet from `scripts-v2.3.0`) it downloads that release's signed files and checks the pin
+  against them.
 - `ui-tests` ("Node Manager UI tests"): on Python 3.10, installs `ui/requirements.txt` and
   `ui/tests/requirements-dev.txt` with `--require-hashes`, runs `python -m pytest -q ui` (there
   is no unittest fallback), then the three UI shell tests under bash 5. As the runner user,
