@@ -132,6 +132,18 @@ rc=0; tn_release_version_ok "telcoin-network-cli Version: 0.17.0" mainnet v0.17.
 check_rc "no Build Features line refused" 1 "$rc"
 rc=0; tn_release_version_ok "$(V 0.17.0 '*')" testnet v0.17.0-adiri 2>/dev/null || rc=$?
 check_rc "a glob feature is refused, not expanded" 1 "$rc"
+# The node's own form (crates/telcoin-network-cli/src/version.rs): the binary name,
+# then the lines; "Build Features: " is always printed, empty on a feature-free
+# build, and "Reth Database:" follows the profile.
+N() { printf 'telcoin-network Version: %s\nCommit SHA: abc\nBuild Timestamp: x\nBuild Features: %s\nBuild Profile: maxperf\nReth Database: mdbx\n' "$1" "$2"; }
+rc=0; tn_release_version_ok "$(N 0.18.0 '')" mainnet v0.18.0 2>/dev/null || rc=$?
+check_rc "the node's own --version form, no features, passes on mainnet" 0 "$rc"
+rc=0; tn_release_version_ok "$(N 0.18.0 adiri)" mainnet v0.18.0 2>/dev/null || rc=$?
+check_rc "the node's own form: mainnet refuses adiri" 1 "$rc"
+rc=0; tn_release_version_ok "$(N 0.18.0 '')" testnet v0.18.0-adiri 2>/dev/null || rc=$?
+check_rc "the node's own form: testnet refuses no features" 1 "$rc"
+rc=0; tn_release_version_ok "$(N 0.18.0 adiri)" testnet v0.18.0-adiri 2>/dev/null || rc=$?
+check_rc "the node's own form: testnet adiri" 0 "$rc"
 
 # --- status-line policy, gpgv stubbed ----------------------------------------------
 SD="$T/sigpol"

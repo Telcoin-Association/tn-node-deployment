@@ -101,8 +101,7 @@ terraform apply
 
 This apply creates the gateway VM (on AWS with its Elastic IP association) and changes nothing on the validator: `validator_user_data_sha256` stays the same, and the plan shows no change to the validator host.
 The gateway's first boot installs Docker and the node scripts, waits up to 30 minutes for the name to reach it, enables the gateway, turns on its firewall and runs `check-node.sh`; open a shell with `session_command.gateway` and wait for `done` as on the validator.
-On mainnet, its log holds a warning that the query URL (`redirect_queries_url`, or mainnet's default) did not answer with chain 731, since no endpoint does before genesis, and the boot goes on.
-Under the scripts release that enables mainnet, the `gateway` step is refused instead, tried three times 60 seconds apart, and first boot ends `failed` before its `firewall` step; once that URL answers chain 731, run first boot again.
+On mainnet, the `gateway` step asks the query URL (`redirect_queries_url`, or mainnet's default) for its chain ID, and is refused until it answers chain 731: it is tried three times 60 seconds apart, and first boot ends `failed` before its `firewall` step; once that URL answers chain 731, run first boot again.
 
 ### 4. Back on the validator host
 
@@ -272,7 +271,7 @@ All three roots take these:
 | `node_release_tag` | `""` | The testnet release the printed key generation installs (`--release-tag`), such as `v0.18.0-adiri`; empty prints `vX.Y.Z-adiri`. Mainnet key generation takes an existing binary and does not use it. |
 | `min_scripts_release` | `scripts-v2.3.0` | The oldest node-scripts release first boot accepts on either host. |
 | `trusted_nodes_file` | `""` | A local path to the trusted hubs map, written to the validator as `/etc/telcoin-first-boot/trusted-nodes.yaml` through its user data. At most 64 KiB, and it must fit the cloud's user data limit, which the plan checks: 16 KiB gzipped on AWS, one 256 KiB metadata value on Google Cloud, 65535 bytes gzipped on Azure. Empty means you copy it by hand. |
-| `redirect_queries_url` | `""` | Where the gateway sends queries. An empty value selects `https://rpc.adiri.tel` on testnet or `https://rpc.telcoin.network` on mainnet. On mainnet, setup asks this URL for its chain ID: while the scripts release does not enable mainnet, a wrong or missing answer is a warning and setup goes on, and once a release enables mainnet, `setup-gateway.sh --enable` and `--refresh` refuse until it answers chain 731. The plan refuses a URL that points at the validator's RPC or readiness port (8545, 43174), or at the gateway's own ports on a loopback name. |
+| `redirect_queries_url` | `""` | Where the gateway sends queries. An empty value selects `https://rpc.adiri.tel` on testnet or `https://rpc.telcoin.network` on mainnet. On mainnet, `setup-gateway.sh --enable` and `--refresh` ask this URL for its chain ID and refuse until it answers chain 731. The plan refuses a URL that points at the validator's RPC or readiness port (8545, 43174), or at the gateway's own ports on a loopback name. |
 | `gateway_rate_limit_submissions` | `300` | Submissions a second the gateway keeps for `eth_sendRawTransaction`, 0 to 999999; 0 turns the reservation off. |
 
 AWS:

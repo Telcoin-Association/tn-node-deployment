@@ -128,19 +128,24 @@ check "duplicate NETWORK: named on stderr" yes "$(has "$ERR" "NETWORK is set 2 t
 
 # -----------------------------------------------------------------------------
 # The mainnet gate (TN_MAINNET_ENABLED): the interactive menu's option 2 and
-# setup-node's --network mainnet refuse while it is 0. $T/on holds a copy of
-# lib/common.sh with the constant set to 1, standing for the launch release;
-# each case runs in a child bash, as this shell has the library loaded already.
+# setup-node's --network mainnet refuse while it is 0. This release ships it at 1
+# ($T/on links the shipped library); $T/off holds a copy of lib/common.sh with the
+# constant set to 0, standing for the releases before the launch (the "switch 0
+# copy"); each case runs in a child bash, as this shell has the library loaded
+# already.
 # -----------------------------------------------------------------------------
-check "TN_MAINNET_ENABLED is 0 in this release" "0" "${TN_MAINNET_ENABLED-unset}"
+check "TN_MAINNET_ENABLED is 1 in this release" "1" "${TN_MAINNET_ENABLED-unset}"
 run tn_mainnet_enabled
-check_rc "tn_mainnet_enabled: rc 1 while it is 0" 1 "$RC"
+check_rc "tn_mainnet_enabled: rc 0 while it is 1" 0 "$RC"
 mkdir -p "$T/off" "$T/on"
-ln -s "$TN_TEST_REPO/lib" "$T/off/lib"
-cp -R "$TN_TEST_REPO/lib" "$T/on/lib"
-sed 's/^readonly TN_MAINNET_ENABLED=0$/readonly TN_MAINNET_ENABLED=1/' "$TN_TEST_REPO/lib/common.sh" > "$T/on/lib/common.sh"
-check "the launch copy sets TN_MAINNET_ENABLED=1" yes \
-    "$(grep -qx 'readonly TN_MAINNET_ENABLED=1' "$T/on/lib/common.sh" && echo yes || echo no)"
+ln -s "$TN_TEST_REPO/lib" "$T/on/lib"
+cp -R "$TN_TEST_REPO/lib" "$T/off/lib"
+sed 's/^readonly TN_MAINNET_ENABLED=1$/readonly TN_MAINNET_ENABLED=0/' "$TN_TEST_REPO/lib/common.sh" > "$T/off/lib/common.sh"
+check "the switch 0 copy sets TN_MAINNET_ENABLED=0" yes \
+    "$(grep -qx 'readonly TN_MAINNET_ENABLED=0' "$T/off/lib/common.sh" && echo yes || echo no)"
+# shellcheck disable=SC2016
+run "$BASH" -c 'source "$1/lib/common.sh" >/dev/null 2>&1; set +e; tn_mainnet_enabled' _ "$T/off"
+check_rc "switch 0 copy: tn_mainnet_enabled: rc 1 while it is 0" 1 "$RC"
 for d in off on; do
     cp "$TN_TEST_REPO/setup-node.sh" "$T/$d/setup-node-run.sh"
     grep -v '^main "\$@"$' "$TN_TEST_REPO/setup-node.sh" > "$T/$d/setup-node.sh"
@@ -160,10 +165,10 @@ MAINNET_PICK="picked: mainnet|731|telcoin|https://rpc.telcoin.network|https://te
 # shows that the Enter prompt took the second line. Every input ends in "1", so
 # the menu returns whatever it does with "2" (at end of input it would ask forever).
 OUT="$(pick "$T/off" '2\nx\n1\n')"
-check "menu, disabled: option 2 is coming soon" yes "$(has "$OUT" "-- for production (coming soon)")"
-check "menu, disabled: 2 says mainnet has not launched" yes "$(has "$OUT" "Mainnet has not launched yet.")"
-check "menu, disabled: 2 waits for Enter, then asks again" no "$(has "$OUT" "Please enter 1 or 2.")"
-check_has "menu, disabled: 2 then 1 gives testnet" "$TESTNET_PICK" "$OUT"
+check "switch 0 copy: menu, disabled: option 2 is coming soon" yes "$(has "$OUT" "-- for production (coming soon)")"
+check "switch 0 copy: menu, disabled: 2 says mainnet has not launched" yes "$(has "$OUT" "Mainnet has not launched yet.")"
+check "switch 0 copy: menu, disabled: 2 waits for Enter, then asks again" no "$(has "$OUT" "Please enter 1 or 2.")"
+check_has "switch 0 copy: menu, disabled: 2 then 1 gives testnet" "$TESTNET_PICK" "$OUT"
 # The same input: "x" and "1" stay unread when 2 is taken.
 OUT="$(pick "$T/on" '2\nx\n1\n')"
 check_has "menu, enabled: 2 gives mainnet" "$MAINNET_PICK" "$OUT"
@@ -183,34 +188,34 @@ jsn() {
 }
 MAINNET_OFF="Mainnet is not enabled in this script release (lib/common.sh TN_MAINNET_ENABLED); nothing on this host was changed."
 run jsn "$T/off" mainnet
-check_rc "json_set_network mainnet, disabled: rc 1" 1 "$RC"
-check_has "json_set_network mainnet, disabled: error event" "{\"event\":\"error\",\"msg\":\"${MAINNET_OFF}\"}" "$OUT"
-check_has "json_set_network mainnet, disabled: done event" "{\"event\":\"done\",\"ok\":false,\"msg\":\"${MAINNET_OFF}\"}" "$OUT"
-check "json_set_network mainnet, disabled: no network set" no "$(has "$OUT" "set: ")"
+check_rc "switch 0 copy: json_set_network mainnet, disabled: rc 1" 1 "$RC"
+check_has "switch 0 copy: json_set_network mainnet, disabled: error event" "{\"event\":\"error\",\"msg\":\"${MAINNET_OFF}\"}" "$OUT"
+check_has "switch 0 copy: json_set_network mainnet, disabled: done event" "{\"event\":\"done\",\"ok\":false,\"msg\":\"${MAINNET_OFF}\"}" "$OUT"
+check "switch 0 copy: json_set_network mainnet, disabled: no network set" no "$(has "$OUT" "set: ")"
 run jsn "$T/off" testnet
-check_has "json_set_network testnet, disabled: testnet" "set: testnet|2017|adiri|https://rpc.adiri.tel|https://telscan.io" "$OUT"
+check_has "switch 0 copy: json_set_network testnet, disabled: testnet" "set: testnet|2017|adiri|https://rpc.adiri.tel|https://telscan.io" "$OUT"
 run jsn "$T/on" mainnet
 check_rc "json_set_network mainnet, enabled: rc 0" 0 "$RC"
 check_has "json_set_network mainnet, enabled: the mainnet values" "set: mainnet|731|telcoin|https://rpc.telcoin.network|https://telscan.io" "$OUT"
 
 # The whole script: --network mainnet stops at the gate, before the install
-# flags are even read (the launch copy goes on to ask for --install-method).
+# flags are even read (the shipped library, at 1, goes on to ask for --install-method).
 # The keygen is the one exception (TN_MAINNET_KEYGEN_ENABLED, mainnet_keygen_test.sh):
-# it passes the gate and stops at its install method, naming the way that works.
+# at 0 it passes the gate and stops at its install method, naming the way that works.
 rm -rf "$T/fx-setup"
 mkdir -p "$T/fx-setup"
 OUT="$(TN_ROOT_PREFIX="$T/fx-setup" "$BASH" "$T/off/setup-node-run.sh" --json --phase=finalize --network mainnet </dev/null 2>/dev/null)"
 RC=$?
-check_rc "setup-node --json --network mainnet, disabled: rc 1" 1 "$RC"
-check "setup-node --json --network mainnet, disabled: ends with the refusal" \
+check_rc "switch 0 copy: setup-node --json --network mainnet, disabled: rc 1" 1 "$RC"
+check "switch 0 copy: setup-node --json --network mainnet, disabled: ends with the refusal" \
     "{\"event\":\"done\",\"ok\":false,\"msg\":\"${MAINNET_OFF}\"}" "$(printf '%s\n' "$OUT" | tail -n 1)"
-check "setup-node --json --network mainnet, disabled: nothing written" "" "$(find "$T/fx-setup" -mindepth 1 2>/dev/null)"
+check "switch 0 copy: setup-node --json --network mainnet, disabled: nothing written" "" "$(find "$T/fx-setup" -mindepth 1 2>/dev/null)"
 OUT="$(TN_ROOT_PREFIX="$T/fx-setup" "$BASH" "$T/off/setup-node-run.sh" --json --phase=keygen --network mainnet </dev/null 2>/dev/null)"
 RC=$?
-check_rc "setup-node --json keygen on mainnet, disabled: rc 1" 1 "$RC"
-check "setup-node --json keygen on mainnet, disabled: refused at the install method, naming the keygen way" yes \
+check_rc "switch 0 copy: setup-node --json keygen on mainnet, disabled: rc 1" 1 "$RC"
+check "switch 0 copy: setup-node --json keygen on mainnet, disabled: refused at the install method, naming the keygen way" yes \
     "$(has "$(printf '%s\n' "$OUT" | tail -n 1)" "\"msg\":\"--install-method is missing: before genesis no mainnet release, image or source tag can be verified. Generate the mainnet keys with --phase=keygen --install-method existing --binary-path")"
-check "setup-node --json keygen on mainnet, disabled: nothing written" "" "$(find "$T/fx-setup" -mindepth 1 2>/dev/null)"
+check "switch 0 copy: setup-node --json keygen on mainnet, disabled: nothing written" "" "$(find "$T/fx-setup" -mindepth 1 2>/dev/null)"
 OUT="$(TN_ROOT_PREFIX="$T/fx-setup" "$BASH" "$T/on/setup-node-run.sh" --json --phase=keygen --network mainnet </dev/null 2>/dev/null)"
 check "setup-node --json --network mainnet, enabled: past the gate" \
     "{\"event\":\"done\",\"ok\":false,\"msg\":\"--install-method is missing (expected source, release, docker or existing)\"}" \

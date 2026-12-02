@@ -3554,10 +3554,10 @@ async function loadSetupDefaults(){
 
 function goStep(n){ state.setupStep=n; renderSetup(); }
 
-// Mainnet in the setup wizard: off until the mainnet release. Everything behind
+// Mainnet in the setup wizard: on from the mainnet release. Everything behind
 // it (signed-release default, journal log target, --allow-no-tpm) is in place,
-// so enabling it is this one line.
-const SETUP_MAINNET_ENABLED = false;
+// so turning it off again is this one line.
+const SETUP_MAINNET_ENABLED = true;
 
 // The wizard's network as the server names it.
 function setupNetwork(){ return state.setup.network==='mainnet' ? 'mainnet' : 'testnet'; }
@@ -3977,8 +3977,9 @@ function buildSetupPayload(includePassphrase){
 // is the canonical unified setup dispatch: every node is provisioned
 // validator-capable, so keygen/finalize always go through it. onReject(status,
 // error) receives a refusal (for example a 400 for the RPC hostname) instead of a toast.
-function streamSetup(phase, includePassphrase, onReject){
-  return streamPost('/api/setup/observer/'+phase, buildSetupPayload(includePassphrase),
+// extra adds fields to the body (finalize: genesis_dir).
+function streamSetup(phase, includePassphrase, onReject, extra){
+  return streamPost('/api/setup/observer/'+phase, Object.assign(buildSetupPayload(includePassphrase), extra||{}),
     {target:'#setupLog', what:'Setup', onReject});
 }
 
@@ -4045,6 +4046,8 @@ function showBackupGate(d){
       </div>
       <div class="field"><label>Type <span class="mono">BACKED UP</span> to confirm you have saved these key files</label>
         <input id="backedUpInput" autocomplete="off" placeholder="BACKED UP"></div>
+      <div class="field"><label>Chain config directory (advanced) <span style="color:var(--text2);font-weight:400">optional. A directory on this host that holds genesis.yaml, committee.yaml and parameters.yaml. Leave it empty to let setup get the chain configs.</span></label>
+        <input id="finGenesisDir" placeholder="/opt/telcoin/chain-configs" autocomplete="off"></div>
       <div id="finalizeReject"></div>
       <div class="svc-row"><button class="btn btn-green" id="finalizeBtn" disabled>Continue → Finalize &amp; Start Node</button></div>
     </div>`;
@@ -4061,11 +4064,14 @@ function showBackupGate(d){
 async function runFinalize(){
   const fb=$('#finalizeBtn'), inp=$('#backedUpInput');
   if(inp && inp.value!=='BACKED UP') return;
+  // The optional chain config directory: the server's rule, checked here first.
+  const gd=($('#finGenesisDir')?$('#finGenesisDir').value:'').trim();
+  if(gd && (gd.length>512 || !/^\/[A-Za-z0-9._\/-]+$/.test(gd) || gd.includes('..'))){ toast('Chain config directory: an absolute path of letters, digits and . _ / - only, without ..','error'); return; }
   if(fb) fb.disabled=true; if(inp) inp.disabled=true;
   showSetupReject('#finalizeReject', '');
   const log=$('#setupLog'); if(log) log.insertAdjacentHTML('beforeend','<div class="log-line info">» finalizing and starting the node…</div>');
   let refused = null;
-  const d = await streamSetup('finalize', false, (status, msg)=>{ refused = {status, msg}; });
+  const d = await streamSetup('finalize', false, (status, msg)=>{ refused = {status, msg}; }, {genesis_dir: gd});
   if(!(d && d.ok) && refused){
     // Keygen already wrote the keys and refuses to overwrite them, so the way forward is
     // another finalize, not a second pass through the wizard.

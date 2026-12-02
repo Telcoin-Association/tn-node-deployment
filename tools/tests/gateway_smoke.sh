@@ -20,9 +20,17 @@
 # health, readiness, routing, the edge refusals, per-client rate limiting
 # behind a trusted proxy, the metrics, and a clean docker stop.
 #
+# Then a second phase, no query endpoint (--no-redirect-queries): with
+# GW_V_REDIRECT empty it checks the argument line and the unit again, runs the
+# container under the same name, ports and stubs, and checks that reads go to
+# the worker, tn_ methods get 403, a submission still works, the query stub
+# sees nothing, /ready/any reports no queries, a read gets 503 while the worker
+# is not accepting, and a clean docker stop.
+#
 # Cleanup (EXIT trap): the l2smoke-gw container, the stub process, the temp
-# tree. --keep leaves all three (the stop check is skipped) and prints how to
-# remove them.
+# tree. --keep leaves all three (the stop check is skipped), skips the second
+# phase (it needs the container name and ports the first one keeps) and prints
+# how to remove them.
 #
 # Exit status: 0 every check passed; 1 a check failed; 2 usage; 77 docker,
 # the image, python3 or curl is not available here (nothing was started).
@@ -143,6 +151,52 @@ smoke_msum() {
 }
 # smoke_kv KEY -- a value from the burst client's key=value line.
 smoke_kv() { sed -n "s/.* $1=\([^ ]*\).*/\1/p" <<< " $SMOKE_BURST_OUT"; }
+# smoke_lines STUB -- how many lines the stub logged (0 when it has no log).
+smoke_lines() {
+    local n
+    n="$(grep -c '' "$ST/$1.log" 2>/dev/null)"
+    printf '%s\n' "${n:-0}"
+}
+# smoke_start PREFIX LINE -- run the gateway as $SMOKE_NAME with the argument
+# line LINE; PREFIX starts each check name.
+smoke_start() {
+    local argv=()
+    read -r -a argv <<< "$2"
+    docker rm -f "$SMOKE_NAME" >/dev/null 2>&1
+    docker run --rm -d --name "$SMOKE_NAME" "${SMOKE_OPTS[@]}" "$SMOKE_IMAGE" "${argv[@]}" \
+        > "$ST/run.out" 2>&1
+    check_rc "${1}docker run -d starts the gateway" 0 $?
+    sleep 3
+    check "${1}container running after 3 s" "true" \
+        "$(docker inspect -f '{{.State.Running}}' "$SMOKE_NAME" 2>&1)"
+}
+# smoke_wait_ready CODE SECS -- poll /ready until it answers CODE or SECS have
+# passed; the last status is left in smoke_c.
+smoke_wait_ready() {
+    local t0=$SECONDS
+    while :; do
+        smoke_c="$(smoke_get "${PROBE_URL}/ready")"
+        if [[ "$smoke_c" == "$1" || $((SECONDS - t0)) -ge $2 ]]; then break; fi
+        sleep 1
+    done
+    printf 'info: /ready answered %s after %ss\n' "$smoke_c" "$((SECONDS - t0))"
+}
+# smoke_stop PREFIX -- docker stop the gateway and check that it exits cleanly.
+smoke_stop() {
+    local wait_pid rc t0 dt
+    docker wait "$SMOKE_NAME" > "$ST/wait.out" 2>&1 &
+    wait_pid=$!
+    sleep 1
+    t0=$SECONDS
+    docker stop -t 60 "$SMOKE_NAME" > "$ST/stop.out" 2>&1
+    rc=$?
+    dt=$((SECONDS - t0))
+    wait "$wait_pid"
+    printf 'info: docker stop took %ss\n' "$dt"
+    check_rc "${1}docker stop -t 60 succeeds" 0 "$rc"
+    check "${1}docker stop returns before the 60 s kill" yes "$(smoke_yes test "$dt" -lt 60)"
+    check "${1}the container exits with status 0" 0 "$(tr -d '[:space:]' < "$ST/wait.out")"
+}
 
 # --- stubs --------------------------------------------------------------------
 printf 'false\n' > "$ST/accepting"
@@ -195,14 +249,7 @@ check "smoke docker run options = gw_unit_text ExecStart (name and -d aside)" \
     "ExecStart=$(command -v docker) run --rm --name ${TN_GATEWAY_CONTAINER} ${SMOKE_OPTS[*]} ${SMOKE_IMAGE} ${GW_ARGS_LINE}"
 
 # --- start --------------------------------------------------------------------
-read -r -a SMOKE_ARGV <<< "$GW_ARGS_LINE"
-docker rm -f "$SMOKE_NAME" >/dev/null 2>&1
-docker run --rm -d --name "$SMOKE_NAME" "${SMOKE_OPTS[@]}" "$SMOKE_IMAGE" "${SMOKE_ARGV[@]}" \
-    > "$ST/run.out" 2>&1
-check_rc "docker run -d starts the gateway" 0 $?
-sleep 3
-check "container running after 3 s" "true" \
-    "$(docker inspect -f '{{.State.Running}}' "$SMOKE_NAME" 2>&1)"
+smoke_start "" "$GW_ARGS_LINE"
 check "/health 200 on the probe listener" 200 "$(smoke_get "${PROBE_URL}/health")"
 check "/health 200 on the main listener" 200 "$(smoke_get "${GW_URL}/health")"
 check "the gateway polls the health stub" yes \
@@ -222,13 +269,7 @@ check "eth_blockNumber while not ready: query stub logged it, worker did not" "q
 
 # --- worker accepting ---------------------------------------------------------
 printf 'true\n' > "$ST/accepting"
-smoke_t0=$SECONDS
-while :; do
-    smoke_c="$(smoke_get "${PROBE_URL}/ready")"
-    if [[ "$smoke_c" == 200 || $((SECONDS - smoke_t0)) -ge 15 ]]; then break; fi
-    sleep 1
-done
-printf 'info: /ready answered %s after %ss\n' "$smoke_c" "$((SECONDS - smoke_t0))"
+smoke_wait_ready 200 15
 check "/ready 200 within 15 s of the worker accepting" 200 "$smoke_c"
 check "/ready/any 200" 200 "$(smoke_get "${PROBE_URL}/ready/any")"
 
@@ -300,23 +341,84 @@ docker logs "$SMOKE_NAME" > "$ST/gw.log" 2>&1
 if [[ "$SMOKE_KEEP" == 1 ]]; then
     skip "docker stop -t 60 exits cleanly" "--keep leaves the container running"
 else
-    docker wait "$SMOKE_NAME" > "$ST/wait.out" 2>&1 &
-    smoke_wait_pid=$!
-    sleep 1
-    smoke_t0=$SECONDS
-    docker stop -t 60 "$SMOKE_NAME" > "$ST/stop.out" 2>&1
-    smoke_rc=$?
-    smoke_dt=$((SECONDS - smoke_t0))
-    wait "$smoke_wait_pid"
-    printf 'info: docker stop took %ss\n' "$smoke_dt"
-    check_rc "docker stop -t 60 succeeds" 0 "$smoke_rc"
-    check "docker stop returns before the 60 s kill" yes "$(smoke_yes test "$smoke_dt" -lt 60)"
-    check "the container exits with status 0" 0 "$(tr -d '[:space:]' < "$ST/wait.out")"
+    smoke_stop ""
+fi
+
+# --- second phase: no query endpoint ------------------------------------------
+# GW_V_REDIRECT empty, as --no-redirect-queries leaves it; the same stubs, ports
+# and container name, so the EXIT trap removes this container too.
+if [[ "$SMOKE_KEEP" == 1 ]]; then
+    skip "no redirect: the second phase (no query endpoint)" "--keep leaves the first container on its name and ports"
+else
+    # shellcheck disable=SC2034  # read by lib/gateway.sh
+    GW_V_REDIRECT=""
+    GW_ARGS_NR="$(gw_render_args)"
+    printf 'info: no redirect: gw_render_args: %s\n' "$GW_ARGS_NR"
+    check "no redirect: gw_render_args: the same line without --redirect-queries" \
+        "--listen-addr 127.0.0.1:${P_LISTEN} --probe-addr 127.0.0.1:${P_PROBE} --metrics 127.0.0.1:${P_METRICS} --upstream-rpc-url http://127.0.0.1:${P_WORKER} --upstream-readiness-url http://127.0.0.1:${P_HEALTH}/health/workers --worker-id 0 --rate-limit-submissions 300 --trusted-proxies 127.0.0.1/32" \
+        "$GW_ARGS_NR"
+    # shellcheck disable=SC2154  # TN_GATEWAY_CONTAINER comes from lib/common.sh
+    check "no redirect: smoke docker run options = gw_unit_text ExecStart (name and -d aside)" \
+        "$(grep '^ExecStart=' <<< "$(gw_unit_text)")" \
+        "ExecStart=$(command -v docker) run --rm --name ${TN_GATEWAY_CONTAINER} ${SMOKE_OPTS[*]} ${SMOKE_IMAGE} ${GW_ARGS_NR}"
+    # The query stub must see nothing in this phase. The first phase sent it
+    # reads, so a count of 0 here means its log is missing or empty, and the
+    # "sees nothing" check at the end would pass for no reason.
+    smoke_q0="$(smoke_lines query)"
+    check "no redirect: control: the query stub logged the first phase's reads" yes \
+        "$(smoke_yes test "$smoke_q0" -gt 0)"
+
+    smoke_start "no redirect: " "$GW_ARGS_NR"
+    check "no redirect: /health 200 on the probe listener" 200 "$(smoke_get "${PROBE_URL}/health")"
+    # The first phase left the worker stub accepting.
+    smoke_wait_ready 200 15
+    check "no redirect: /ready 200 within 15 s" 200 "$smoke_c"
+
+    smoke_c="$(smoke_rpc "$(smoke_call nr-bn eth_blockNumber '[]')")"
+    check "no redirect: eth_blockNumber: answered by the worker stub" "200 worker-stub" \
+        "$smoke_c $(smoke_result)"
+    check "no redirect: eth_blockNumber: the worker stub logged it once" "worker=1 query=0" \
+        "worker=$(smoke_seen worker nr-bn) query=$(smoke_seen query nr-bn)"
+    smoke_c="$(smoke_rpc "$(smoke_call nr-tn tn_nodeMode '[]')")"
+    check "no redirect: tn_nodeMode: HTTP 403, JSON-RPC -32011" "403 -32011" "$smoke_c $(smoke_code)"
+    check "no redirect: tn_nodeMode reaches neither stub" "worker=0 query=0" \
+        "worker=$(smoke_seen worker nr-tn) query=$(smoke_seen query nr-tn)"
+    smoke_c="$(smoke_rpc "$(smoke_call nr-sub eth_sendRawTransaction "[\"${SMOKE_RAW_TX}\"]")")"
+    check "no redirect: submission: HTTP 200" 200 "$smoke_c"
+    check "no redirect: submission reaches the worker stub" "worker=1 query=0" \
+        "worker=$(smoke_seen worker nr-sub) query=$(smoke_seen query nr-sub)"
+    smoke_c="$(smoke_get "${PROBE_URL}/ready/any")"
+    check "no redirect: /ready/any 200 with \"queries\":false" "200 yes" \
+        "$smoke_c $(smoke_yes grep -q '"queries":false' "$ST/resp")"
+
+    # Worker not accepting: with no query endpoint a read fails too. The first
+    # phase's "eth_blockNumber while not ready" check is the control: with a
+    # query endpoint the same read is answered. Not ready takes 3 failed polls
+    # 5 s apart (the gateway's defaults), so up to about 15 s.
+    printf 'false\n' > "$ST/accepting"
+    smoke_wait_ready 503 20
+    check "no redirect: /ready 503 within 20 s of the worker not accepting" 503 "$smoke_c"
+    smoke_c="$(smoke_rpc "$(smoke_call nr-bn-notready eth_blockNumber '[]')")"
+    check "no redirect: eth_blockNumber while not ready: HTTP 503, JSON-RPC -32000" "503 -32000" \
+        "$smoke_c $(smoke_code)"
+    check "no redirect: eth_blockNumber while not ready reaches neither stub" "worker=0 query=0" \
+        "worker=$(smoke_seen worker nr-bn-notready) query=$(smoke_seen query nr-bn-notready)"
+    check "no redirect: the query stub saw nothing in this phase" "$smoke_q0" "$(smoke_lines query)"
+
+    docker logs "$SMOKE_NAME" > "$ST/gw2.log" 2>&1
+    smoke_stop "no redirect: "
 fi
 
 printf 'info: gateway WARN/ERROR lines: %s\n' "$(grep -c -E ' (WARN|ERROR) ' "$ST/gw.log")"
+if [[ -f "$ST/gw2.log" ]]; then
+    printf 'info: no redirect: gateway WARN/ERROR lines: %s\n' "$(grep -c -E ' (WARN|ERROR) ' "$ST/gw2.log")"
+fi
 if [[ $FAILS -ne 0 ]]; then
     printf '\n-- gateway log (last 30 lines)\n'
     tail -n 30 "$ST/gw.log"
+    if [[ -f "$ST/gw2.log" ]]; then
+        printf '\n-- no redirect: gateway log (last 30 lines)\n'
+        tail -n 30 "$ST/gw2.log"
+    fi
 fi
 finish

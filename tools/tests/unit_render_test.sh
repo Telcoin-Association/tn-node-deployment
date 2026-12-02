@@ -53,9 +53,12 @@ for line in "User=telcoin" "Group=telcoin" "ExecStart=/usr/local/libexec/telcoin
     "RemoveIPC=yes" "KeyringMode=private" "ReadWritePaths=/var/lib/telcoin" "SyslogIdentifier=telcoin" \
     "StandardOutput=append:/var/log/telcoin/telcoin.log" "StandardError=append:/var/log/telcoin/telcoin-error.log" \
     "MemoryDenyWriteExecute=yes" "SystemCallFilter=@system-service" "SystemCallFilter=~@privileged" \
-    "SystemCallErrorNumber=EPERM"; do
+    "SystemCallErrorNumber=EPERM" "OnFailure=telcoin-heartbeat.service"; do
     check_has "binary unit: ${line}" "$line" "$UB"
 done
+# A start-limit hit or any other failed stop starts the alerts runner at once.
+check "binary unit: OnFailure= right after StartLimitBurst=5" "OnFailure=telcoin-heartbeat.service" \
+    "$(printf '%s\n' "$UB" | awk 'p { print; exit } /^StartLimitBurst=5$/ { p = 1 }')"
 check "binary unit: TN_BLS only in the UnsetEnvironment= guard" "UnsetEnvironment=TN_BLS_PASSPHRASE" \
     "$(printf '%s\n' "$UB" | grep TN_BLS)"
 check_lacks "binary unit: no LoadCredentialEncrypted for stdin" "LoadCredentialEncrypted" "$UB"
@@ -113,9 +116,12 @@ UD="$OUT"
 printf '%s\n' "$UD" > "$T/telcoin-docker.service"
 for line in "User=root" "ExecStart=/usr/local/libexec/telcoin/tn-start-docker" "TimeoutStopSec=100" \
     "LoadCredential=bls-passphrase:/etc/telcoin/bls-passphrase" "PrivateTmp=yes" "UMask=0077" "LimitCORE=0" \
-    "Wants=network-online.target docker.service" "After=network-online.target docker.service"; do
+    "Wants=network-online.target docker.service" "After=network-online.target docker.service" \
+    "OnFailure=telcoin-heartbeat.service"; do
     check_has "docker unit: ${line}" "$line" "$UD"
 done
+check "docker unit: OnFailure= right after StartLimitBurst=5" "OnFailure=telcoin-heartbeat.service" \
+    "$(printf '%s\n' "$UD" | awk 'p { print; exit } /^StartLimitBurst=5$/ { p = 1 }')"
 check_lacks "docker unit: no Requires=docker" "Requires=" "$UD"
 check "docker unit: ExecStartPre stops before it removes" \
     "$(printf 'ExecStartPre=-%s stop -t 80 telcoin\nExecStartPre=-%s rm -f telcoin' "$(_tn_docker_bin)" "$(_tn_docker_bin)")" \

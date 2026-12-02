@@ -4,12 +4,13 @@
 #
 # Run it on the node once it has keys (setup-node.sh). It takes the validator
 # address from node-info.yaml and checks, in this order: that the network RPC
-# serves this node's chain, that the address holds the ConsensusNFT (the
-# governance whitelist), its validator status, the stake amount the registry
-# asks for, the address's TEL balance, the stake() calldata keytool exports, a
-# simulation of stake() from the address (eth_estimateGas), and how far this
-# node trails the network. Then it prints the exact `cast send` commands for
-# stake() and activate(), to run on the machine that holds the validator wallet.
+# serves this node's chain, that the local node serves it too, that the address
+# holds the ConsensusNFT (the governance whitelist), its validator status, the
+# stake amount the registry asks for, the address's TEL balance, the stake()
+# calldata keytool exports, a simulation of stake() from the address
+# (eth_estimateGas), and how far this node trails the network. Then it prints
+# the exact `cast send` commands for stake() and activate(), to run on the
+# machine that holds the validator wallet.
 #
 # It never reads, asks for or prints a private key, and it never sends a
 # transaction: it prints the commands and you run them.
@@ -27,19 +28,28 @@
 # dir (the node-info.yaml backup and its restore), runs as the service account.
 #
 # USAGE:
-#   sudo bash prepare-stake.sh [--network-rpc <URL>] [--json]
+#   sudo bash prepare-stake.sh [--network <testnet|mainnet|devnet>]
+#                              [--network-rpc <URL>] [--skip-simulation] [--json]
 #   sudo bash prepare-stake.sh --rotate-address <0xNEW> [--yes] [--no-restart]
-#                              [--network-rpc <URL>] [--json]
+#                              [--network <NAME>] [--network-rpc <URL>] [--json]
+#
+# The network is NETWORK in .node-meta. Pass --network when .node-meta records
+# none; a --network that differs from the record is refused. There is no
+# default network. --skip-simulation prints the commands without the stake()
+# simulation, for an RPC that cannot run eth_estimateGas.
 #
 # EXIT CODES:
 #   0  ready to stake, staked and ready to activate, nothing to do, or rotated
 #   1  usage or environment: a bad flag, not root, no node-info.yaml, no way
-#      to run keytool, no passphrase, a restart that failed
+#      to run keytool, no passphrase, a restart that failed, no --network and
+#      no NETWORK record in .node-meta, or a --network that differs from the
+#      record
 #   2  the network RPC could not be reached, serves another chain, or the
-#      on-chain state could not be read
+#      on-chain state could not be read; the local node serves another chain
 #   3  not ready or refused: not whitelisted, short of TEL, the simulation
-#      reverts, or a rotation that cannot be done now (an address has staked,
-#      an update is in progress, or the confirmation was declined)
+#      reverts or did not run (unless --skip-simulation), or a rotation that
+#      cannot be done now (an address has staked, an update is in progress, or
+#      the confirmation was declined)
 #   4  the rotation failed and node-info.yaml was put back as it was
 # =============================================================================
 
@@ -58,7 +68,7 @@ source "${SCRIPT_DIR}/lib/common.sh"
 # newer, then the helpers this script calls. Refuse up front with one message.
 if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/dev/null 2>&1 \
     || ! tn_require_fns tn_migrate_ownership tn_update_lock_path tn_as_service_user \
-        tn_committee_down_guard tn_detect_network >/dev/null; then
+        tn_committee_down_guard tn_detect_network tn_keys_network_ok >/dev/null; then
     _tn_old="lib/common.sh ${COMMON_VERSION:-unknown} is older than this prepare-stake.sh: run update-scripts.sh and try again."
     case " $* " in
         *" --json "*) printf '{"event":"error","msg":"%s"}\n{"event":"done","ok":false,"msg":"%s"}\n' "$_tn_old" "$_tn_old" ;;
@@ -68,7 +78,7 @@ if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/d
 fi
 unset _tn_old
 
-readonly SCRIPT_VERSION="2.0.0"
+readonly SCRIPT_VERSION="2.1.0"
 
 # lib/common.sh turns on errexit. Every step here checks its own result and
 # says what went wrong, so errexit stays off; nounset and pipefail stay on.
@@ -90,6 +100,8 @@ PS_YES=0
 PS_NO_RESTART=0
 PS_ROTATE=""
 PS_NETWORK_RPC_ARG=""
+PS_NETWORK_ARG=""
+PS_SKIP_SIM=0
 
 # How the run ended, for the final JSON object (set by ps_done / ps_fail).
 PS_STATE=""
@@ -133,6 +145,7 @@ SIM_RESULT=""
 SIM_ERROR=""
 SIM_GAS=""
 LOCAL_RPC=""
+LOCAL_CHAIN_ID=""
 LOCAL_BLOCK=""
 NET_BLOCK=""
 SYNC_LAG=""
@@ -233,7 +246,7 @@ ps_json_object() {
     w="${w},$(ps_jf script_version "$SCRIPT_VERSION")"
     w="${w},$(ps_jf network "$NETWORK"),$(ps_jf network_source "$NETWORK_SRC")"
     w="${w},$(ps_jf expected_chain_id "$EXPECTED_CHAIN_ID" n),$(ps_jf network_rpc "$NETWORK_RPC")"
-    w="${w},$(ps_jf chain_id "$NET_CHAIN_ID" n)"
+    w="${w},$(ps_jf chain_id "$NET_CHAIN_ID" n),$(ps_jf local_chain_id "$LOCAL_CHAIN_ID" n)"
     w="${w},$(ps_jf config_dir "$CONFIG_DIR"),$(ps_jf data_dir "$DATA_DIR"),$(ps_jf node_info "$NODE_INFO")"
     w="${w},$(ps_jf runner "$RUNNER"),$(ps_jf service "$SERVICE")"
     w="${w},$(ps_jf address "$ADDR"),$(ps_jf address_checksum "$ADDR_CS"),$(ps_jf meta_address "$META_ADDR")"
@@ -309,9 +322,10 @@ ps_usage() {
     cat <<EOF
 
 Usage:
-  sudo bash prepare-stake.sh [--network-rpc <URL>] [--json]
+  sudo bash prepare-stake.sh [--network <testnet|mainnet|devnet>]
+                             [--network-rpc <URL>] [--skip-simulation] [--json]
   sudo bash prepare-stake.sh --rotate-address <0xNEW> [--yes] [--no-restart]
-                             [--network-rpc <URL>] [--json]
+                             [--network <NAME>] [--network-rpc <URL>] [--json]
 
 Checks that this node can stake: the network, the whitelist (ConsensusNFT),
 the validator status, the stake amount, the TEL balance, the stake() calldata
@@ -319,10 +333,16 @@ and a simulation of stake(). Then prints the cast commands for stake() and
 activate(). Nothing is sent and no private key is read, asked for or printed:
 run the printed commands on the machine that holds the validator wallet.
 
+  --network <NAME>          testnet, mainnet or devnet. Default: NETWORK in
+                            .node-meta. Needed when .node-meta records none;
+                            refused when it differs from the record.
   --network-rpc <URL>       Network RPC to read the chain from. Default: the
-                            public RPC of the network in .node-meta (testnet
+                            public RPC of the network (testnet
                             ${TESTNET_RPC_URL}, mainnet ${MAINNET_RPC_URL},
                             devnet ${DEVNET_RPC_URL})
+  --skip-simulation         Do not simulate stake() (eth_estimateGas). Use it
+                            only when the RPC cannot run the simulation; the
+                            registry's answer to stake() is then not checked.
   --json                    Human output on stderr, and one JSON object on
                             stdout at the end with every value the run read
   --rotate-address <0xNEW>  Re-sign the proof of possession in node-info.yaml
@@ -338,9 +358,11 @@ bls-passphrase file in the config dir, else a prompt. sudo drops
 TN_BLS_PASSPHRASE unless you run sudo --preserve-env=TN_BLS_PASSPHRASE.
 
 Exit codes: 0 ready, staked (activate next), nothing to do, or rotated;
-1 usage or environment; 2 network RPC unreachable, wrong chain, or on-chain
-state unreadable; 3 not ready or refused; 4 rotation failed and node-info.yaml
-was restored.
+1 usage or environment, no --network and no NETWORK record, or a --network
+that differs from the record; 2 network RPC unreachable, wrong chain, or
+on-chain state unreadable, or the local node serves another chain; 3 not
+ready or refused, or the simulation did not run (unless --skip-simulation);
+4 rotation failed and node-info.yaml was restored.
 
 EOF
 }
@@ -708,18 +730,20 @@ ps_chain_name() {
 ps_parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --network-rpc|--rotate-address)
+            --network|--network-rpc|--rotate-address)
                 if [[ $# -lt 2 || -z "$2" || "$2" == --* ]]; then
                     ps_fail 1 "$1 needs a value (see --help)."
                 fi
                 ;;
         esac
         case "$1" in
+            --network)        PS_NETWORK_ARG="$2";     shift 2 ;;
             --network-rpc)    PS_NETWORK_RPC_ARG="$2"; shift 2 ;;
             --rotate-address) PS_ROTATE="$2";          shift 2 ;;
             --json)           PS_JSON=1;               shift ;;
             --yes)            PS_YES=1;                shift ;;
             --no-restart)     PS_NO_RESTART=1;         shift ;;
+            --skip-simulation) PS_SKIP_SIM=1;          shift ;;
             -h|--help)
                 ps_usage
                 PS_STATE="help"
@@ -728,6 +752,10 @@ ps_parse_args() {
             *) ps_fail 1 "Unknown argument: $1 (see --help)." ;;
         esac
     done
+    case "$PS_NETWORK_ARG" in
+        ""|testnet|mainnet|devnet) ;;
+        *) ps_fail 1 "--network ${PS_NETWORK_ARG} is not testnet, mainnet or devnet." ;;
+    esac
     if [[ -n "$PS_NETWORK_RPC_ARG" ]] && ! validate_rpc_url "$PS_NETWORK_RPC_ARG" http; then
         ps_fail 1 "--network-rpc ${PS_NETWORK_RPC_ARG} is not an http:// or https:// URL."
     fi
@@ -736,6 +764,9 @@ ps_parse_args() {
             ps_fail 1 "--yes and --no-restart only apply to --rotate-address."
         fi
         return 0
+    fi
+    if [[ "$PS_SKIP_SIM" -eq 1 ]]; then
+        ps_fail 1 "--skip-simulation does not apply to --rotate-address, which runs no simulation."
     fi
     if ! ps_is_addr "$PS_ROTATE"; then
         ps_fail 1 "--rotate-address ${PS_ROTATE} is not an address (0x and 40 hex digits)."
@@ -771,9 +802,10 @@ ps_meta_read() {
 }
 
 # Fill in the node this script works on: config and data dirs, node-info.yaml,
-# the network (NETWORK in .node-meta, testnet when absent), its chain id and
-# public RPC (or --network-rpc), the service, the recorded address and the
-# service account keytool runs as (HOST_SERVICE_USER/GROUP when recorded).
+# the network (--network, else NETWORK in .node-meta; exit 1 with neither, or
+# when the two differ), its chain id and public RPC (or --network-rpc), the
+# service, the recorded address and the service account keytool runs as
+# (HOST_SERVICE_USER/GROUP when recorded).
 ps_resolve_node() {
     local def_rpc="" rc=0
     CONFIG_DIR="$(tn_resolve_config_dir)"
@@ -797,14 +829,24 @@ ps_resolve_node() {
         if [[ -n "$PS_META_VAL" ]]; then
             SERVICE_GROUP="$PS_META_VAL"
         fi
-        NETWORK_SRC="from .node-meta"
-        if [[ -z "$NETWORK" ]]; then
-            NETWORK="testnet"
-            NETWORK_SRC="default: no NETWORK in .node-meta"
+    fi
+    # --network wins, else the .node-meta record. There is no default: a
+    # mainnet node checked against testnet can look ready when it is not.
+    if [[ -n "$PS_NETWORK_ARG" ]]; then
+        if [[ -n "$NETWORK" && "$NETWORK" != "$PS_NETWORK_ARG" ]]; then
+            if [[ "$NETWORK" == "mainnet" ]] && ! tn_keys_network_ok "$PS_NETWORK_ARG" "$META_FILE"; then
+                ps_fail 1 "--network ${PS_NETWORK_ARG} is refused: this host is recorded for mainnet."
+            fi
+            ps_fail 1 "--network ${PS_NETWORK_ARG}, but .node-meta records NETWORK=${NETWORK} (${META_FILE}). Run this again with --network ${NETWORK}, or without --network."
         fi
+        NETWORK="$PS_NETWORK_ARG"
+        NETWORK_SRC="from --network"
+    elif [[ -n "$NETWORK" ]]; then
+        NETWORK_SRC="from .node-meta"
+    elif [[ -n "$META_FILE" ]]; then
+        ps_fail 1 "${META_FILE} has no NETWORK line, so the network of this node is not known. Pass --network <testnet|mainnet|devnet>."
     else
-        NETWORK="testnet"
-        NETWORK_SRC="default: no .node-meta"
+        ps_fail 1 "There is no .node-meta, so the network of this node is not known. Pass --network <testnet|mainnet|devnet>."
     fi
     case "$NETWORK" in
         testnet) EXPECTED_CHAIN_ID="$TESTNET_CHAIN_ID"; def_rpc="$TESTNET_RPC_URL" ;;
@@ -828,9 +870,6 @@ ps_resolve_node() {
     print_info "Network RPC:  ${NETWORK_RPC}"
     if [[ ! -f "$NODE_INFO" || ! -r "$NODE_INFO" ]]; then
         ps_fail 1 "No readable node-info.yaml at ${NODE_INFO}. Generate the node keys first with setup-node.sh."
-    fi
-    if [[ -z "$META_FILE" ]]; then
-        ps_warn "No .node-meta found; assuming testnet."
     fi
 }
 
@@ -864,6 +903,23 @@ ps_check_chain() {
         ps_fail 2 "${NETWORK_RPC} serves chain ${dec} ($(ps_chain_name "$dec")), not chain ${EXPECTED_CHAIN_ID} (${NETWORK}). Pass --network-rpc <URL> with an RPC for chain ${EXPECTED_CHAIN_ID}."
     fi
     print_ok "${NETWORK_RPC} serves chain ${dec} (${NETWORK})"
+}
+
+# (a2) The local node must serve the same chain. A node set up for another
+# network stops the run. A local node that does not answer is a warning only.
+ps_check_local_chain() {
+    local dec rc=0
+    print_step "Local node chain"
+    dec="$(ps_rpc_uint "$LOCAL_RPC" eth_chainId)" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        ps_warn "Could not read the chain id of the local node at ${LOCAL_RPC} (${dec}), so it was not checked. Start the node, then run this again."
+        return 0
+    fi
+    LOCAL_CHAIN_ID="$dec"
+    if [[ "$dec" != "$EXPECTED_CHAIN_ID" ]]; then
+        ps_fail 2 "The local node at ${LOCAL_RPC} serves chain ${dec} ($(ps_chain_name "$dec")), not chain ${EXPECTED_CHAIN_ID} (${NETWORK}). This node was set up for another network."
+    fi
+    print_ok "The local node at ${LOCAL_RPC} serves chain ${dec} (${NETWORK})"
 }
 
 # (b) The address the stake must come from: execution_address in node-info.yaml,
@@ -1185,11 +1241,17 @@ ps_explain_revert() {
 }
 
 # (h) Simulate stake() from the address with the stake as value
-# (eth_estimateGas). A revert is decoded; an RPC that cannot run the
-# simulation is a warning only.
+# (eth_estimateGas). A revert is decoded. An RPC that cannot run the
+# simulation leaves SIM_RESULT "failed", and ps_prepare ends the run not ready.
+# --skip-simulation leaves the call out (SIM_RESULT "skipped").
 ps_simulate() {
     local params body="" rc=0 rest re code="" msg="" data="" hex gas
     print_step "Simulating stake() from ${ADDR_CS}"
+    if [[ "$PS_SKIP_SIM" -eq 1 ]]; then
+        SIM_RESULT="skipped"
+        ps_warn "Simulation skipped (--skip-simulation): the registry's answer to stake() was not checked."
+        return 0
+    fi
     params="[{\"from\":\"${ADDR}\",\"to\":\"${CONSENSUS_REGISTRY}\",\"value\":\"${STAKE_HEX}\",\"data\":\"${CALLDATA}\"}]"
     body="$(ps_rpc_raw "$NETWORK_RPC" eth_estimateGas "$params" 30)" || rc=$?
     if [[ "$rc" -ne 0 ]]; then
@@ -1330,6 +1392,7 @@ ps_print_epochs() {
 
 ps_prepare() {
     ps_check_chain
+    ps_check_local_chain
     ps_read_address
     ps_check_whitelist
     if ! ps_check_status; then
@@ -1354,6 +1417,10 @@ ps_prepare() {
     if [[ "$SIM_RESULT" == "reverted" ]]; then
         ps_done 3 "not-ready" "Not ready: ${NOT_READY}. Fix that before you send the stake."
     fi
+    case "$SIM_RESULT" in
+        ok|no-funds|skipped) ;;
+        *) ps_done 3 "not-ready" "Not ready: the simulation did not run (${SIM_ERROR}). Fix the RPC and run this again, or pass --skip-simulation to print the commands without it." ;;
+    esac
     print_step "Commands"
     echo ""
     if [[ -n "$NOT_READY" ]]; then

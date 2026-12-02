@@ -13,19 +13,23 @@
 #             restarts nothing but still runs the Caddy phase; a failed first
 #             enable leaves nothing, a failed change over an installation puts
 #             the unit and meta back byte for byte, a failed put-back is rc 2;
-#             refresh, also to a new pin; the mainnet placeholder pin (a final
-#             testnet release, taken and named by status while
-#             TN_MAINNET_ENABLED is 0, refused in a copy with it at 1); the
-#             mainnet query URL's chain (asked on mainnet only; another chain
-#             or no answer is a warning, said once a run, while
-#             TN_MAINNET_ENABLED is 0, and refused in the copy at 1, the
-#             script's exit and done line included); remove; status, also
-#             without root; the node's unit never reaches systemctl;
+#             refresh, also to a new pin; the mainnet query URL's chain (asked
+#             on mainnet only and never with --no-redirect-queries; another
+#             chain or no answer is refused, the script's exit and done line
+#             included, and is a warning, said once a run, in a copy with
+#             TN_MAINNET_ENABLED at 0); remove; status, also without root; the
+#             node's unit never reaches systemctl; no query endpoint
+#             (--no-redirect-queries): the line without --redirect-queries, the
+#             flag and a URL together refused, enable, idempotence, status (also
+#             without root), refresh restating the warning, a switch to and from
+#             a redirect, a gateway.meta without REDIRECT_QUERIES;
 #   script    --help, no action, two actions, an unknown argument, a missing
 #             value, a flag outside its action (one done line each with --json);
 #             the done line's field names and JSON types; exit 1, 2, 3 and 143;
 #             consent with --yes and without a terminal; --network on a node host
-#             and on a host without a node.
+#             and on a host without a node; --no-redirect-queries: the warning
+#             (--json and plain), redirect_queries null, its refusals, an older
+#             library without gw_routing_text.
 #
 #   bash tools/tests/run.sh tools/tests/gateway_setup_test.sh
 #   docker run --rm --network none -v "$PWD:/w:ro" -w /w bash:3.2 bash tools/tests/run.sh tools/tests/gateway_setup_test.sh
@@ -240,14 +244,15 @@ exists() { if [[ -e "$1" || -L "$1" ]]; then echo yes; else echo no; fi; }
 quiet() { printf '%s %s\n' "$1" "$2" >> "$T/say.log"; }
 host() { export TN_ROOT_PREFIX="$1"; }
 sd() { printf '%s\n' "$T/sd/${TN_ROOT_PREFIX##*/}"; }
-# gin K=V... -- every GW_IN_* empty but IMAGE ($IMG) and REDIRECT ($RQ), then K=V.
+# gin K=V... -- every GW_IN_* empty but IMAGE ($IMG) and REDIRECT ($RQ), then K=V
+# (NO_REDIRECT=1 REDIRECT= for --no-redirect-queries).
 # shellcheck disable=SC2034  # GW_IN_* are read by lib/gateway.sh
 gin() {
     local kv
     GW_IN_MODE="" GW_IN_NETWORK="" GW_IN_IMAGE="$IMG" GW_IN_DOMAIN="" GW_IN_FRONT=""
     GW_IN_UPSTREAM="" GW_IN_RPC_PORT="" GW_IN_HEALTH_PORT="" GW_IN_REDIRECT="$RQ"
     GW_IN_LISTEN_PORT="" GW_IN_PROBE_PORT="" GW_IN_METRICS_PORT="" GW_IN_TRUSTED_PROXIES=""
-    GW_IN_RATE_LIMIT_SUBMISSIONS=""
+    GW_IN_RATE_LIMIT_SUBMISSIONS="" GW_IN_NO_REDIRECT=""
     for kv in "$@"; do
         printf -v "GW_IN_${kv%%=*}" '%s' "${kv#*=}"
     done
@@ -318,6 +323,11 @@ ARGS_SH_NONE="--listen-addr 0.0.0.0:8655 --probe-addr 127.0.0.1:8656 --metrics 1
 ARGS_SA_CADDY="--listen-addr 127.0.0.1:8655 --probe-addr 127.0.0.1:8656 --metrics 127.0.0.1:9655 --upstream-rpc-url http://10.0.0.12:8545 --upstream-readiness-url http://10.0.0.12:43174/health/workers --worker-id 0 --redirect-queries ${RQ} --rate-limit-submissions 300 --trusted-proxies 127.0.0.1/32"
 # ARGS_SH_CADDY as scripts-v2.2.0 rendered it: no --rate-limit-submissions.
 ARGS_SH_CADDY_V220="${ARGS_SH_CADDY/ --rate-limit-submissions 300/}"
+# --no-redirect-queries: no query endpoint, so no --redirect-queries at all.
+ARGS_SH_CADDY_NOQ="--listen-addr 127.0.0.1:8655 --probe-addr 127.0.0.1:8656 --metrics 127.0.0.1:9655 --upstream-rpc-url http://127.0.0.1:8544 --upstream-readiness-url http://127.0.0.1:43180/health/workers --worker-id 0 --rate-limit-submissions 300 --trusted-proxies 127.0.0.1/32"
+ARGS_SH_NONE_NOQ="--listen-addr 0.0.0.0:8655 --probe-addr 127.0.0.1:8656 --metrics 127.0.0.1:9655 --upstream-rpc-url http://127.0.0.1:8544 --upstream-readiness-url http://127.0.0.1:43180/health/workers --worker-id 0 --rate-limit-submissions 300"
+# The warning a gateway with no query endpoint gets (gw_routing_text), on the node host.
+NOQ_WARN="No query is redirected (--no-redirect-queries): the worker gateway forwards every request to the node's worker at http://127.0.0.1:8544, reads included. It still refuses tn_, debug_, trace_ and admin_ methods."
 
 # =============================================================================
 # library: the pins this scripts release ships
@@ -395,6 +405,29 @@ rc=0; gw_validate_inputs quiet || rc=$?
 check "library: --rate-limit-submissions 1200 renders that rate" \
     "0 ${ARGS_SH_NONE/ --rate-limit-submissions 300/ --rate-limit-submissions 1200}" "${rc} $(gw_render_args)"
 
+# No query endpoint (--no-redirect-queries): GW_V_REDIRECT stays empty and the
+# line has no --redirect-queries; the lines with a URL above are unchanged.
+gin MODE=same-host FRONT=none
+rc=0; gw_validate_inputs quiet || rc=$?
+check "library: a redirect URL validates into GW_V_REDIRECT" "0 ${RQ}" "${rc} ${GW_V_REDIRECT}"
+gin MODE=same-host FRONT=none NO_REDIRECT=1 REDIRECT=
+rc=0; gw_validate_inputs quiet || rc=$?
+check "library: --no-redirect-queries without a URL validates with an empty GW_V_REDIRECT" "0 " "${rc} ${GW_V_REDIRECT}"
+check "library: same-host + none without a redirect renders the line without --redirect-queries" "$ARGS_SH_NONE_NOQ" "$(gw_render_args)"
+check_lacks "library: without a redirect the line has no --redirect-queries" "--redirect-queries" "$(gw_render_args)"
+check "library: without a redirect the line still has --rate-limit-submissions" yes "$(has "$(gw_render_args)" " --rate-limit-submissions 300")"
+gin MODE=same-host DOMAIN=gw.example.org NO_REDIRECT=1 REDIRECT=
+rc=0; gw_validate_inputs quiet || rc=$?
+check "library: same-host + caddy without a redirect validates and renders --trusted-proxies last" \
+    "0 ${ARGS_SH_CADDY_NOQ}" "${rc} $(gw_render_args)"
+check "library: same-host + caddy without a redirect renders the contract's unit" \
+    "$(want_unit same-host caddy "$IMG" "$ARGS_SH_CADDY_NOQ")" "$(gw_unit_text)"
+check "library: gw_routing_text without a redirect is the warning" "$NOQ_WARN" "$(gw_routing_text)"
+gin MODE=same-host DOMAIN=gw.example.org
+gw_validate_inputs quiet
+check "library: gw_routing_text with a redirect names the worker and the URL" \
+    "Transaction submissions go to the node's worker at http://127.0.0.1:8544; every other call is proxied to ${RQ}." "$(gw_routing_text)"
+
 # =============================================================================
 # library: every refusal of --enable (contract 3.1, amendment A-1(b))
 # =============================================================================
@@ -419,6 +452,10 @@ refuse "metrics port equal to the probe port" "three different ports" MODE=same-
 refuse "listen port on the node's RPC port" "the node's RPC or health port" MODE=same-host DOMAIN=gw.example.org LISTEN_PORT=8544
 refuse "probe port on the node's health port" "the node's RPC or health port" MODE=same-host DOMAIN=gw.example.org PROBE_PORT=43180
 refuse "no redirect URL" "give --redirect-queries" MODE=same-host DOMAIN=gw.example.org REDIRECT=
+check "refusal, no redirect URL: GW_ERR also offers --no-redirect-queries" yes \
+    "$(has "$GW_ERR" "or --no-redirect-queries to send every call to the worker")"
+refuse "--no-redirect-queries with a redirect URL" "give --redirect-queries <url> or --no-redirect-queries, not both" \
+    MODE=same-host DOMAIN=gw.example.org NO_REDIRECT=1
 refuse "a redirect URL that is not http(s)" "must be http(s)" MODE=same-host DOMAIN=gw.example.org REDIRECT=ftp://rpc.example.org/
 refuse "a redirect URL with a query string" "must be http(s)" MODE=same-host DOMAIN=gw.example.org "REDIRECT=https://rpc.example.org/?a=1"
 refuse "a trusted-proxies list with a stray character" "comma list" MODE=same-host DOMAIN=gw.example.org "TRUSTED_PROXIES=10.0.0.0/8;x"
@@ -680,6 +717,223 @@ rc=0; gw_refresh quiet || rc=$?
 check "refresh: the restored gateway.meta is no change again" "0 " "${rc} ${GW_APPLIED}"
 
 # =============================================================================
+# library: no query endpoint (--no-redirect-queries), on the node host; the
+# gateway with a redirect installed above is the starting point and the end
+# =============================================================================
+# st_user -- gw_status as a user who cannot read gateway.meta (rc, say.log).
+st_user() {
+    : > "$T/say.log"
+    chmod 0000 "$(META_P)"
+    SGT_UID=1000
+    rc=0; gw_status quiet || rc=$?
+    # shellcheck disable=SC2034  # SGT_UID is read by the stand-in _gw_is_root
+    SGT_UID=0
+    chmod 0600 "$(META_P)"
+}
+# The /ready log line with a redirect: submissions get 503 (the control of the
+# line without one below).
+: > "$T/not-ready"
+: > "$T/say.log"
+rc=0; gw_status quiet || rc=$?
+rm -f "$T/not-ready"
+check "no query endpoint: with a redirect the status holds the URL, no issue" "0 ${RQ}" "${rc} ${GW_ST_REDIRECT_QUERIES}"
+check_has "no query endpoint: with a redirect a worker not ready means submissions get 503" \
+    "log The gateway's /ready is not 200: the worker at http://127.0.0.1:43180/health/workers is not accepting transactions (the node may be down or catching up); submissions get 503 until it is." \
+    "$(cat "$T/say.log")"
+
+gin MODE=same-host DOMAIN=gw.example.org NO_REDIRECT=1 REDIRECT=
+: > "$T/say.log"
+logs_reset
+rc=0; gw_enable quiet || rc=$?
+check_rc "no query endpoint: enable over the gateway with a redirect is rc 0" 0 "$rc"
+check "no query endpoint: enable applies enabled" "enabled" "$GW_APPLIED"
+check "no query endpoint: enable restarts the gateway once" "daemon-reload;restart telcoin-gateway.service;" "$(sys_changes)"
+check "no query endpoint: the unit has the line without --redirect-queries" \
+    "$(want_unit same-host caddy "$IMG" "$ARGS_SH_CADDY_NOQ")" "$(cat "$(UNIT_P)")"
+# Over an installation gateway.meta is written key by key: compare the lines sorted.
+check "no query endpoint: gateway.meta keeps REDIRECT_QUERIES, empty (lines sorted)" "$(LC_ALL=C sort <<< "GATEWAY_META_VERSION=1
+NETWORK=devnet
+MODE=same-host
+FRONT=caddy
+DOMAIN=gw.example.org
+IMAGE=${IMG}
+UPSTREAM_HOST=127.0.0.1
+RPC_PORT=8544
+HEALTH_PORT=43180
+LISTEN_PORT=8655
+PROBE_PORT=8656
+METRICS_PORT=9655
+REDIRECT_QUERIES=
+TRUSTED_PROXIES=127.0.0.1/32
+RATE_LIMIT_SUBMISSIONS=300")" "$(LC_ALL=C sort "$(META_P)")"
+check_has "no query endpoint: gateway.meta has the line REDIRECT_QUERIES= exactly" "REDIRECT_QUERIES=" "$(cat "$(META_P)")"
+check_has "no query endpoint: the enable's ok line says every call goes to the worker" \
+    "ok The worker gateway is enabled: listen 127.0.0.1:8655 (https://gw.example.org/ through Caddy), worker http://127.0.0.1:8544 for every call (no query redirect). The node was not restarted." \
+    "$(cat "$T/say.log")"
+
+before="$(snap)"
+logs_reset
+rc=0; gw_enable quiet || rc=$?
+check "no query endpoint: the same enable again is rc 0 and applies nothing" "0 " "${rc} ${GW_APPLIED}"
+check "no query endpoint: the same enable again writes nothing" "$before" "$(snap)"
+check "no query endpoint: the same enable again restarts nothing" "" "$(sys_changes)"
+
+: > "$T/say.log"
+rc=0; gw_status quiet || rc=$?
+check "no query endpoint: status is rc 0 with no issue and an empty GW_ST_REDIRECT_QUERIES" "0 0 " \
+    "${rc} ${GW_ST_ISSUES} ${GW_ST_REDIRECT_QUERIES}"
+check_has "no query endpoint: the status ok line says every call goes to the worker" \
+    "ok Worker gateway: same-host, front caddy, ready; listen 127.0.0.1:8655 (https://gw.example.org/ through Caddy), worker http://127.0.0.1:8544 for every call (no query redirect)." \
+    "$(cat "$T/say.log")"
+: > "$T/not-ready"
+: > "$T/say.log"
+rc=0; gw_status quiet || rc=$?
+rm -f "$T/not-ready"
+check "no query endpoint: a worker that is not ready is no issue" "0 false" "${rc} ${GW_ST_READY}"
+check_has "no query endpoint: a worker not ready means every call gets 503" \
+    "log The gateway's /ready is not 200: the worker at http://127.0.0.1:43180/health/workers is not accepting transactions (the node may be down or catching up); every call gets 503 until it is." \
+    "$(cat "$T/say.log")"
+
+if [[ "$(id -u)" == 0 ]]; then
+    skip "no query endpoint: status without root" "root reads a 0000 file; run as a user to cover it"
+else
+    st_user
+    check "no query endpoint: status without root reads the unit: installed, no issue, no redirect" "0 true 0 " \
+        "${rc} ${GW_ST_INSTALLED} ${GW_ST_ISSUES} ${GW_ST_REDIRECT_QUERIES}"
+    check_has "no query endpoint: status without root says every call goes to the worker" \
+        "ok Worker gateway: same-host, front caddy, ready; listen 127.0.0.1:8655, worker http://127.0.0.1:8544 for every call (no query redirect)." \
+        "$(cat "$T/say.log")"
+fi
+
+# --refresh with no input renders from gateway.meta alone and restates the
+# warning, on the no-op path and on the applied path.
+meta_sum="$(fsum "$(META_P)")"
+gin IMAGE= REDIRECT=
+before="$(snap)"
+: > "$T/say.log"
+logs_reset
+rc=0; gw_refresh quiet || rc=$?
+check "no query endpoint: refresh with nothing to change is rc 0, applies nothing, writes nothing" "0  yes" \
+    "${rc} ${GW_APPLIED} $([[ "$before" == "$(snap)" ]] && echo yes || echo no)"
+check "no query endpoint: refresh with nothing to change restarts nothing" "" "$(sys_changes)"
+check_has "no query endpoint: refresh with nothing to change restates the warning" "warn ${NOQ_WARN}" "$(cat "$T/say.log")"
+check_has "no query endpoint: ... and says the gateway is current" "ok The worker gateway is current; nothing had to change." "$(cat "$T/say.log")"
+rm -f "$(UNIT_P)"
+: > "$T/say.log"
+logs_reset
+rc=0; gw_refresh quiet || rc=$?
+check "no query endpoint: refresh of a missing unit is rc 0 and applies refreshed" "0 refreshed" "${rc} ${GW_APPLIED}"
+check "no query endpoint: refresh restarts the gateway once" "daemon-reload;restart telcoin-gateway.service;" "$(sys_changes)"
+check "no query endpoint: refresh writes the unit without --redirect-queries from gateway.meta" \
+    "$(want_unit same-host caddy "$IMG" "$ARGS_SH_CADDY_NOQ")" "$(cat "$(UNIT_P)")"
+check "no query endpoint: refresh leaves gateway.meta as it was" "$meta_sum" "$(fsum "$(META_P)")"
+check_has "no query endpoint: refresh that applies restates the warning" "warn ${NOQ_WARN}" "$(cat "$T/say.log")"
+check_has "no query endpoint: ... and its ok line says every call goes to the worker" \
+    "ok The worker gateway was refreshed: listen 127.0.0.1:8655 (https://gw.example.org/ through Caddy), worker http://127.0.0.1:8544 for every call (no query redirect). The node was not restarted." \
+    "$(cat "$T/say.log")"
+# A refresh that fails does not restate the warning: it comes only once the
+# refresh went through (the two refreshes above are the control).
+rm -f "$(UNIT_P)"
+: > "$T/health-fails"
+: > "$T/say.log"
+logs_reset
+rc=0; gw_refresh quiet || rc=$?
+rm -f "$T/health-fails"
+check "no query endpoint: a refresh whose gateway does not answer /health is rc 1 and says so" "1 yes" \
+    "${rc} $(has "$GW_ERR" "did not answer GET /health")"
+check_lacks "no query endpoint: a failed refresh does not restate the warning" "No query is redirected" "$(cat "$T/say.log")"
+rc=0; gw_refresh quiet || rc=$?
+check "no query endpoint: the refresh after it is rc 0 and applies refreshed" "0 refreshed" "${rc} ${GW_APPLIED}"
+
+# A gateway.meta without the REDIRECT_QUERIES line is refused; the same file
+# with the line empty (the control) is taken.
+cp "$(META_P)" "$T/meta.noq"
+grep -v '^REDIRECT_QUERIES=' "$T/meta.noq" > "$T/meta.noq.lacks"
+cat "$T/meta.noq.lacks" > "$(META_P)"
+before="$(snap)"
+logs_reset
+rc=0; gw_refresh quiet || rc=$?
+check "no query endpoint: a gateway.meta without REDIRECT_QUERIES is refused" "1 yes" \
+    "${rc} $(has "$GW_ERR" "lacks REDIRECT_QUERIES")"
+check "no query endpoint: refused, the tree is byte-identical, nothing restarted" "$before " "$(snap) $(sys_changes)"
+cat "$T/meta.noq" > "$(META_P)"
+logs_reset
+rc=0; gw_refresh quiet || rc=$?
+check "no query endpoint: the same gateway.meta with REDIRECT_QUERIES= is taken, no change" "0  1" \
+    "${rc} ${GW_APPLIED} $(grep -cx 'REDIRECT_QUERIES=' "$(META_P)")"
+# A value that is neither empty nor a URL this release writes is refused too.
+sed 's|^REDIRECT_QUERIES=.*$|REDIRECT_QUERIES=ftp://rpc.example.org/|' "$T/meta.noq" > "$T/meta.noq.bad"
+cat "$T/meta.noq.bad" > "$(META_P)"
+before="$(snap)"
+logs_reset
+rc=0; gw_refresh quiet || rc=$?
+check "no query endpoint: a gateway.meta with REDIRECT_QUERIES=ftp://... is refused" "1 yes 1" \
+    "${rc} $(has "$GW_ERR" "holds a value this release does not write") $(grep -cx 'REDIRECT_QUERIES=ftp://rpc.example.org/' "$(META_P)")"
+check "no query endpoint: ... the tree is byte-identical, nothing restarted" "$before " "$(snap) $(sys_changes)"
+cat "$T/meta.noq" > "$(META_P)"
+
+# redirect -> none -> redirect: three enables in a row, each a change.
+nq_i=0
+for nq_kind in redirect none redirect; do
+    nq_i=$((nq_i + 1))
+    if [[ "$nq_kind" == "none" ]]; then
+        gin MODE=same-host DOMAIN=gw.example.org NO_REDIRECT=1 REDIRECT=
+        nq_args="$ARGS_SH_CADDY_NOQ" nq_line="REDIRECT_QUERIES="
+    else
+        gin MODE=same-host DOMAIN=gw.example.org
+        nq_args="$ARGS_SH_CADDY" nq_line="REDIRECT_QUERIES=${RQ}"
+    fi
+    logs_reset
+    rc=0; gw_enable quiet || rc=$?
+    check "no query endpoint: switch ${nq_i} (${nq_kind}) is rc 0 and applies enabled" "0 yes" \
+        "${rc} $(has " ${GW_APPLIED} " " enabled ")"
+    check "no query endpoint: switch ${nq_i} (${nq_kind}) restarts the gateway" yes \
+        "$(has "$(sys_changes)" "restart telcoin-gateway.service;")"
+    check "no query endpoint: switch ${nq_i} (${nq_kind}) leaves its unit" \
+        "$(want_unit same-host caddy "$IMG" "$nq_args")" "$(cat "$(UNIT_P)")"
+    check "no query endpoint: switch ${nq_i} (${nq_kind}) leaves its REDIRECT_QUERIES line" \
+        "$nq_line" "$(grep '^REDIRECT_QUERIES' "$(META_P)")"
+done
+
+# The controls with the redirect back: a refresh has no warning; status without
+# root reads the URL from the unit.
+gin IMAGE= REDIRECT=
+: > "$T/say.log"
+rc=0; gw_refresh quiet || rc=$?
+check "no query endpoint, control: a refresh with a redirect is rc 0 and says it is current" "0 yes" \
+    "${rc} $(has "$(cat "$T/say.log")" "ok The worker gateway is current; nothing had to change.")"
+check_lacks "no query endpoint, control: a refresh with a redirect has no warning" "No query is redirected" "$(cat "$T/say.log")"
+check "no query endpoint, control: a refresh with a redirect says no warning of any kind" "" "$(grep '^warn ' "$T/say.log")"
+if [[ "$(id -u)" == 0 ]]; then
+    skip "no query endpoint, control: status without root with a redirect" "root reads a 0000 file; run as a user to cover it"
+else
+    st_user
+    check "no query endpoint, control: status without root reads the URL from the unit" "0 ${RQ}" \
+        "${rc} ${GW_ST_REDIRECT_QUERIES}"
+    check "no query endpoint, control: ... and its ok line names it" yes \
+        "$(has "$(cat "$T/say.log")" "worker http://127.0.0.1:8544, queries to ${RQ}.")"
+fi
+# A gateway.meta without the REDIRECT_QUERIES line and no unit file: status
+# cannot tell whether there is a query endpoint, so its line for a worker that
+# is not ready names the submissions only, as it does with one.
+cp "$(META_P)" "$T/meta.unk"
+cp "$(UNIT_P)" "$T/unit.unk"
+grep -v '^REDIRECT_QUERIES=' "$T/meta.unk" > "$T/meta.unk.lacks"
+cat "$T/meta.unk.lacks" > "$(META_P)"
+rm -f "$(UNIT_P)"
+: > "$T/not-ready"
+: > "$T/say.log"
+rc=0; gw_status quiet || rc=$?
+rm -f "$T/not-ready"
+check "no query endpoint: status with no REDIRECT_QUERIES line and no unit reports both" "yes yes" \
+    "$(has "$(cat "$T/say.log")" "lacks REDIRECT_QUERIES") $(has "$(cat "$T/say.log")" "The unit file telcoin-gateway.service is missing")"
+check_has "no query endpoint: ... and says that submissions get 503, not every call" \
+    "log The gateway's /ready is not 200: the worker at http://127.0.0.1:43180/health/workers is not accepting transactions (the node may be down or catching up); submissions get 503 until it is." \
+    "$(cat "$T/say.log")"
+cat "$T/meta.unk" > "$(META_P)"
+cp "$T/unit.unk" "$(UNIT_P)"
+
+# =============================================================================
 # library: rollback (a host without a node)
 # =============================================================================
 host "$SA"
@@ -754,14 +1008,15 @@ check "library: systemctl never names the node service" "0" \
 
 # =============================================================================
 # script: setup-gateway.sh (a copy beside a lib/common.sh that sources the real
-# one, then the stand-ins; SGT_OLDLIB=1 drops gw_status and gw_refresh)
+# one, then the stand-ins; SGT_OLDLIB=1 drops gw_status and gw_refresh,
+# SGT_OLDLIB=routing drops gw_routing_text alone)
 # =============================================================================
 cp "$TN_TEST_REPO/setup-gateway.sh" "$T/sg/setup-gateway.sh"
 cp "$T/install-caddy.sh" "$T/sg/install-caddy.sh"
 {
     printf 'source %q\n' "$TN_TEST_REPO/lib/common.sh"
     printf 'source %q\n' "$T/standins.sh"
-    printf '%s\n' 'if [[ -n "${SGT_OLDLIB:-}" ]]; then unset -f gw_status gw_refresh; fi'
+    printf '%s\n' 'if [[ "${SGT_OLDLIB:-}" == routing ]]; then unset -f gw_routing_text; elif [[ -n "${SGT_OLDLIB:-}" ]]; then unset -f gw_status gw_refresh; fi'
 } > "$T/sg/lib/common.sh"
 SGS="$T/sg/setup-gateway.sh"
 # sg [K=V... --] ARGS... -- run the copy without a terminal: RC, OUT (stdout), ERR
@@ -861,6 +1116,8 @@ argfail "a front outside its words" "--front takes caddy or none" --enable --fro
 argfail "a network outside its words" "--network takes devnet, testnet or mainnet" --enable --network devnet2
 argfail "a port with a leading zero" "takes a port number" --enable --listen-port 08655
 argfail "an image tag" "a tag is refused" --enable --image "${IMG%@*}:latest"
+argfail "--no-redirect-queries with --status" "--no-redirect-queries goes with --enable" --no-redirect-queries --status
+argfail "--no-redirect-queries with a value" "--no-redirect-queries takes no value" --enable --no-redirect-queries=x
 
 # --status, nothing installed: the success shape with null strings.
 sg --json --status
@@ -935,6 +1192,59 @@ check "script: --remove --json removes it" "0 1 [\"gateway:removed\"] false" \
 sg --remove
 check "script: plain --remove with nothing installed asks nothing and exits 0" 0 "$RC"
 
+# --no-redirect-queries on the node host, nothing installed: with a URL too it is
+# refused; alone it enables, with the warning before the change (a warn event
+# with --json, a warning line without), and redirect_queries is null.
+NOQ_SHAPE="$(shape_ok str str bool str)"
+NOQ_SHAPE="${NOQ_SHAPE/redirect_queries:str/redirect_queries:null}"
+before="$(snap)"
+sg --json --enable --mode same-host --domain gw.example.org --image "$IMG" --redirect-queries "$RQ" --no-redirect-queries --yes
+check "script: --redirect-queries and --no-redirect-queries (--json) exit 1 with one done line, the failure shape" \
+    "1 1 ${FAIL_SHAPE}" "${RC} ${NDONE} $(jshape "$DONE")"
+check "script: --redirect-queries and --no-redirect-queries (--json) say not both and end Nothing was changed." "yes yes" \
+    "$(has "$DONE" "or --no-redirect-queries, not both") $(has "$DONE" 'Nothing was changed."}')"
+sg --enable --mode same-host --domain gw.example.org --image "$IMG" --no-redirect-queries --redirect-queries "$RQ" --yes
+check "script: --no-redirect-queries and --redirect-queries (plain) exit 1, say not both and Nothing was changed." "1 yes yes" \
+    "${RC} $(has "${ERR}${OUT}" "or --no-redirect-queries, not both") $(has "${ERR}${OUT}" "Nothing was changed.")"
+check "script: --redirect-queries and --no-redirect-queries leave the tree unchanged" "$before" "$(snap)"
+sg --json --enable --mode same-host --domain gw.example.org --image "$IMG" --no-redirect-queries --yes
+check "script: --enable --no-redirect-queries --yes --json exits 0 with one done line, JSON only" "0 1 0" "${RC} ${NDONE} $(nonjson)"
+check "script: --no-redirect-queries (--json): a warn event carries the warning" yes \
+    "$(has "$(grep '^{"event":"warn"' "$T/so")" "\"msg\":\"The worker gateway answers JSON-RPC from anyone on the internet at https://gw.example.org/, through this host's Caddy. ${NOQ_WARN} There is no auth")"
+check "script: --no-redirect-queries (--json): the done line has redirect_queries null, the rest as contract 3.2" \
+    "$NOQ_SHAPE" "$(jshape "$DONE")"
+check "script: --no-redirect-queries (--json): the done line, the values" "[\"gateway:enabled\",\"gateway:caddy\"] true null 0" \
+    "$(jval applied "$DONE") $(jval installed "$DONE") $(jval redirect_queries "$DONE") $(jval issues "$DONE")"
+check "script: --no-redirect-queries: the unit has no --redirect-queries" \
+    "$(want_unit same-host caddy "$IMG" "$ARGS_SH_CADDY_NOQ")" "$(cat "$(UNIT_P)")"
+sg --enable --mode same-host --domain gw.example.org --image "$IMG" --no-redirect-queries --yes
+check "script: plain --enable --no-redirect-queries --yes exits 0 and prints the warning" "0 yes" \
+    "${RC} $(has "${OUT}${ERR}" "$NOQ_WARN")"
+sg --json --status
+check "script: --status --json with no query endpoint exits 0 with one done line" "0 1" "${RC} ${NDONE}"
+check "script: --status --json with no query endpoint: redirect_queries null, the rest as contract 3.2" \
+    "$NOQ_SHAPE" "$(jshape "$DONE")"
+check "script: --status --json with no query endpoint: installed, redirect_queries null, no issue" "true null 0" \
+    "$(jval installed "$DONE") $(jval redirect_queries "$DONE") $(jval issues "$DONE")"
+# The controls: with --redirect-queries the summary says where every other call
+# goes, never the warning, and redirect_queries is the URL.
+sg --json --enable --mode same-host --domain gw.example.org --image "$IMG" --redirect-queries "$RQ"
+check "script, control: --enable --redirect-queries (--json) exits 0, its warn event names the URL" "0 yes" \
+    "${RC} $(has "$(grep '^{"event":"warn"' "$T/so")" "every other call is proxied to ${RQ}.")"
+check_lacks "script, control: --enable --redirect-queries (--json) has no no-redirect warning" "No query is redirected" "$(cat "$T/so")"
+check "script, control: --enable --redirect-queries (--json): redirect_queries is the URL" "\"${RQ}\"" "$(jval redirect_queries "$DONE")"
+sg --enable --mode same-host --domain gw.example.org --image "$IMG" --redirect-queries "$RQ" --yes
+check "script, control: plain --enable --redirect-queries --yes exits 0 and names the URL" "0 yes" \
+    "${RC} $(has "${OUT}${ERR}" "every other call is proxied to ${RQ}.")"
+check_lacks "script, control: plain --enable --redirect-queries has no no-redirect warning" "No query is redirected" "${OUT}${ERR}"
+# The inputs come from the command line only: GW_IN_NO_REDIRECT=1 in the
+# environment does not turn a run with --redirect-queries into "not both".
+sg GW_IN_NO_REDIRECT=1 -- --json --enable --mode same-host --domain gw.example.org --image "$IMG" --redirect-queries "$RQ"
+check "script: GW_IN_NO_REDIRECT=1 in the environment does not reach the run" "0 \"${RQ}\"" \
+    "${RC} $(jval redirect_queries "$DONE")"
+sg --json --remove
+check "script: --remove after the --no-redirect-queries cases" "0 1 false" "${RC} ${NDONE} $(jval installed "$DONE")"
+
 # A host without a node: --network is required; front none; exit 3; exit 143.
 host "$SA"
 sg --json --enable --mode standalone --upstream 10.0.0.12 --front none --image "$IMG" --redirect-queries "$RQ"
@@ -969,6 +1279,18 @@ check "script: the older-library done line carries error" "event:str ok:bool err
 check "script: the older-library done line names update-scripts.sh" yes "$(has "$DONE" "update-scripts.sh")"
 sg SGT_OLDLIB=1 -- --status
 check "script: an older library without --json exits 2 and names update-scripts.sh" "2 yes" "${RC} $(has "${ERR}${OUT}" "update-scripts.sh")"
+check "script: the older library (SGT_OLDLIB=1) lacks gw_refresh and gw_status, not gw_routing_text" "yes no" \
+    "$(has "${ERR}${OUT}" "(it lacks gw_refresh, gw_status)") $(has "${ERR}${OUT}" "gw_routing_text")"
+# A library that has everything but gw_routing_text (what --enable now prints).
+before="$(snap)"
+sg SGT_OLDLIB=routing -- --json --enable --mode standalone --upstream 10.0.0.12 --front none --image "$IMG" --no-redirect-queries --network devnet
+check "script: a library without gw_routing_text exits 2 with one done line" "2 1" "${RC} ${NDONE}"
+check "script: ... the done line names gw_routing_text alone and update-scripts.sh" "yes yes" \
+    "$(has "$DONE" "lib/gateway.sh is older than this script (it lacks gw_routing_text)") $(has "$DONE" "update-scripts.sh")"
+sg SGT_OLDLIB=routing -- --enable --mode standalone --upstream 10.0.0.12 --front none --image "$IMG" --no-redirect-queries --network devnet --yes
+check "script: a library without gw_routing_text (plain) exits 2, names it and update-scripts.sh" "2 yes yes" \
+    "${RC} $(has "${ERR}${OUT}" "lib/gateway.sh is older than this script (it lacks gw_routing_text)") $(has "${ERR}${OUT}" "update-scripts.sh")"
+check "script: a library without gw_routing_text changes nothing" "$before" "$(snap)"
 : > "$T/selfkill"
 sg --json --enable --mode standalone --upstream 10.0.0.12 --front none --image "$IMG" --redirect-queries "$RQ" --network devnet --listen-port 8701
 rm -f "$T/selfkill"
@@ -1096,22 +1418,12 @@ GW_IN_IMAGE=""
 # shellcheck disable=SC2034  # read by lib/gateway.sh
 GW_TESTNET_IMAGE_PIN="" GW_TESTNET_PIN_RELEASE=""
 
-# The mainnet placeholder: until telcoin-network publishes a mainnet release, a
-# final testnet release's image stands in as the mainnet pin, taken only while
-# TN_MAINNET_ENABLED is 0. A release candidate never stands in.
-gw_remove quiet
-# shellcheck disable=SC2034  # read by lib/gateway.sh
-GW_MAINNET_IMAGE_PIN="$PIMG" GW_MAINNET_PIN_RELEASE="$PREL_T"
-rc=0; _gw_pin_ok mainnet "$PIMG" "$PREL_T" || rc=$?
-check_rc "placeholder: a mainnet pin from a final testnet release passes _gw_pin_ok while mainnet is off" 0 "$rc"
-rc=0; _gw_pin_ok mainnet "$PIMG" "${PREL_T}-rc1" || rc=$?
-check "placeholder: a testnet release candidate never stands in for mainnet" "1 yes" \
-    "${rc} $(has "$GW_ERR" "'${PREL_T}-rc1', is not a mainnet release tag")"
-
 # The query URL's chain (_gw_redirect_chain_check). query ID: the chain id the
 # query URL ($RQ) answers ("" = no answer), and a new run for the warning that
-# is said once a run. QW is that warning, QREFUSE the refusal once mainnet is
-# enabled; reads counts the requests to the query URL since logs_reset.
+# is said once a run. QREFUSE is the refusal of this scripts release, which
+# enables mainnet; QW the warning of a release that does not (the copy with
+# TN_MAINNET_ENABLED=0 below). reads counts the requests to the query URL since
+# logs_reset.
 query() { _GW_REDIRECT_WARNED=0; rm -f "$T/query-chain-id"; if [[ -n "${1:-}" ]]; then printf '%s\n' "$1" > "$T/query-chain-id"; fi; }
 QW="The query URL ${RQ} (--redirect-queries) did not answer eth_chainId with chain 731 (mainnet). Going on only because this scripts release does not enable mainnet yet. The scripts release that enables mainnet refuses setup-gateway.sh --enable and --refresh until that URL answers chain 731."
 QREFUSE="--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet"
@@ -1136,81 +1448,170 @@ for qnet in testnet devnet; do
 done
 # shellcheck disable=SC2034  # read by lib/gateway.sh
 GW_TESTNET_IMAGE_PIN="" GW_TESTNET_PIN_RELEASE=""
+# Mainnet: the mainnet pin PIMG from the mainnet release PREL_M.
+# shellcheck disable=SC2034  # read by lib/gateway.sh
+GW_MAINNET_IMAGE_PIN="$PIMG" GW_MAINNET_PIN_RELEASE="$PREL_M"
 chain 0x2db
 gin MODE=standalone NETWORK=mainnet UPSTREAM=10.0.0.12 DOMAIN=gw.example.org IMAGE=
-# While mainnet is not enabled, a query URL on another chain, or one that does
-# not answer, is a warning and the gateway goes on. setup-gateway.sh --enable
-# validates twice (before consent, then under the lock), as here.
-query 0x7e1
-: > "$T/say.log"
-rc=0; gw_validate_inputs quiet || rc=$?
-rc2=0; gw_enable quiet || rc2=$?
-check "query URL, mainnet off: another chain is no refusal, and the gateway is enabled with the placeholder pin" "0 0 yes" \
-    "${rc} ${rc2} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
-check "query URL, mainnet off: another chain is a warning that names the URL, chain 731 and the release that refuses, once for two validations" \
-    "warn ${QW}" "$(grep -F 'The query URL' "$T/say.log")"
-gw_remove quiet
-query ""
-: > "$T/say.log"
-rc=0; gw_enable quiet || rc=$?
-check "query URL, mainnet off: a query URL that does not answer is no refusal either" "0 yes" \
-    "${rc} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
-check "query URL, mainnet off: ... and gives the same warning" "warn ${QW}" "$(grep -F 'The query URL' "$T/say.log")"
-gw_remove quiet
+# A query URL on another chain, or one that does not answer, is refused before
+# anything on the host changes.
+for qcase in "another chain:0x7e1" "no answer:"; do
+    query "${qcase#*:}"
+    before="$(snap)"
+    logs_reset
+    : > "$T/say.log"
+    rc=0; gw_enable quiet || rc=$?
+    check "query URL, ${qcase%%:*}: --enable is refused with the read RPC message" "1 ${QREFUSE}" "${rc} ${GW_ERR}"
+    check "query URL, ${qcase%%:*}: ... after one request, and the host is unchanged" "1 $before  0" \
+        "$(reads) $(snap) $(sys_changes) $(docker_runs)"
+    check_lacks "query URL, ${qcase%%:*}: ... with no warning" "The query URL" "$(cat "$T/say.log")"
+done
 query 0x2db
 : > "$T/say.log"
 rc=0; gw_enable quiet || rc=$?
-check "placeholder: mainnet without --image enables with the placeholder pin" "0 yes" \
+check "query URL: chain 731 passes, and the gateway is enabled with the mainnet pin" "0 yes" \
     "${rc} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
-check_lacks "query URL: a query URL on chain 731 gives no warning" "The query URL" "$(cat "$T/say.log")"
-# A refresh that moves to a new pin with the query URL on another chain.
+check_lacks "query URL: ... with no warning" "The query URL" "$(cat "$T/say.log")"
+# A refresh that would move to a new pin. --refresh takes no --redirect-queries:
+# the URL it asks is the stored one.
 # shellcheck disable=SC2034  # read by lib/gateway.sh
 GW_MAINNET_IMAGE_PIN="$PIMG2"
-# --refresh takes no --redirect-queries: the URL it asks is the stored one.
 GW_IN_REDIRECT=""
 query 0x7e1
+before="$(snap)"
+logs_reset
+rc=0; gw_refresh quiet || rc=$?
+check "query URL: --refresh with another chain is refused before it moves to a new pin" "1 ${QREFUSE}" "${rc} ${GW_ERR}"
+check "query URL: ... and the gateway runs unchanged" "$before  0" "$(snap) $(sys_changes) $(docker_runs)"
+query 0x2db
 : > "$T/say.log"
 rc=0; gw_refresh quiet || rc=$?
-check "query URL, mainnet off: --refresh with another chain goes on to the new pin" "0 refreshed yes" \
+check "query URL: --refresh with chain 731 moves to the new pin" "0 refreshed yes" \
     "${rc} ${GW_APPLIED} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG2} ")"
-check "query URL, mainnet off: ... and gives the warning once" "warn ${QW}" "$(grep -F 'The query URL' "$T/say.log")"
+check_lacks "query URL: ... with no warning" "The query URL" "$(cat "$T/say.log")"
 # shellcheck disable=SC2034  # read by lib/gateway.sh
 GW_MAINNET_IMAGE_PIN="$PIMG"
-query 0x2db
+gw_remove quiet
+# With no query endpoint (--no-redirect-queries) there is no URL to ask: a
+# mainnet --enable and --refresh ask nothing and are not refused, whatever the
+# query URL would answer.
+query 0x7e1
+gin MODE=standalone NETWORK=mainnet UPSTREAM=10.0.0.12 DOMAIN=gw.example.org IMAGE= NO_REDIRECT=1 REDIRECT=
+logs_reset
 : > "$T/say.log"
-rc=0; gw_refresh quiet || rc=$?
-check "query URL: --refresh back to the placeholder pin with chain 731" "0 refreshed yes" \
-    "${rc} ${GW_APPLIED} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
-check_lacks "query URL: ... gives no warning" "The query URL" "$(cat "$T/say.log")"
-GW_IN_REDIRECT="$RQ"
-: > "$T/say.log"
-rc=0; gw_status quiet || rc=$?
-check_rc "placeholder: status counts no issue" 0 "$rc"
-check "placeholder: status says once that the image is the testnet release's placeholder" 1 \
-    "$(grep -c -F "log The worker-gateway image is a placeholder: ${PIMG} is the image of the testnet release ${PREL_T}," "$T/say.log")"
-GW_MAINNET_PIN_RELEASE="$PREL_M"
-: > "$T/say.log"
-rc=0; gw_status quiet || rc=$?
-check "placeholder: with a mainnet release recorded, status has no placeholder line" "0 0" \
-    "${rc} $(grep -c placeholder "$T/say.log")"
+rc=0; gw_enable quiet || rc=$?
+rc2=0; gw_refresh quiet || rc2=$?
+check "no query endpoint, mainnet: --enable and --refresh go on and ask no query URL" "0 0 0" "${rc} ${rc2} $(reads)"
+check "no query endpoint, mainnet: the gateway runs the mainnet pin" yes "$(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
+check_lacks "no query endpoint, mainnet: ... and nothing is said of a query URL" "The query URL" "$(cat "$T/say.log")"
+gw_remove quiet
+# shellcheck disable=SC2034  # read by lib/gateway.sh
+GW_IN_NO_REDIRECT="" GW_IN_REDIRECT="$RQ"
 
 # setup-gateway.sh --enable on mainnet with the pins it ships: a query URL on
-# another chain gives the warning once, and the exit status and last line of a
-# run where it answers chain 731.
+# another chain is refused with the script's exit status and done line, and
+# one on chain 731 enables.
 QSG="--enable --mode standalone --upstream 10.0.0.12 --network mainnet --domain gw.example.org --redirect-queries ${RQ}"
-gw_remove quiet
-query 0x2db
+query 0x7e1
+before="$(snap)"
 # shellcheck disable=SC2086  # QSG is a word list
 sg --json $QSG
-QDONE="$DONE"
+check "script, another chain (--json): exits 1 with one done line, the read RPC refusal" \
+    "1 1 {\"event\":\"done\",\"ok\":false,\"msg\":\"${QREFUSE}. Nothing was changed.\"}" "${RC} ${NDONE} ${DONE}"
+check_lacks "script, another chain: ... with no warning" "The query URL" "$OUT"
+# shellcheck disable=SC2086
+sg $QSG --yes
+check "script, another chain (plain): exits 1, no done line, the read RPC refusal" "1 0" "${RC} ${NDONE}"
+check_has "script, another chain: ... says the refusal" "  [ERROR] ${QREFUSE}. Nothing was changed." "${OUT}"$'\n'"${ERR}"
+check "script, another chain: the refusals leave the tree unchanged" "$before" "$(snap)"
+query 0x2db
+# shellcheck disable=SC2086
+sg --json $QSG
 check "script, query URL on chain 731: --enable (--json) exits 0 with an ok done line" "0 1 true" "${RC} ${NDONE} $(jval ok "$DONE")"
 check_lacks "script, query URL on chain 731: ... and no warning" "The query URL" "$OUT"
 gw_remove quiet
 query 0x7e1
+sg --json --enable --mode standalone --upstream 10.0.0.12 --network mainnet --domain gw.example.org --no-redirect-queries
+check "script, no query endpoint on mainnet (--json): exits 0 with an ok done line, redirect_queries null" "0 1 true null" \
+    "${RC} ${NDONE} $(jval ok "$DONE") $(jval redirect_queries "$DONE")"
+gw_remove quiet
+
+# $T/off is a copy of lib/ with TN_MAINNET_ENABLED=0, standing for a scripts
+# release that does not enable mainnet: there a query URL on another chain, or
+# one that does not answer, is a warning said once a run, and the gateway goes
+# on. Each case runs in a child bash, as this shell has the library loaded.
+mkdir -p "$T/off"
+cp -R "$TN_TEST_REPO/lib" "$T/off/lib"
+sed 's/^readonly TN_MAINNET_ENABLED=1$/readonly TN_MAINNET_ENABLED=0/' "$TN_TEST_REPO/lib/common.sh" > "$T/off/lib/common.sh"
+check "switch 0: the copy sets TN_MAINNET_ENABLED=0" yes \
+    "$(grep -qx 'readonly TN_MAINNET_ENABLED=0' "$T/off/lib/common.sh" && echo yes || echo no)"
+# off_gw PIN ACTION... -- in the switch-0 copy on this host: standalone mainnet,
+# upstream 10.0.0.12, query URL $RQ (none for refresh, which asks the stored
+# one), the mainnet pin PIN from PREL_M; gw_ACTION for each ACTION in one run
+# (validate_inputs, enable or refresh), then the rc of each. What they say goes
+# to say.log.
+off_gw() {
+    # shellcheck disable=SC2016
+    "$BASH" -c 'source "$1/lib/common.sh" >/dev/null 2>&1; source "$2"; set +e
+        quiet() { printf "%s %s\n" "$1" "$2" >> "$GWT_DIR/say.log"; }
+        GW_CADDY_SCRIPT="$GWT_DIR/install-caddy.sh"
+        GW_MAINNET_IMAGE_PIN="$3" GW_MAINNET_PIN_RELEASE="$4"
+        GW_IN_MODE=standalone GW_IN_NETWORK=mainnet GW_IN_UPSTREAM=10.0.0.12
+        GW_IN_DOMAIN=gw.example.org GW_IN_REDIRECT="$5"
+        shift 5
+        out=""
+        for a in "$@"; do
+            [ "$a" != refresh ] || GW_IN_REDIRECT=""
+            rc=0; "gw_$a" quiet || rc=$?
+            out="${out}${out:+ }${rc}"
+        done
+        printf "%s\n" "$out"' _ "$T/off" "$T/standins.sh" "$1" "$PREL_M" "$RQ" "${@:2}" 2>/dev/null
+}
+# setup-gateway.sh --enable validates twice (before consent, then under the
+# lock), as here.
+chain 0x2db
+query 0x7e1
+: > "$T/say.log"
+OUT="$(off_gw "$PIMG" validate_inputs enable)"
+check "switch 0: another chain is no refusal, and the gateway is enabled with the mainnet pin" "0 0 yes" \
+    "${OUT} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
+check "switch 0: another chain is a warning that names the URL, chain 731 and the release that refuses, once for two validations" \
+    "warn ${QW}" "$(grep -F 'The query URL' "$T/say.log")"
+gw_remove quiet
+query ""
+: > "$T/say.log"
+OUT="$(off_gw "$PIMG" enable)"
+check "switch 0: a query URL that does not answer is no refusal either" "0 yes" \
+    "${OUT} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
+check "switch 0: ... and gives the same warning" "warn ${QW}" "$(grep -F 'The query URL' "$T/say.log")"
+query 0x7e1
+: > "$T/say.log"
+OUT="$(off_gw "$PIMG2" refresh)"
+check "switch 0: --refresh with another chain goes on to the new pin" "0 yes" \
+    "${OUT} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG2} ")"
+check "switch 0: ... and gives the warning once" "warn ${QW}" "$(grep -F 'The query URL' "$T/say.log")"
+gw_remove quiet
+# setup-gateway.sh beside the switch-0 copy ($T/sgoff): a query URL on another
+# chain gives the warning once, and the exit status and last line of a run
+# where it answers chain 731.
+mkdir -p "$T/sgoff/lib"
+cp "$TN_TEST_REPO/setup-gateway.sh" "$T/install-caddy.sh" "$T/sgoff/"
+{
+    printf 'source %q\n' "$T/off/lib/common.sh"
+    printf 'source %q\n' "$T/standins.sh"
+} > "$T/sgoff/lib/common.sh"
+SGS="$T/sgoff/setup-gateway.sh"
+query 0x2db
 # shellcheck disable=SC2086
 sg --json $QSG
-check "script, mainnet off: another chain (--json) gives the exit status and done line of a chain 731 run" "0 ${QDONE}" "${RC} ${DONE}"
-check "script, mainnet off: ... and the warning once, as a warn event" "{\"event\":\"warn\",\"msg\":\"${QW}\"}" \
+QDONE="$DONE"
+check "script, switch 0, chain 731: --enable (--json) exits 0 with an ok done line" "0 1 true" "${RC} ${NDONE} $(jval ok "$DONE")"
+gw_remove quiet
+query 0x7e1
+# shellcheck disable=SC2086
+sg --json $QSG
+check "script, switch 0: another chain (--json) gives the exit status and done line of a chain 731 run" "0 ${QDONE}" "${RC} ${DONE}"
+check "script, switch 0: ... and the warning once, as a warn event" "{\"event\":\"warn\",\"msg\":\"${QW}\"}" \
     "$(grep -F 'The query URL' "$T/so")"
 gw_remove quiet
 query 0x2db
@@ -1221,103 +1622,9 @@ gw_remove quiet
 query 0x7e1
 # shellcheck disable=SC2086
 sg $QSG --yes
-check "script, mainnet off: another chain (plain) gives the exit status and last line of a chain 731 run" "0 ${QLAST}" \
+check "script, switch 0: another chain (plain) gives the exit status and last line of a chain 731 run" "0 ${QLAST}" \
     "${RC} $(tail -n 1 "$T/so")"
-check "script, mainnet off: ... and the warning once" "  [WARN] ${QW}" "$(grep -F 'The query URL' <<< "${OUT}"$'\n'"${ERR}")"
-
-# $T/on is a copy of lib/ with TN_MAINNET_ENABLED=1, standing for the launch
-# release; each case runs in a child bash, as this shell has the library loaded.
-mkdir -p "$T/on"
-cp -R "$TN_TEST_REPO/lib" "$T/on/lib"
-sed 's/^readonly TN_MAINNET_ENABLED=0$/readonly TN_MAINNET_ENABLED=1/' "$TN_TEST_REPO/lib/common.sh" > "$T/on/lib/common.sh"
-check "placeholder: the launch copy sets TN_MAINNET_ENABLED=1" yes \
-    "$(grep -qx 'readonly TN_MAINNET_ENABLED=1' "$T/on/lib/common.sh" && echo yes || echo no)"
-# on_pin PIN RELEASE -- gw_image_allowed PIN mainnet, the mainnet pin PIN from
-# RELEASE, in the launch copy: "RC GW_ERR".
-on_pin() {
-    # shellcheck disable=SC2016
-    "$BASH" -c 'source "$1/lib/common.sh" >/dev/null 2>&1; set +e
-        GW_MAINNET_IMAGE_PIN="$2" GW_MAINNET_PIN_RELEASE="$3"
-        rc=0; gw_image_allowed "$2" mainnet || rc=$?
-        printf "%s %s\n" "$rc" "$GW_ERR"' _ "$T/on" "$1" "$2" 2>/dev/null
-}
-OUT="$(on_pin "$PIMG" "$PREL_T")"
-check "placeholder, mainnet enabled: the placeholder pin is refused" \
-    "1 this scripts release's mainnet worker-gateway pin cannot be used: the release recorded beside the pin, '${PREL_T}', is a testnet release, a placeholder taken only while mainnet is not enabled (TN_MAINNET_ENABLED), and this scripts release enables mainnet: the pin must be bumped to a mainnet release; a corrected scripts release is needed (update-scripts.sh)" \
-    "$OUT"
-check "placeholder, mainnet enabled: a pin from a mainnet release is taken" "0 " "$(on_pin "$PIMG" "$PREL_M")"
-OUT="$(on_pin "$PIMG" "${PREL_T}-rc1")"
-check "placeholder, mainnet enabled: a testnet release candidate is still refused" "1 yes" \
-    "${OUT%% *} $(has "$OUT" "is not a mainnet release tag")"
-
-# The query URL's chain once mainnet is enabled. The launch copy refuses the
-# placeholder pin before the chain check, so these cases pin PIMG (or PIN) from
-# the mainnet release PREL_M.
-# on_gw ACTION [PIN] -- gw_ACTION (enable or refresh) in the launch copy on this
-# host: standalone mainnet, upstream 10.0.0.12, query URL $RQ; "RC GW_ERR", and
-# what it says goes to say.log.
-on_gw() {
-    # shellcheck disable=SC2016
-    "$BASH" -c 'source "$1/lib/common.sh" >/dev/null 2>&1; source "$2"; set +e
-        quiet() { printf "%s %s\n" "$1" "$2" >> "$GWT_DIR/say.log"; }
-        GW_CADDY_SCRIPT="$GWT_DIR/install-caddy.sh"
-        GW_MAINNET_IMAGE_PIN="$4" GW_MAINNET_PIN_RELEASE="$5"
-        GW_IN_MODE=standalone GW_IN_NETWORK=mainnet GW_IN_UPSTREAM=10.0.0.12
-        GW_IN_DOMAIN=gw.example.org GW_IN_REDIRECT="$6"
-        [ "$3" != refresh ] || GW_IN_REDIRECT=""
-        rc=0; "gw_$3" quiet || rc=$?
-        printf "%s %s\n" "$rc" "$GW_ERR"' _ "$T/on" "$T/standins.sh" "$1" "${2:-$PIMG}" "$PREL_M" "$RQ" 2>/dev/null
-}
-gw_remove quiet
-chain 0x2db
-for qcase in "another chain:0x7e1" "no answer:"; do
-    query "${qcase#*:}"
-    before="$(snap)"
-    logs_reset
-    : > "$T/say.log"
-    OUT="$(on_gw enable)"
-    check "query URL, mainnet enabled, ${qcase%%:*}: --enable is refused with the read RPC message" "1 ${QREFUSE}" "$OUT"
-    check "query URL, mainnet enabled, ${qcase%%:*}: ... after one request, and the host is unchanged" "1 $before  0" \
-        "$(reads) $(snap) $(sys_changes) $(docker_runs)"
-    check_lacks "query URL, mainnet enabled, ${qcase%%:*}: ... with no warning" "The query URL" "$(cat "$T/say.log")"
-done
-query 0x2db
-: > "$T/say.log"
-OUT="$(on_gw enable)"
-check "query URL, mainnet enabled: chain 731 passes, and the gateway is enabled with the mainnet pin" "0  yes" \
-    "${OUT} $(has "$(cat "$(UNIT_P)")" "--stop-timeout 60 ${PIMG} ")"
-check_lacks "query URL, mainnet enabled: ... with no warning" "The query URL" "$(cat "$T/say.log")"
-query 0x7e1
-before="$(snap)"
-logs_reset
-OUT="$(on_gw refresh "$PIMG2")"
-check "query URL, mainnet enabled: --refresh with another chain is refused before it moves to a new pin" "1 ${QREFUSE}" "$OUT"
-check "query URL, mainnet enabled: ... and the gateway runs unchanged" "$before  0" "$(snap) $(sys_changes) $(docker_runs)"
-# setup-gateway.sh in the launch copy ($T/sgon), the mainnet pin PIMG from PREL_M.
-mkdir -p "$T/sgon/lib"
-cp "$TN_TEST_REPO/setup-gateway.sh" "$T/install-caddy.sh" "$T/sgon/"
-{
-    printf 'source %q\n' "$T/on/lib/common.sh"
-    printf 'source %q\n' "$T/standins.sh"
-    printf 'GW_MAINNET_IMAGE_PIN=%q GW_MAINNET_PIN_RELEASE=%q\n' "$PIMG" "$PREL_M"
-} > "$T/sgon/lib/common.sh"
-SGS="$T/sgon/setup-gateway.sh"
-gw_remove quiet
-before="$(snap)"
-# shellcheck disable=SC2086
-sg --json $QSG
-check "script, mainnet enabled: another chain (--json) exits 1 with one done line, the read RPC refusal" \
-    "1 1 {\"event\":\"done\",\"ok\":false,\"msg\":\"${QREFUSE}. Nothing was changed.\"}" "${RC} ${NDONE} ${DONE}"
-check_lacks "script, mainnet enabled: ... with no warning" "The query URL" "$OUT"
-# shellcheck disable=SC2086
-sg $QSG --yes
-check "script, mainnet enabled: another chain (plain) exits 1, no done line, the read RPC refusal" "1 0" "${RC} ${NDONE}"
-check_has "script, mainnet enabled: ... says the refusal" "  [ERROR] ${QREFUSE}. Nothing was changed." "${OUT}"$'\n'"${ERR}"
-check "script, mainnet enabled: the refusals leave the tree unchanged" "$before" "$(snap)"
-query 0x2db
-# shellcheck disable=SC2086
-sg --json $QSG
-check "script, mainnet enabled: chain 731 (--json) exits 0 with an ok done line" "0 1 true" "${RC} ${NDONE} $(jval ok "$DONE")"
+check "script, switch 0: ... and the warning once" "  [WARN] ${QW}" "$(grep -F 'The query URL' <<< "${OUT}"$'\n'"${ERR}")"
 SGS="$T/sg/setup-gateway.sh"
 query ""
 # shellcheck disable=SC2034  # read by lib/gateway.sh

@@ -7,9 +7,9 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
-### Terraform deployment, the mainnet worker-gateway placeholder pin and the gateway checks, November 2026 -- check-node 2.2.2, lib/gateway 2.3.0
+### Terraform deployment, the gateway checks and a mainnet gateway's query URL check, December 2026 -- check-node 2.4.0, firewall-setup 2.4.0, lib/gateway 2.5.0
 Not yet in a scripts release; part of the pending note
-[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). `terraform/` builds a validator host
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `terraform/` builds a validator host
 and a worker-gateway host in one private network on AWS, Google Cloud or Azure
 ([terraform/README.md](terraform/README.md)). The validator's first boot mounts the data disk and
 installs the scripts, the operator runs key generation by hand from the printed `next_steps`, so
@@ -23,22 +23,197 @@ makes the operator `ubuntu`, the user who owns the scripts, in a bash shell; the
 step ends a shell that is not bash before it asks for the passphrase at the prompt
 `Key passphrase (not shown):`. "Back up the keys" in `terraform/README.md` has a copy recipe for
 each cloud, since OPERATOR.md section 2.5's `scp` does not reach these hosts by default. Both hosts
-need this release from the installer and stop at their `scripts-release` step until it is
-published. `terraform/` is not shipped to hosts. Until telcoin-network publishes a mainnet release,
-`lib/gateway.sh` pins the testnet release's gateway image (`v0.18.0-adiri`) for mainnet as a
-placeholder, taken only while `TN_MAINNET_ENABLED` is 0, so a mainnet gateway can be set up before
-genesis; `tools/check-gateway-pin.sh` refuses the placeholder and an empty mainnet pin once the
-flag is 1. On mainnet, `setup-gateway.sh --enable` and `--refresh` ask the `--redirect-queries` URL
-for `eth_chainId`; an answer other than chain 731, or none, is a warning while `TN_MAINNET_ENABLED`
-is 0 (before genesis no URL answers 731) and a refusal once a release enables mainnet.
-check-node checks a Caddy-fronted gateway host's `/ready`, DNS, certificate and `ufw`, takes a
-mainnet validator's `--healthcheck` as its gateway's readiness port when `GATEWAY_UPSTREAM` is
-set, counts an advertisement other than the gateway's `https` URL behind a mainnet gateway as an
-issue, and warns a staked mainnet validator whose admission mode is not closed.
+need `scripts-v2.3.0` or newer from the installer and stop at their `scripts-release` step on an
+older release. `terraform/` is not shipped to hosts. On mainnet, `setup-gateway.sh --enable` and
+`--refresh` ask the `--redirect-queries` URL for `eth_chainId` and refuse the run unless it answers
+chain 731; with `--no-redirect-queries` there is no URL to ask. check-node checks a Caddy-fronted
+gateway host's `/ready`, DNS, certificate and `ufw`, takes a mainnet validator's `--healthcheck` as
+its gateway's readiness port when `GATEWAY_UPSTREAM` is set, counts an advertisement other than the
+gateway's `https` URL behind a mainnet gateway as an issue, and warns a staked mainnet validator
+whose admission mode is not closed. `firewall-setup.sh --p2p-committee auto` exits 1 instead of 0
+when the installed `tn-p2p-allow-sync` is not the pin at its end, it records the checkout it ran
+from in `/var/lib/telcoin-p2p-committee/checkout` so the commands a timer run prints name that
+checkout, and an operator's `off` with the mode off already makes the host baseline again when the
+runner or the engine copy went.
+
+### Mainnet switched on with the pins of telcoin-network v1.0.0, December 2026 -- lib/common 2.2.12, lib/gateway 2.4.1, Node Manager UI 2.1.5
+Part of `scripts-v2.3.0`; see
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). `lib/common.sh` pins the mainnet chain
+configs of telcoin-network `v1.0.0`, the first mainnet release: `MAINNET_CHAIN_CONFIGS_TAG` is
+`v1.0.0`, the three `MAINNET_*_SHA256` pins hold one sha256 each, of the mainnet `genesis.yaml`,
+`committee.yaml` and `parameters.yaml` in `chain-configs/mainnet` at that tag,
+`MAINNET_BOOTSTRAP_SERVERS_SHA256` holds that of `bootstrap_servers.yaml` there, and
+`MIN_SOURCE_VERSION_MAINNET` is `1.0.0`. `lib/gateway.sh` pins the mainnet worker-gateway image of
+that release, `GW_MAINNET_IMAGE_PIN`
+`ghcr.io/telcoin-association/tn-worker-gateway@sha256:0acca824b63816ca0bef75a34a0d840765211202f559b1990bfa2e8af240610a`
+with `GW_MAINNET_PIN_RELEASE` `v1.0.0`; `tools/check-gateway-pin.sh` passes for both pins.
+The switch is flipped in all three places, `TN_MAINNET_ENABLED=1` in `lib/common.sh`,
+`TN_MAINNET_ENABLED = True` in `ui/server.py` and `SETUP_MAINNET_ENABLED = true` in
+`ui/static/index.html`, so option 2 of the network menu, `--json --network mainnet` and the UI's
+setup wizard set up mainnet, and finalize, the interactive install, the worker gateway and the Node
+Manager UI are no longer refused there. A mainnet keygen is an ordinary keygen with every install
+method; `TN_MAINNET_KEYGEN_ENABLED` matters only while `TN_MAINNET_ENABLED` is 0. Setup, finalize
+and edit-config's menu 13 fetch the mainnet chain configs at `v1.0.0` and check them against the
+pins, a mainnet node given no `--bootstrap-peers` map gets the pinned `bootstrap_servers.yaml`, a
+mainnet release install checks the release's chain-config lines against the pins, a mainnet Docker
+install or image change is no longer refused for want of pins, and a mainnet ref older than
+`v1.0.0` is refused. The binary of the `v1.0.0` release tarball passes `tn_release_version_ok` for
+mainnet `v1.0.0`, and the image
+`ghcr.io/telcoin-association/tn-mainnet@sha256:e9999772de1280988db1720ec9731aaa03a8af19b75ab8459fc20daecdb0a1f4`
+passes `tn_docker_image_network_ok mainnet`. Hosts on `scripts-v2.2.0` keep mainnet off, with no
+mainnet pins, until they take `scripts-v2.3.0`.
+
+### Restart safety in update-node and an alert on a failed start, December 2026 -- update-node 2.2.0, lib/common 2.2.11, lib/alerts 2.1.1, lib/tn-heartbeat 2.2.1
+Part of `scripts-v2.3.0`; see
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). update-node.sh no longer leaves the node
+stopped when its run ends between the stop of the node unit and its start (this repository's #96).
+It ignores a terminal hang-up (SIGHUP, a dropped SSH session) in that window, so the run completes.
+When the run still ends there (TERM, INT, an internal failure), the EXIT trap puts the previous
+binary and launch files back from the backups the run took, reloads systemd, starts the unit and
+prints
+`<unit> was stopped by this run, which ended before starting it again (rc N); it is started again on the previous files. The pending update is kept: run sudo ./update-node.sh again to apply it.`
+(an `error` event before `done` with `--json`). When the previous binary cannot be put back, the
+unit stays stopped and the error ends with the manual recovery
+(`... could not be put back, so it stays stopped. Recover manually: ...`). After the first start of
+a one-way update (the storage migration marker) nothing is put back and the new release's files are
+started. The pending update is kept either way.
+With no version marker, the new `installed_binary_version` runs the installed binary with
+`--version` (20 s at most where `timeout` exists), and update-node logs
+`No version marker is recorded; the installed binary reports vX.Y.Z.` A running release that is
+still unknown is refused on mainnet, for binary and Docker installs, with a message that ends
+`Nothing was changed.` and a line that says how to record the release; `--allow-downgrade` does not
+lift it, and testnet and devnet keep the warning. The new `apply_recheck` runs the floor check and
+the downgrade check again first in every apply path, before any backup, epoch wait or stop, so a
+testnet downgrade prepared with `--allow-downgrade` needs the flag again at apply.
+Both node unit forms carry `OnFailure=telcoin-heartbeat.service` after `StartLimitBurst=5`, so a
+start-limit hit starts the alerts add-on's heartbeat run at once, and the pushed reason names the
+unit's result, for example `service telcoin inactive (failed, result start-limit-hit)`; without the
+add-on systemd logs one `Failed to enqueue OnFailure= job` line per failure. A derived or default
+epoch margin gets a stop-and-start allowance, `TN_EPOCH_STOP_ALLOWANCE` (180 s by default, 0 turns
+it off): the 6-hour epoch gives 480 s (was 300), a 12-hour epoch 780 and a 7-day epoch 1080, and a
+`TN_EPOCH_MARGIN` you set gets none. The source apply paths back up the launch files before the
+epoch wait and the stop.
+
+### Health and stake verdicts follow what the tools found, December 2026 -- check-node 2.3.0, prepare-stake 2.1.0, lib/tn-heartbeat 2.2.0
+Part of `scripts-v2.3.0`; see
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). `check-node.sh` now counts as issues a
+network comparison that did not run (a reference RPC on another chain or a failed probe, unless
+`--no-network`), more than 5 service restarts, a local RPC that is `DOWN` or has `eth_chainId`
+`DISABLED`, and a consensus tip older than the stale threshold. A reference RPC that serves
+another chain is refused with an error; until mainnet launches `https://rpc.telcoin.network`
+serves chain 2017, so a mainnet run needs `--network-rpc <mainnet RPC>` or `--no-network`. The
+full check exits 1 when it found issues and 0 when it found none, where it exited with 0 whatever
+it found; `--audit` keeps its exit status. The new `--json` sends the report to stderr and prints
+one JSON object on stdout at the end, with `verdict` `healthy`, `catching-up`, `issues` or
+`aborted`. `prepare-stake.sh` takes `--network <testnet|mainnet|devnet>`: with neither the flag
+nor a `NETWORK` record it exits 1, where it took testnet; a flag that differs from the record
+exits 1, and a host recorded for mainnet refuses another network. `--rotate-address` reads the
+registry of the recorded network. It compares the local node's `eth_chainId` with the network's
+(another chain exits 2; a silent local RPC is a warning). A `stake()` simulation that did not run
+ends `Not ready: the simulation did not run` with exit 3, where it warned and ended `Ready to
+stake`; the new `--skip-simulation` skips it with a warning. Its JSON adds `local_chain_id`, and
+`simulation` can be `skipped`. `lib/tn-heartbeat.sh` adds ` (consensus check unavailable)` to an
+up reason, and to the webhook's `mode`, when the RPC answers but `tn_nodeMode` or
+`tn_latestConsensusHeader` is missing or unreadable; down reasons and the state file do not
+change (this repository's #95).
+
+### Worker gateway with no query endpoint, December 2026 -- setup-gateway 2.4.0, lib/gateway 2.4.0
+Part of `scripts-v2.3.0`; see
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). `setup-gateway.sh --enable` needed
+`--redirect-queries <url>`. The new `--no-redirect-queries` (no value, every network) enables a
+gateway with no query endpoint, for a gateway host that cannot reach one, such as the gateway of a
+validator that sits behind a firewall and takes bridge transactions. The gateway then forwards
+every call to the worker, reads included; it refuses methods that start with `tn_`, `debug_`,
+`trace_` or `admin_` with `403` (`-32011`), and while the worker is not ready every call gets
+`503` (`-32000`), not only submissions. The enable takes the flag or the URL: with both, or with
+neither, it refuses. The summary it prints before it asks, with `--yes` too and as a `warn` event
+with `--json`, warns `No query is redirected (--no-redirect-queries): ...`, and so does every
+`--refresh` that goes through. `gateway.meta` keeps the `REDIRECT_QUERIES=` line with an empty
+value (no new key; `GATEWAY_META_VERSION` stays 1), the unit passes no `--redirect-queries` and no
+`--denied-method-prefixes` (the gateway's default applies), `--status` says
+`for every call (no query redirect)` and `--status --json` gives `"redirect_queries":null`. The
+new `gw_routing_text` gives the summary's routing line and the warning, and `gateway_require_lib`
+lists it. To go back, run `--enable` again with `--redirect-queries <url>` and the full set of
+options. With `--redirect-queries` the argument line is byte for byte what it was, so an installed
+gateway keeps its unit and `--refresh` does not restart it.
+
+### Finalize checks what keygen left and waits for the node, November 2026 -- setup-node 2.1.8, install-ui 2.1.1, telcoin-ui 2.1.4
+Part of `scripts-v2.3.0`; see
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). A `--json --phase=finalize` checks what
+keygen left before it writes the configuration (this repository's #91). The new
+`finalize_network_check` refuses a `--network` other than the `NETWORK` keygen recorded, right
+after the root check; before, only a mainnet record refused another network. The new
+`finalize_keys_ready` requires `node-keys/bls.kw` and `node-info.yaml` in the data directory,
+decrypts the stored passphrase and has the release's `keytool verify` open the BLS key with it. A
+credential that does not decrypt on the host, a passphrase that does not open the key and a keytool
+that cannot run are refused before anything is written; a release with no `keytool verify` is
+logged and not refused. The passphrase stays in an unexported shell variable, never on a command
+line or in a message. On mainnet, finalize holds an existing binary to the build-feature rule of
+the mainnet keygen (`check_binary_mainnet`) and refuses a plaintext passphrase file, given with
+`--passphrase-method stdin` or recorded as `PASSPHRASE_METHOD=stdin`; finalize stays refused on
+mainnet until a release enables it. The new `finalize_chain_configs` gets the pinned chain configs
+before the configuration is written, or takes `--genesis-dir <dir>` and fetches nothing, and the
+non-interactive refusal for missing files names the files, the directory and `--genesis-dir`. After
+the start, the new `setup_confirm_started` polls every 3 seconds, up to `TN_CRED_HEALTH_SECS`
+(default 300), until the unit is active and `eth_chainId` answers on `127.0.0.1`; a unit that
+stops, or no answer in that time, fails the run with `... did not hold after the start (...)`, so
+`"ok":true` now means the node runs and read its key. Interactive setup keeps its 3-second check.
+The Node Manager UI's finalize request takes an optional `genesis_dir` (an absolute path, no `..`),
+which the server passes to the helper as `TN_SETUP_GENESIS_DIR` and the helper to finalize as
+`--genesis-dir`; install-ui adds the variable to the sudoers `env_keep` list.
+
+### Serial check in install.sh and release gates in the publish workflows, November 2026 -- update-scripts 2.2.2, install.sh, publish-installer.yml, publish-aws-templates.yml
+Part of `scripts-v2.3.0`; see
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). After it verifies a release,
+`install.sh` compares its serial with the installed record, `~/telcoin-node-scripts/MANIFEST`: a
+newer serial installs, the same serial with the same manifest installs again, and an older serial,
+the same serial with a different manifest (the message then names support@telcoin.org) or a record
+without a readable serial is refused with a message that names both releases and serials, says
+`Nothing was changed.` and names `--allow-older`. `--allow-older` (or `TN_ALLOW_OLDER=1`) turns the
+refusal into a warning; with no installed record the installer prints a line that says so and
+installs. `update-scripts.sh` 2.2.2 warns in `check_serial` when there is no installed `MANIFEST`
+to compare with, where it passed without a word; the serial rule is unchanged.
+`publish-installer.yml` now checks that a key of `lib/release-keys` signed the tag (new
+`tools/check-release-tag.sh TAG`, which builds a private keyring from `lib/release-keys/*.asc` and
+runs `git verify-tag --raw`), runs `tools/release-scripts.sh --check --tag TAG --require-fresh`,
+which refuses an expired release, and builds the site with the new `tools/assemble-site.sh`. That
+script reads the `MANIFEST` the live site serves and refuses a serial lower than the live one, or
+equal to it with a different manifest; a re-run of the same release passes, and when the site has
+no `MANIFEST` yet it reads the tag from the live `install.sh` and takes that tag's serial from git.
+The site holds the installer at `/` and `/install.sh`, the release record at `/MANIFEST` and
+`/MANIFEST.asc`, and `/<tag>/install.sh`, `/<tag>/MANIFEST` and `/<tag>/MANIFEST.asc` for the
+published release and every earlier signed release on main. `publish-aws-templates.yml` runs the
+same tag and release checks before cfn-lint and uploads with `--if-none-match '*'`, so a published
+`templates/<tag>/node.yaml` is never overwritten; such a run fails and says so
+(this repository's #94).
+
+### Mainnet flip ties and the mainnet bootstrap-servers pin, November 2026 -- lib/common 2.2.9
+Part of `scripts-v2.3.0`.
+`MAINNET_BOOTSTRAP_SERVERS_SHA256` joins the mainnet pins in `lib/common.sh`, empty until the
+genesis ceremony, and `tn_bootstrap_servers_pin mainnet` mirrors testnet's arm.
+`tn_chain_configs_from_tag` now refuses a tag that carries
+`chain-configs/<network>/bootstrap_servers.yaml` while the network pins nothing for it, on every
+network: before, the guard never fired on mainnet, so a mainnet install from a tag with the file
+got no peers map and the node dialed no one. `ui/test_mainnet_flag.py` ties the flip constants to
+the flag: with `TN_MAINNET_ENABLED=1` it fails while `MAINNET_CHAIN_CONFIGS_TAG`, the three
+`MAINNET_*_SHA256` pins, `MAINNET_BOOTSTRAP_SERVERS_SHA256`, `MIN_SOURCE_VERSION_MAINNET` or
+`GW_MAINNET_IMAGE_PIN` with `GW_MAINNET_PIN_RELEASE` is empty (presence only;
+`tools/check-gateway-pin.sh` checks the gateway pin against the signed release).
+`tools/tests/release_fetch_test.sh` runs `tn_release_version_ok` on the node's own `--version`
+form, whose `Build Features: ` line is always printed and empty on a feature-free build (this
+repository's #93).
+
+### The chain-data step of remove-node keeps the node keys, November 2026 -- remove-node 2.2.2
+Part of `scripts-v2.3.0`.
+`remove-node.sh`'s `Remove chain data?` prompt (a yes under `TN_ASSUME_YES=true` too) and
+`--json --scope data` remove everything in the data directory except `node-keys/`, which stays
+for the key step: the typed `DELETE`, or `--scope keys`, which shreds the keys and then removes
+the data directory. Before, the chain-data step shredded the keys and removed the whole
+directory, so a yes to a prompt that named only the chain data took a validator's key (this
+repository's #92).
 
 ### --p2p-committee auto follows the ConsensusRegistry, November 2026 -- firewall-setup 2.3.0, remove-node 2.2.1, update-scripts 2.2.1
-Not yet in a scripts release; part of the pending note
-[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
+Part of `scripts-v2.3.0`.
 `firewall-setup.sh --p2p-committee auto` reads the validator's status from the ConsensusRegistry
 (`node_stake_status` on the `VALIDATOR_ADDRESS` of `.node-meta`, through the local RPC) and runs
 `on` (PendingActivation, Active, PendingExit) or `off` (every other status, and no ConsensusNFT)
@@ -47,25 +222,16 @@ release keys under `/usr/local/libexec/telcoin/tn-p2p-committee-engine`, the run
 `/usr/local/libexec/telcoin/tn-p2p-committee-auto` and `telcoin-p2p-committee.timer`, which runs
 the runner as root five minutes after boot and every thirty minutes. The runner checks one rule
 over the copy (root-owned, no group or world write bit, no symlink, up to `/`) and runs the copy's
-`firewall-setup.sh --p2p-committee tick`, which reconciles and records as `auto` does and never
-installs the copy, the runner or the units; the timer never runs the checkout. A status that
-cannot be read leaves the mode as it is and exits 1. A tick that wants `on` while
-`tn-p2p-allow-sync` is at a version other than the copy's pin changes nothing and exits 1
-(`tool-mismatch` in the record); a tick that wants `off` still runs it, and with no tool installed
-the tick's `on` installs the pin. `auto` exits 1 instead of 0 when the installed tool is not the
-pin at its end, with one error line that names both versions. It records the checkout it ran from
-in `/var/lib/telcoin-p2p-committee/checkout`, so the commands a timer run prints name that
-checkout, or `~/telcoin-node-scripts` without a usable record (a path with a character other than
-ASCII letters, digits and `. _ / @ + -` is not recorded, and `auto` says so). An operator's `off`
-removes the timer, the service, the runner, the copy and `/var/lib/telcoin-p2p-committee`, also
-with the mode off already, and then makes the host baseline again when the runner or the copy
-went. `status` ends with an `Auto:` line from the record in that directory's `last` and, with the
-timer installed, an `Engine:` line on the copy; remove-node removes the units, the runner, the
-copy and that directory with the last node, and update-scripts prints the `auto` line when the
-script or a `lib/` file changed under an installed timer (this repository's #85).
+`firewall-setup.sh --p2p-committee tick`, which reconciles and records and never installs; the
+checkout is never run as root. A status that cannot be read changes nothing and exits 1; a tick
+that finds `tn-p2p-allow-sync` at a version other than the pin changes nothing and exits 1. `off`
+removes the timer and the copy, `status` ends with `Auto:` and `Engine:` lines from the record in
+`/var/lib/telcoin-p2p-committee/last` and the copy, remove-node removes the units, the runner,
+the copy and that directory with the last node, and update-scripts prints the `auto` line when
+the script or a `lib/` file changed under an installed timer (this repository's #85).
 
 ### Default RPC name for a mainnet validator's worker gateway, November 2026 -- setup-node 2.1.7, install-caddy 2.2.2, edit-config 2.2.4, check-node 2.2.2, lib/common 2.2.8
-Not yet in a scripts release; part of the pending note
+Part of `scripts-v2.3.0`; see
 [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). A mainnet keygen given no RPC URL
 writes the node's default name, `https://v<label>.telcoin.network/` (`<label>` the first five
 characters of the `bls_public_key` in `node-info.yaml`, lowercased, from the new
@@ -91,7 +257,7 @@ mainnet, `rpc-advertise` on a host with no node service yet writes the record wi
 the name does not answer; testnet and devnet refuse as before.
 
 ### Worker gateway submission reservation on, November 2026 -- setup-gateway 2.3.0, lib/gateway 2.3.0
-Not yet in a scripts release.
+Part of `scripts-v2.3.0`; see [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
 `setup-gateway.sh --rate-limit-submissions N` sets the submissions a second the worker gateway
 keeps for single `eth_sendRawTransaction` calls out of its global bucket of 3000 requests a
 second; the default is 300 (burst 600), and `0` turns the reservation off. The gateway binary
