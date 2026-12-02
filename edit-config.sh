@@ -112,7 +112,7 @@
 #                                     beyond Open and differs only in the
 #                                     status the node reports. Needs node
 #                                     release 0.17.0 or later.
-#   trusted_nodes=<path>|none         the trusted hubs, with an admission mode
+#   trusted_nodes=<path>|default|none your trusted hubs, with an admission mode
 #                                     set: an absolute path to a YAML map keyed
 #                                     by BLS public key, each entry the hub's
 #                                     primary {network_address, network_key}
@@ -125,10 +125,23 @@
 #                                     The node has no check for this map, so
 #                                     its shape is checked here and a node
 #                                     that does not come back healthy is
-#                                     rolled back. Installed as
+#                                     rolled back. Your map is kept as
+#                                     /etc/telcoin/trusted-nodes.local.yaml.
+#                                     In mode closed the nodes the network
+#                                     publishes (trusted_nodes.yaml and
+#                                     bootstrap_servers.yaml of its pinned
+#                                     chain configs) are added to yours. The
+#                                     merged map, without this node's own
+#                                     key, is installed as
 #                                     /etc/telcoin/trusted-nodes.yaml and
 #                                     written into network-config under
-#                                     trusted_nodes; none removes both.
+#                                     trusted_nodes. An admission edit, a
+#                                     bootstrap_peers edit with a mode set and
+#                                     the chain-config refresh of the menu
+#                                     merge it again. default drops your map
+#                                     and keeps the published nodes; none
+#                                     trusts no node at all and removes both
+#                                     maps.
 #   gateway_upstream=<IPv4>[,<IPv4>...]|off
 #                                     worker gateways on the hosts listed
 #                                     reach this node's RPC and health check:
@@ -181,6 +194,8 @@ if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/d
         tn_docker_resolve_ref tn_docker_network_ok _tn_guard_network tn_docker_image_network_ok \
         tn_network_config_render tn_node_supports_admission tn_committee_peers_check tn_gateway_from_rules_ok \
         tn_trusted_nodes_shape_ok tn_map_addr_check tn_trusted_nodes_node_check tn_local_worker_count \
+        tn_trusted_nodes_merge tn_genesis_authority tn_privileged_peers_check tn_committee_peers_pin \
+        tn_chain_config_extra_pin tn_chain_config_extra_check tn_chain_config_extras_check \
         tn_chain_configs_tag tn_chain_configs_dir tn_chain_configs_from_tag \
         _tn_chain_configs_clone tn_chain_config_pin tn_chain_config_pin_ok _tn_chain_configs_dest_ok \
         _tn_chain_configs_clone_target _tn_chain_configs_in_place >/dev/null; then
@@ -300,10 +315,26 @@ EDIT_ROLLED_BACK=""
 
 # Output of edit_launch_spec: the runner spec of the node command.
 EDIT_SPEC=""
-# Output of edit_admission_recorded: ADMISSION_MODE and TRUSTED_NODES_FILE as
-# .node-meta records them (empty when absent).
+# Output of edit_admission_recorded, as .node-meta records them (empty when
+# absent): ADMISSION_MODE; the operator's trusted nodes map, TRUSTED_NODES_LOCAL_FILE
+# (the copy <config dir>/trusted-nodes.local.yaml, none, or empty for no entries of
+# the operator's); whether that came from TRUSTED_NODES_FILE instead, on a host set
+# up by an older release, which has no TRUSTED_NODES_LOCAL_FILE (EDIT_ADM_LEGACY);
+# and the trusted nodes map the node runs with, TRUSTED_NODES_FILE (the installed
+# map or empty), which edit_trusted_merge sets when it installs one.
 EDIT_ADM_MODE=""
+EDIT_ADM_LOCAL=""
+EDIT_ADM_LEGACY=false
 EDIT_ADM_TRUSTED=""
+# True once menu 13 has copied the chain configs (refresh_chain_configs), until the
+# next edit starts (edit_reset_backups): apply_changes and edit_committee_resync then
+# treat the edit as a refresh, whose copied files have no backup, whatever backups
+# the trusted nodes merge recorded beside them, and edit_backup leaves it no longer
+# pending (EDIT_PENDING), so a stop before the restart puts none of it back.
+EDIT_CC_REFRESHED=false
+# Output of edit_only_meta_changed: the records an edit changed when the node reads
+# none of them, for the message.
+EDIT_RECORDS_CHANGED=""
 
 # =============================================================================
 # HELPERS
@@ -829,13 +860,15 @@ menu_lock() {
     return 1
 }
 
-# edit_reset_backups -- start a new edit with no files recorded.
+# edit_reset_backups -- start a new edit with no files recorded, and not a
+# chain-config refresh (EDIT_CC_REFRESHED).
 edit_reset_backups() {
     EDIT_BK_FILES=()
     EDIT_BK_COPIES=()
     EDIT_BK_SUMS=()
     EDIT_BK_MODES=()
     EDIT_PENDING=false
+    EDIT_CC_REFRESHED=false
 }
 
 # edit_in_data_dir FILE -- rc 0 when FILE lies inside the node's data dir,
@@ -918,7 +951,9 @@ edit_restore_one() {
 # the copy, its sha256 and FILE's mode and group for edit_restore_backups. A
 # FILE that does not exist yet is recorded as new, so the restore removes it.
 # A symlink is refused. From here until the restart is issued the edit is
-# pending (EDIT_PENDING). rc 1, with an error reported, when the copy fails.
+# pending (EDIT_PENDING), unless it is a chain-config refresh whose files are
+# already copied (EDIT_CC_REFRESHED). rc 1, with an error reported, when the copy
+# fails.
 edit_backup() {
     local file="$1" i copy sum mg out
     i=0
@@ -944,7 +979,8 @@ edit_backup() {
     EDIT_BK_COPIES+=("$copy")
     EDIT_BK_SUMS+=("$sum")
     EDIT_BK_MODES+=("$mg")
-    EDIT_PENDING=true
+    # A refresh whose chain configs are copied is never put back (refresh_chain_configs).
+    [[ "$EDIT_CC_REFRESHED" == true ]] || EDIT_PENDING=true
     return 0
 }
 
@@ -972,22 +1008,41 @@ edit_any_changed() {
     return 1
 }
 
-# edit_only_meta_changed -- rc 0 when .node-meta changed and no other recorded
-# file did. .node-meta is the record these scripts keep and the node never
-# reads, so such an edit is in place without a restart (an admission edit that
-# finds the node already set that way and only fills in a key setup-node
-# writes).
+# edit_only_meta_changed -- rc 0 when .node-meta, the operator's copy of the
+# trusted nodes map (<config dir>/trusted-nodes.local.yaml) or both changed and
+# no other recorded file did. Both are records these scripts keep and the node
+# never reads (it runs with the map merged from the copy, trusted-nodes.yaml,
+# through network-config), so such an edit is in place without a restart: an
+# admission edit that finds the node already set that way and only fills in a
+# key setup-node writes, or the first edit on a host set up by an older release,
+# which keeps the map the node already runs with as the copy and records it.
+# EDIT_RECORDS_CHANGED then names them for the message ("record in .node-meta",
+# "records in .node-meta and trusted-nodes.local.yaml").
 edit_only_meta_changed() {
-    local i=0 meta rc=1
+    local i=0 meta copy m=false c=false
+    EDIT_RECORDS_CHANGED=""
     meta="$(node_meta_path 2>/dev/null)" || return 1
+    copy="$(tn_resolve_config_dir)/trusted-nodes.local.yaml"
     while [[ "$i" -lt "${#EDIT_BK_FILES[@]}" ]]; do
         if edit_bk_changed "$i"; then
-            [[ "${EDIT_BK_FILES[$i]}" == "$meta" ]] || return 1
-            rc=0
+            case "${EDIT_BK_FILES[$i]}" in
+                "$meta") m=true ;;
+                "$copy") c=true ;;
+                *) return 1 ;;
+            esac
         fi
         i=$((i + 1))
     done
-    return "$rc"
+    if [[ "$m" == true && "$c" == true ]]; then
+        EDIT_RECORDS_CHANGED="records in .node-meta and ${copy##*/}"
+    elif [[ "$c" == true ]]; then
+        EDIT_RECORDS_CHANGED="record in ${copy##*/}"
+    elif [[ "$m" == true ]]; then
+        EDIT_RECORDS_CHANGED="record in .node-meta"
+    else
+        return 1
+    fi
+    return 0
 }
 
 # edit_restore_backups -- undo the current edit: put back every file
@@ -1074,9 +1129,10 @@ edit_baseline_refresh() {
 # edit_committee_resync -- after an edit the restarted node runs with: bring the
 # P2P committee allowlist in step with it when the edit changed one of its inputs
 # (node.env, which holds the P2P listener addresses, or bootstrap-peers.yaml or
-# trusted-nodes.yaml, which feed its floor) or recorded no backup (the
-# chain-config refresh, which replaces the genesis committee.yaml that feeds the
-# floor too), and P2P_COMMITTEE is on in .node-meta.
+# trusted-nodes.yaml, which feed its floor) or was the chain-config refresh, which
+# replaces the genesis committee.yaml that feeds the floor too (EDIT_CC_REFRESHED,
+# whatever its trusted nodes merge recorded, or an edit that recorded no backup at
+# all), and P2P_COMMITTEE is on in .node-meta.
 # The sync is firewall-setup.sh --p2p-committee sync, run once this run has
 # released the update lock, because that run takes the lock itself. A no-op while
 # P2P_COMMITTEE is off. A failure is a warning, before the done event, naming the
@@ -1085,7 +1141,7 @@ edit_baseline_refresh() {
 # fails.
 edit_committee_resync() {
     local f mode rc=0 hit=false
-    [[ ${#EDIT_BK_FILES[@]} -gt 0 ]] || hit=true
+    [[ ${#EDIT_BK_FILES[@]} -gt 0 && "$EDIT_CC_REFRESHED" != true ]] || hit=true
     for f in ${EDIT_BK_FILES[@]+"${EDIT_BK_FILES[@]}"}; do
         case "${f##*/}" in
             node.env|bootstrap-peers.yaml|trusted-nodes.yaml) hit=true ;;
@@ -1458,32 +1514,47 @@ set_state_export() {
 # <data dir>/network-config (admission, trusted_nodes, committee_peers); no flag
 # carries them. tn_network_config_render writes the three together, so each edit
 # below renders the whole set again from what .node-meta records (ADMISSION_MODE,
-# TRUSTED_NODES_FILE) and the bootstrap peers map the node command loads.
-# network-config and .node-meta are recorded with edit_backup before they
-# change: a node that does not come back healthy, a refused restart or a stopped
-# run puts both back byte for byte, network-config read and written by the
-# service user (edit_backup_copy, edit_restore_one).
+# TRUSTED_NODES_LOCAL_FILE) and the bootstrap peers map the node command loads.
+# The trusted nodes map it writes is merged first (edit_trusted_merge), as setup-node
+# merges it: the operator's map, kept as <config dir>/trusted-nodes.local.yaml, and in
+# mode closed the nodes the network publishes. network-config, both maps and
+# .node-meta are recorded with edit_backup before they change: a node that does not
+# come back healthy, a refused restart or a stopped run puts them back byte for
+# byte, network-config read and written by the service user (edit_backup_copy,
+# edit_restore_one).
 
-# edit_admission_recorded -- set EDIT_ADM_MODE and EDIT_ADM_TRUSTED to
-# ADMISSION_MODE and TRUSTED_NODES_FILE in .node-meta, as setup-node writes them
-# (empty when absent). rc 1, reported, when either is set more than once.
+# edit_admission_recorded -- set EDIT_ADM_MODE, EDIT_ADM_LOCAL, EDIT_ADM_LEGACY and
+# EDIT_ADM_TRUSTED from ADMISSION_MODE, TRUSTED_NODES_LOCAL_FILE and TRUSTED_NODES_FILE
+# in .node-meta, as setup-node writes them (empty when absent). A host set up by an
+# older release has no TRUSTED_NODES_LOCAL_FILE: there TRUSTED_NODES_FILE named the
+# operator's map as it was installed, so it is the operator's map (EDIT_ADM_LEGACY
+# true), which edit_trusted_merge keeps as the copy before it merges. rc 1, reported,
+# when a key is set more than once.
 edit_admission_recorded() {
     local key v rc
     EDIT_ADM_MODE=""
+    EDIT_ADM_LOCAL=""
+    EDIT_ADM_LEGACY=false
     EDIT_ADM_TRUSTED=""
-    for key in ADMISSION_MODE TRUSTED_NODES_FILE; do
+    for key in ADMISSION_MODE TRUSTED_NODES_LOCAL_FILE TRUSTED_NODES_FILE; do
         rc=0
         v="$(meta_get "$key" 2>/dev/null)" || rc=$?
         if [[ $rc -eq 2 ]]; then
             edit_error "${key} is set more than once in .node-meta; remove the extra lines first"
             return 1
         fi
-        [[ $rc -eq 0 ]] || v=""
-        if [[ "$key" == ADMISSION_MODE ]]; then
-            EDIT_ADM_MODE="$v"
-        else
-            EDIT_ADM_TRUSTED="$v"
+        if [[ $rc -ne 0 ]]; then
+            [[ "$key" != TRUSTED_NODES_LOCAL_FILE ]] || EDIT_ADM_LEGACY=true
+            v=""
         fi
+        case "$key" in
+            ADMISSION_MODE) EDIT_ADM_MODE="$v" ;;
+            TRUSTED_NODES_LOCAL_FILE) EDIT_ADM_LOCAL="$v" ;;
+            *)
+                EDIT_ADM_TRUSTED="$v"
+                [[ "$EDIT_ADM_LEGACY" != true ]] || EDIT_ADM_LOCAL="$v"
+                ;;
+        esac
     done
     return 0
 }
@@ -1550,9 +1621,11 @@ edit_admission_release_ok() {
 # installed bootstrap peers map when the node command loads one and it lists every
 # validator of the data dir's genesis committee.yaml (tn_committee_peers_check: a
 # node whose committee_peers misses one does not start at epoch 0), else none; a
-# map left out is warned about and stays installed and on the launch line. The
-# file is recorded with edit_backup first. The renderer leaves the file as it was
-# when it refuses or fails, and its reason becomes the edit's error.
+# map left out is warned about (said in one ordinary line instead when it is the
+# network's pinned bootstrap_servers.yaml, edit_peers_servers) and stays installed
+# and on the launch line. The file is recorded with edit_backup first. The renderer
+# leaves the file as it was when it refuses or fails, and its reason becomes the
+# edit's error.
 edit_admission_render() {
     local mode="$1" trusted="$2" committee=none dd nc out line reason="" rc=0 msg=""
     dd="$(detect_data_dir)" || dd=""
@@ -1566,7 +1639,13 @@ edit_admission_render() {
         committee="$(tn_resolve_config_dir)/bootstrap-peers.yaml"
     fi
     if [[ "$committee" != none ]] && ! msg="$(tn_committee_peers_check "$dd" "$committee")"; then
-        edit_warn "$msg"
+        # The published bootstrap servers lack the genesis validators by design: that
+        # is the map of every node outside the genesis committee, said in one line.
+        if edit_peers_servers; then
+            edit_log "committee_peers is not written: the bootstrap peers are the published bootstrap servers, not the genesis validators."
+        else
+            edit_warn "$msg"
+        fi
         committee=none
     fi
     edit_backup "$nc" || return 1
@@ -1611,51 +1690,318 @@ edit_admission_meta() {
     return 0
 }
 
-# edit_admission_record MODE TRUSTED -- record ADMISSION_MODE=MODE and
-# TRUSTED_NODES_FILE=TRUSTED (edit_admission_meta), both keys, as setup-node
-# writes them.
+# edit_admission_record MODE LOCAL TRUSTED -- record ADMISSION_MODE=MODE,
+# TRUSTED_NODES_LOCAL_FILE=LOCAL and TRUSTED_NODES_FILE=TRUSTED
+# (edit_admission_meta), all three keys, as setup-node writes them.
 edit_admission_record() {
     edit_admission_meta ADMISSION_MODE "$1" || return 1
-    edit_admission_meta TRUSTED_NODES_FILE "$2"
+    edit_admission_meta TRUSTED_NODES_LOCAL_FILE "$2" || return 1
+    edit_admission_meta TRUSTED_NODES_FILE "$3"
+}
+
+# edit_remove FILE -- remove FILE, recorded with edit_backup first, when it exists.
+# rc 1, reported, when it cannot be.
+edit_remove() {
+    [[ -e "$1" || -L "$1" ]] || return 0
+    edit_backup "$1" || return 1
+    if ! rm -f -- "$1"; then
+        edit_error "could not remove ${1}"
+        return 1
+    fi
+    return 0
+}
+
+# edit_peers_committee NETWORK -- rc 0 when the node command loads the installed
+# bootstrap peers map (<config dir>/bootstrap-peers.yaml) and that map is NETWORK's
+# pinned committee_peers.yaml (its sha256 is tn_committee_peers_pin's), whichever run
+# installed it: the genesis validators' peer map a genesis validator dials at start.
+edit_peers_committee() {
+    local pin got
+    pin="$(tn_committee_peers_pin "${1:-}" 2>/dev/null)" || pin=""
+    [[ -n "$pin" ]] || return 1
+    tn_launch_flag_get "$TARGET_LAUNCH_FILE" --bootstrap-peers >/dev/null 2>&1 || return 1
+    got="$(sha256sum < "$(tn_resolve_config_dir)/bootstrap-peers.yaml" 2>/dev/null)" || got=""
+    [[ "${got%% *}" == "$pin" ]]
+}
+
+# edit_peers_servers -- rc 0 when the installed bootstrap peers map
+# (<config dir>/bootstrap-peers.yaml) is the network's pinned bootstrap_servers.yaml
+# (its sha256 is tn_chain_config_extra_pin's for that file).
+edit_peers_servers() {
+    local pin got
+    pin="$(tn_chain_config_extra_pin "$(tn_detect_network 2>/dev/null)" bootstrap_servers.yaml 2>/dev/null)" || pin=""
+    [[ -n "$pin" ]] || return 1
+    got="$(sha256sum < "$(tn_resolve_config_dir)/bootstrap-peers.yaml" 2>/dev/null)" || got=""
+    [[ "${got%% *}" == "$pin" ]]
+}
+
+# edit_trusted_keep SRC [installed] -- check the operator's trusted nodes map SRC and
+# install it as the operator's copy, <config dir>/trusted-nodes.local.yaml
+# (edit_trusted_install, on a root-only temp file), then name the copy in
+# EDIT_ADM_LOCAL. "installed" says SRC is the map the node already runs with (an
+# older host's TRUSTED_NODES_FILE): a node binary that cannot be run to check it is
+# then warned about, as the merged map's check is, instead of refusing the edit.
+# rc 1, reported, otherwise.
+edit_trusted_keep() {
+    local src="$1" copy tmp rc=0
+    copy="$(tn_resolve_config_dir)/trusted-nodes.local.yaml"
+    tmp="$(mktemp "${TMPDIR:-/tmp}/tn-trusted.XXXXXX" 2>/dev/null)" || tmp=""
+    if [[ -z "$tmp" ]]; then
+        edit_error "could not make a temp file to check ${src} in"
+        return 1
+    fi
+    EDIT_TMP="$tmp"
+    edit_trusted_install "$src" "$tmp" "$copy" "${2:-}" || rc=$?
+    rm -f -- "$tmp"
+    EDIT_TMP=""
+    [[ $rc -eq 0 ]] || return 1
+    EDIT_ADM_LOCAL="$copy"
+    EDIT_ADM_LEGACY=false
+    return 0
+}
+
+# edit_trusted_merge MODE [DIR] -- install the trusted nodes map the node runs with,
+# <config dir>/trusted-nodes.yaml, as setup-node's setup_trusted_nodes_merge does
+# (this repository's #105), for edit_admission_write to put into network-config. The
+# operator's map is EDIT_ADM_LOCAL (edit_admission_recorded): the copy, none (no
+# trusted node at all: nothing is merged and the installed map goes) or empty (no
+# entries of the operator's). On a host set up by an older release (EDIT_ADM_LEGACY)
+# the map TRUSTED_NODES_FILE names is checked and kept as the copy first
+# (edit_trusted_keep; a node binary that cannot be run to check the map the node
+# already runs with warns, as for the merged map). In mode closed, the network's
+# pinned trusted_nodes.yaml and bootstrap_servers.yaml in DIR (default
+# tn_chain_configs_dir NETWORK, where menu 13 puts them) are merged in, each
+# checked against its pin first. tn_trusted_nodes_merge
+# makes the map: the operator's entries, then the published ones they do not name,
+# never this node's own key; the bootstrap peers map is compared too when it is the
+# pinned committee_peers.yaml (edit_peers_committee), never merged. Open and grace,
+# and a network that pins neither file, get the operator's map alone, byte for byte.
+# A non-empty map is checked as the operator's is (trusted_nodes_file_ok,
+# tn_trusted_nodes_shape_ok with the workers of the data dir, then the installed
+# release EDIT_SPEC: tn_trusted_nodes_node_check) and installed root 0644 through
+# tn_write_root_file after edit_backup, unless the file already holds those bytes; an
+# empty one removes the file. Sets EDIT_ADM_TRUSTED (the map, or empty) and says what
+# went in. rc 1, reported, when the recorded copy is missing, a pinned file is missing
+# or changed in DIR (named, with menu 13 when DIR is the default), or the merge or a
+# check refuses; nothing has been written then except the copy of an older host's map,
+# which the caller's rollback puts back.
+edit_trusted_merge() {
+    local mode="$1" dir="${2:-}" hint="" net cfg dest key f tmp out msg dd rc=0 n
+    local mine=none published=none servers=none peers=none o=0 p=0 b=0 merged_from="" list="" tag
+    cfg="$(tn_resolve_config_dir)"
+    dest="${cfg}/trusted-nodes.yaml"
+    EDIT_ADM_TRUSTED=""
+    if [[ "$EDIT_ADM_LOCAL" == none ]]; then
+        edit_remove "$dest" || return 1
+        return 0
+    fi
+    net="$(tn_detect_network 2>/dev/null)" || net=""
+    if [[ -z "$dir" ]]; then
+        dir="$(tn_chain_configs_dir "$net")"
+        hint="; run menu 13 (Refresh Chain Configs) first"
+    fi
+    if [[ -n "$EDIT_ADM_LOCAL" && ! -f "$EDIT_ADM_LOCAL" ]]; then
+        key=TRUSTED_NODES_LOCAL_FILE
+        [[ "$EDIT_ADM_LEGACY" != true ]] || key=TRUSTED_NODES_FILE
+        edit_error "${key} in .node-meta names ${EDIT_ADM_LOCAL}, which is missing; set trusted_nodes to the map again, or to none, first"
+        return 1
+    fi
+    if [[ "$mode" == closed ]]; then
+        for f in trusted_nodes.yaml bootstrap_servers.yaml; do
+            [[ -n "$(tn_chain_config_extra_pin "$net" "$f" 2>/dev/null)" ]] || continue
+            if ! tn_chain_config_extra_check "$dir" "$net" "$f" edit_wait_say; then
+                edit_error "the pinned ${f} is missing or changed in ${dir}${hint}"
+                return 1
+            fi
+            if [[ "$f" == trusted_nodes.yaml ]]; then
+                published="${dir}/${f}"
+            else
+                servers="${dir}/${f}"
+            fi
+        done
+    fi
+    dd="$(detect_data_dir 2>/dev/null)" || dd=""
+    dd="${dd%/}"
+    if [[ -z "$dd" || ! -d "$dd" ]]; then
+        edit_error "cannot find the node's data dir, which holds node-info.yaml"
+        return 1
+    fi
+    edit_launch_spec || return 1
+    if [[ "$EDIT_ADM_LEGACY" == true && -n "$EDIT_ADM_LOCAL" ]]; then
+        edit_trusted_keep "$EDIT_ADM_LOCAL" installed || return 1
+    fi
+    EDIT_ADM_LEGACY=false
+    [[ -z "$EDIT_ADM_LOCAL" ]] || mine="$EDIT_ADM_LOCAL"
+    if edit_peers_committee "$net"; then
+        peers="${cfg}/bootstrap-peers.yaml"
+    fi
+    for f in "$mine" "$published" "$servers"; do
+        [[ "$f" == none ]] || merged_from="${merged_from:+${merged_from}, }${f}"
+    done
+    tmp="$(mktemp "${TMPDIR:-/tmp}/tn-trusted.XXXXXX" 2>/dev/null)" || tmp=""
+    if [[ -z "$tmp" ]]; then
+        edit_error "could not make a temp file to merge the trusted nodes map in"
+        return 1
+    fi
+    EDIT_TMP="$tmp"
+    out="$(tn_trusted_nodes_merge "$tmp" "$dd" "$mine" "$published" "$servers" "$peers" edit_wait_say)" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        rm -f -- "$tmp"
+        EDIT_TMP=""
+        out="${out%.}"
+        edit_error "${out:-the trusted nodes map could not be merged}."
+        return 1
+    fi
+    read -r o p b <<<"$out"
+    n=$(( o + p + b ))
+    # Empty: a union with no entry. A byte copy of the operator's map is never taken
+    # for empty, whatever the count: the checks below judge it.
+    if [[ ! -s "$tmp" ]]; then
+        rm -f -- "$tmp"
+        EDIT_TMP=""
+        if [[ -e "$dest" || -L "$dest" ]]; then
+            edit_remove "$dest" || return 1
+            edit_ok "Trusted nodes: none; ${dest} removed"
+        fi
+        return 0
+    fi
+    msg=""
+    if ! chmod 0644 "$tmp" 2>/dev/null || ! msg="$(trusted_nodes_file_ok "$tmp")" \
+        || ! msg="$(tn_trusted_nodes_shape_ok "$tmp" "$(tn_local_worker_count "$dd")")"; then
+        rm -f -- "$tmp"
+        EDIT_TMP=""
+        edit_error "the trusted nodes map merged from ${merged_from}: ${msg:-its temp file ${tmp} could not be made readable}; it was not installed"
+        return 1
+    fi
+    rc=0
+    msg="$(tn_trusted_nodes_node_check "$EDIT_SPEC" "$tmp")" || rc=$?
+    case "$rc" in
+        0) ;;
+        1)
+            rm -f -- "$tmp"
+            EDIT_TMP=""
+            edit_error "the node rejects the trusted nodes map merged from ${merged_from} (${msg}); it was not installed. Each network_key and network_address (its IP address and /p2p peer id) must be the node's own, as in its node-info.yaml."
+            return 1
+            ;;
+        *) edit_warn "could not check the trusted nodes map merged from ${merged_from} with the node binary (${msg}); installing it unchecked" ;;
+    esac
+    # The same bytes are not written again, so an edit that changes nothing here
+    # leaves the file as it was.
+    if [[ -L "$dest" || ! -f "$dest" ]] || ! cmp -s "$tmp" "$dest"; then
+        rc=0
+        if ! edit_backup "$dest"; then
+            rc=1
+        elif ! tn_write_root_file "$dest" 0644 < "$tmp"; then
+            edit_error "could not install ${dest}"
+            rc=1
+        fi
+        if [[ $rc -ne 0 ]]; then
+            rm -f -- "$tmp"
+            EDIT_TMP=""
+            return 1
+        fi
+    fi
+    rm -f -- "$tmp"
+    EDIT_TMP=""
+    EDIT_ADM_TRUSTED="$dest"
+    [[ "$mine" == none ]] || list="${o} from ${mine}"
+    if [[ "$published" != none ]]; then
+        if [[ "$servers" != none ]]; then
+            list="${list:+${list}, }${p} from trusted_nodes.yaml"
+        else
+            list="${list:+${list} and }${p} from trusted_nodes.yaml"
+        fi
+    fi
+    [[ "$servers" == none ]] || list="${list:+${list} and }${b} bootstrap servers"
+    if [[ "$published" != none || "$servers" != none ]]; then
+        tag="$(tn_chain_configs_tag "$net" 2>/dev/null)" || tag=""
+        [[ -z "$tag" ]] || list="${list} at ${tag}"
+    fi
+    edit_ok "Trusted nodes: ${n} installed in ${dest}: ${list}"
+    return 0
+}
+
+# edit_admission_write MODE -- after edit_trusted_merge: network-config again with
+# MODE and the merged map (edit_admission_render), the three records
+# (edit_admission_record), then the notes on a closed node
+# (edit_admission_closed_warn). rc 1, reported, when the render or a record fails.
+edit_admission_write() {
+    edit_admission_render "$1" "${EDIT_ADM_TRUSTED:-none}" || return 1
+    edit_admission_record "$1" "$EDIT_ADM_LOCAL" "$EDIT_ADM_TRUSTED" || return 1
+    edit_admission_closed_warn "$1" "${EDIT_ADM_TRUSTED:-none}"
 }
 
 # edit_admission_follow_peers -- after a bootstrap_peers edit, with an admission
-# mode recorded: write network-config again (edit_admission_render), so
-# committee_peers holds the map the node command now loads, or nothing (also when
-# that map does not list the whole genesis committee). Without
-# a mode nothing is written. A record that cannot be used refuses the edit,
-# since network-config would keep the old committee peers.
+# mode recorded: merge the trusted nodes map again (edit_trusted_merge, which compares
+# a genesis validator's committee_peers.yaml with it) and write network-config again
+# (edit_admission_write), so committee_peers holds the map the node command now
+# loads, or nothing (also when that map does not list the whole genesis committee).
+# Without a mode nothing is merged or written. A record that cannot be used refuses
+# the edit, since network-config would keep the old committee peers.
 edit_admission_follow_peers() {
-    local trusted=none
     edit_admission_recorded || return 1
     edit_recorded_mode_ok || return 1
     [[ -n "$EDIT_ADM_MODE" ]] || return 0
-    if [[ -n "$EDIT_ADM_TRUSTED" ]]; then
-        trusted="$EDIT_ADM_TRUSTED"
-    fi
-    edit_admission_render "$EDIT_ADM_MODE" "$trusted"
+    edit_trusted_merge "$EDIT_ADM_MODE" || return 1
+    edit_admission_write "$EDIT_ADM_MODE"
 }
 
-# edit_admission_closed_warn MODE TRUSTED -- on mainnet, warn when an edit leaves
-# the node in mode closed with no trusted nodes map (TRUSTED none), in the words
-# setup-node uses: it then admits only the committees and the bootstrap peers,
-# and mainnet validators are expected to run closed with their hubs. Always rc 0.
+# edit_admission_closed_warn MODE TRUSTED -- the notes on an edit that leaves the
+# node in mode closed with the trusted nodes map TRUSTED (a path, or none), as
+# setup-node gives them after its merge: the number of privileged peers when it is
+# past the node's reserve (tn_privileged_peers_check: an ordinary line, a warning
+# past the connections a swarm holds), and on mainnet, with no trusted node at all,
+# the warning that the node then admits only the committees and the bootstrap peers
+# while mainnet validators are expected to trust the published nodes. Always rc 0.
 edit_admission_closed_warn() {
-    [[ "$1" == closed && "$2" == none ]] || return 0
+    local dd msg rc=0
+    [[ "$1" == closed ]] || return 0
+    dd="$(detect_data_dir 2>/dev/null)" || dd=""
+    msg="$(tn_privileged_peers_check "${dd%/}" "$2")" || rc=$?
+    case "$rc" in
+        0) ;;
+        2) edit_warn "$msg" ;;
+        *) edit_log "$msg" ;;
+    esac
+    [[ "$2" == none ]] || return 0
     [[ "$(tn_detect_network 2>/dev/null)" == mainnet ]] || return 0
-    edit_warn "Admission closed without --trusted-nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to run --admission closed --trusted-nodes <hubs>. Set the hubs with trusted_nodes."
+    edit_warn "Admission closed with no trusted nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to trust the published trusted nodes and bootstrap servers: run with --set trusted_nodes=default, or --set trusted_nodes=<hubs>."
+    return 0
+}
+
+# edit_admission_genesis_hint -- after admission=closed: on a network that pins
+# committee_peers.yaml, a genesis validator (its bls_public_key a validator of the
+# data dir's genesis committee.yaml, tn_genesis_authority) whose node command does
+# not load that map (edit_peers_committee) is told how to dial the other validators
+# at start and have them written as committee_peers. The launch line is changed only
+# by a bootstrap_peers edit, so nothing else is. Always rc 0.
+edit_admission_genesis_hint() {
+    local net dd own
+    net="$(tn_detect_network 2>/dev/null)" || return 0
+    [[ -n "$(tn_committee_peers_pin "$net" 2>/dev/null)" ]] || return 0
+    dd="$(detect_data_dir 2>/dev/null)" || return 0
+    dd="${dd%/}"
+    own="$(tn_node_info_field "${dd}/node-info.yaml" bls_public_key 2>/dev/null)" || return 0
+    tn_genesis_authority "${dd}/genesis/committee.yaml" "$own" || return 0
+    if edit_peers_committee "$net"; then
+        return 0
+    fi
+    edit_log "This node is a genesis validator: to dial the other validators at start and write committee_peers, run edit-config.sh --set bootstrap_peers=$(tn_chain_configs_dir "$net")/committee_peers.yaml."
     return 0
 }
 
 # set_admission VALUE -- open, grace or closed (the node's Open, Grace and Closed
-# are taken too): the admission mode in network-config, with the trusted nodes
-# map .node-meta records and the bootstrap peers map written beside it again,
-# and ADMISSION_MODE in .node-meta, in lower case as setup-node writes it (with
-# TRUSTED_NODES_FILE beside it when that key is absent: edit_admission_record). The
-# installed release must read the settings (edit_admission_release_ok).
-# Mode closed with no trusted nodes map warns on mainnet (edit_admission_closed_warn).
+# are taken too): the admission mode in network-config, with the trusted nodes map
+# merged again (edit_trusted_merge: in mode closed the published nodes join the
+# operator's, in open and grace they leave) and the bootstrap peers map written
+# beside it, and ADMISSION_MODE in .node-meta, in lower case as setup-node writes it,
+# with TRUSTED_NODES_LOCAL_FILE and TRUSTED_NODES_FILE beside it
+# (edit_admission_write). The installed release must read the settings
+# (edit_admission_release_ok). Mode closed gets the notes of
+# edit_admission_closed_warn, and a genesis validator the hint of
+# edit_admission_genesis_hint.
 set_admission() {
-    local value="$1" mode trusted=none
+    local value="$1" mode
     case "$value" in
         open|Open) mode=open ;;
         grace|Grace) mode=grace ;;
@@ -1666,28 +2012,24 @@ set_admission() {
             ;;
     esac
     edit_admission_recorded || return 1
-    if [[ -n "$EDIT_ADM_TRUSTED" ]]; then
-        if [[ ! -f "$EDIT_ADM_TRUSTED" ]]; then
-            edit_error "TRUSTED_NODES_FILE in .node-meta names ${EDIT_ADM_TRUSTED}, which is missing; set trusted_nodes to the map again, or to none, first"
-            return 1
-        fi
-        trusted="$EDIT_ADM_TRUSTED"
-    fi
     edit_admission_release_ok || return 1
-    edit_admission_render "$mode" "$trusted" || return 1
-    edit_admission_record "$mode" "$EDIT_ADM_TRUSTED" || return 1
-    edit_admission_closed_warn "$mode" "$trusted"
+    edit_trusted_merge "$mode" || return 1
+    edit_admission_write "$mode" || return 1
+    [[ "$mode" != closed ]] || edit_admission_genesis_hint
+    return 0
 }
 
-# edit_trusted_install SRC TMP DEST -- copy SRC into the root-only temp file TMP,
-# check the copy (its size, then tn_trusted_nodes_shape_ok with the workers of the
-# node's data dir and tn_trusted_nodes_node_check with the installed release
+# edit_trusted_install SRC TMP DEST [installed] -- copy SRC into the root-only temp
+# file TMP, check the copy (its size, then tn_trusted_nodes_shape_ok with the workers
+# of the node's data dir and tn_trusted_nodes_node_check with the installed release
 # EDIT_SPEC, both of which setup-node runs on the operator's file too) and install it
 # as DEST, root 0644, through tn_write_root_file after edit_backup, unless DEST
 # already holds the same bytes. What is installed is what passed, and nothing is
-# written before it has. rc 1, reported, otherwise.
+# written before it has, except that with "installed" (SRC is the map the node
+# already runs with) a node check that cannot run is a warning, and the copy is
+# installed unchecked. rc 1, reported, otherwise.
 edit_trusted_install() {
-    local src="$1" tmp="$2" dest="$3" size="" msg dd rc=0
+    local src="$1" tmp="$2" dest="$3" installed="${4:-}" size="" msg dd rc=0
     if cat -- "$src" > "$tmp" 2>/dev/null; then
         size="$(wc -c < "$tmp" 2>/dev/null | tr -d '[:space:]')"
     fi
@@ -1705,6 +2047,8 @@ edit_trusted_install() {
     if [[ $rc -eq 1 ]]; then
         edit_error "the node rejects ${src} as a trusted nodes map (${msg}; the line and column count in that file). Each network_key and network_address (its IP address and /p2p peer id) must be the hub's own, as in its node-info.yaml, and no field may appear twice."
         return 1
+    elif [[ $rc -ne 0 && "$installed" == installed ]]; then
+        edit_warn "could not check ${src} with the node binary (${msg}); the node already runs with it, so it is kept as ${dest} unchecked"
     elif [[ $rc -ne 0 ]]; then
         edit_error "could not check ${src} with the node binary: ${msg}"
         return 1
@@ -1720,62 +2064,61 @@ edit_trusted_install() {
     return 0
 }
 
-# set_trusted_nodes VALUE -- an absolute path to the trusted hubs map, or none.
-# A map needs an admission mode (set_admission first) and passes the checks of a
-# peers file (trusted_nodes_file_ok) and the shape check on a root-only copy
-# (edit_trusted_install), which is installed as <config dir>/trusted-nodes.yaml.
-# network-config is then written again with it under trusted_nodes, and
-# TRUSTED_NODES_FILE in .node-meta names it. none writes network-config without
-# trusted_nodes, removes the installed map and empties TRUSTED_NODES_FILE; with
-# no mode recorded these scripts never wrote network-config, so only the map and
-# its record go. Either way .node-meta holds both admission keys afterwards
-# (edit_admission_record). none on a node in mode closed warns on mainnet
-# (edit_admission_closed_warn).
+# set_trusted_nodes VALUE -- the operator's trusted hubs: an absolute path to a map,
+# default or none. A map needs an admission mode (set_admission first) and passes
+# the checks of a peers file (trusted_nodes_file_ok) and the shape check on a
+# root-only copy (edit_trusted_install), which is kept as the operator's copy,
+# <config dir>/trusted-nodes.local.yaml, named by TRUSTED_NODES_LOCAL_FILE. default
+# needs a mode too: it removes the copy and records TRUSTED_NODES_LOCAL_FILE empty, so
+# only the nodes the network publishes are trusted (in mode closed). Either way the
+# trusted nodes map is then merged (edit_trusted_merge) into
+# <config dir>/trusted-nodes.yaml, network-config is written again with it under
+# trusted_nodes, and TRUSTED_NODES_FILE names it (edit_admission_write). none trusts no
+# node at all, the published ones included: both maps go, network-config is written
+# without trusted_nodes, TRUSTED_NODES_LOCAL_FILE is none and TRUSTED_NODES_FILE
+# empty; with no mode recorded these scripts never wrote network-config, so only the
+# maps and their records go. Either way .node-meta holds the three admission keys
+# afterwards (edit_admission_record). Mode closed gets the notes of
+# edit_admission_closed_warn.
 set_trusted_nodes() {
-    local value="$1" dest tmp msg rc=0
-    dest="$(tn_resolve_config_dir)/trusted-nodes.yaml"
-    if [[ "$value" != none && "$value" != /* ]]; then
-        edit_error "trusted_nodes takes an absolute path or none, not ${value}"
-        return 1
-    fi
+    local value="$1" cfg msg
+    cfg="$(tn_resolve_config_dir)"
+    case "$value" in
+        none|default|/*) ;;
+        *)
+            edit_error "trusted_nodes takes an absolute path, default or none, not ${value}"
+            return 1
+            ;;
+    esac
     edit_admission_recorded || return 1
     edit_recorded_mode_ok || return 1
-    if [[ "$value" == none ]]; then
-        if [[ -n "$EDIT_ADM_MODE" ]]; then
-            edit_admission_render "$EDIT_ADM_MODE" none || return 1
-        fi
-        if [[ -e "$dest" || -L "$dest" ]]; then
-            edit_backup "$dest" || return 1
-            if ! rm -f -- "$dest"; then
-                edit_error "could not remove ${dest}"
-                return 1
-            fi
-        fi
-        edit_admission_record "$EDIT_ADM_MODE" "" || return 1
-        edit_admission_closed_warn "$EDIT_ADM_MODE" none
-        return 0
-    fi
-    if [[ -z "$EDIT_ADM_MODE" ]]; then
+    if [[ "$value" != none && -z "$EDIT_ADM_MODE" ]]; then
         edit_error "trusted_nodes needs an admission mode, which goes into network-config with it: set admission to open, grace or closed first"
         return 1
     fi
-    if ! msg="$(trusted_nodes_file_ok "$value")"; then
+    if [[ "$value" == /* ]] && ! msg="$(trusted_nodes_file_ok "$value")"; then
         edit_error "${msg}."
         return 1
     fi
-    edit_admission_release_ok || return 1
-    tmp="$(mktemp "${TMPDIR:-/tmp}/tn-trusted.XXXXXX" 2>/dev/null)" || tmp=""
-    if [[ -z "$tmp" ]]; then
-        edit_error "could not make a temp file to check ${value} in"
-        return 1
+    [[ "$value" == none ]] || edit_admission_release_ok || return 1
+    EDIT_ADM_LEGACY=false
+    case "$value" in
+        none|default)
+            EDIT_ADM_LOCAL=""
+            [[ "$value" != none ]] || EDIT_ADM_LOCAL=none
+            edit_remove "${cfg}/trusted-nodes.local.yaml" || return 1
+            ;;
+        *)
+            edit_trusted_keep "$value" || return 1
+            ;;
+    esac
+    if [[ -z "$EDIT_ADM_MODE" ]]; then
+        edit_remove "${cfg}/trusted-nodes.yaml" || return 1
+        edit_admission_record "" none ""
+        return
     fi
-    EDIT_TMP="$tmp"
-    edit_trusted_install "$value" "$tmp" "$dest" || rc=$?
-    rm -f -- "$tmp"
-    EDIT_TMP=""
-    [[ $rc -eq 0 ]] || return 1
-    edit_admission_render "$EDIT_ADM_MODE" "$dest" || return 1
-    edit_admission_record "$EDIT_ADM_MODE" "$dest"
+    edit_trusted_merge "$EDIT_ADM_MODE" || return 1
+    edit_admission_write "$EDIT_ADM_MODE"
 }
 
 # params_forward_value FILE -- the value of the top-level key
@@ -2119,8 +2462,9 @@ apply_changes() {
     elif ! edit_epoch_wait; then
         # The committee check refused the restart. An edit with recorded backups
         # is put back (as --set does), so it cannot load at a later restart with
-        # no health check; one without (a chain-config refresh) stays saved.
-        if [[ ${#EDIT_BK_FILES[@]} -eq 0 ]]; then
+        # no health check; a chain-config refresh, whose copied files have no
+        # backup, stays saved, the trusted nodes map merged with it included.
+        if [[ ${#EDIT_BK_FILES[@]} -eq 0 || "$EDIT_CC_REFRESHED" == true ]]; then
             EDIT_PENDING=false
             print_info "Changes saved, not applied. Restart the node once the committee check allows it"
             print_info "(edit-config.sh menu: Restart node)."
@@ -2141,9 +2485,9 @@ apply_changes() {
             edit_committee_resync
         else
             # An edit with recorded backups is put back, as --set does, so the
-            # node is not left failing on it; one without (a chain-config
-            # refresh) has nothing to put back.
-            if [[ ${#EDIT_BK_FILES[@]} -eq 0 ]]; then
+            # node is not left failing on it; a chain-config refresh has no
+            # backup of the files it copied, so nothing of it is put back.
+            if [[ ${#EDIT_BK_FILES[@]} -eq 0 || "$EDIT_CC_REFRESHED" == true ]]; then
                 print_error "Node failed to restart. Check logs:"
             elif edit_rollback_restart; then
                 print_error "Node failed to restart with the edit, so the edit was put back and the node runs the previous configuration again. The logs say why:"
@@ -2163,7 +2507,8 @@ apply_changes() {
 # menu_apply FN VALUE LABEL -- save one edit from the menu with a field setter:
 # take the update lock, run FN VALUE, then offer the restart (apply_changes).
 # A failed setter has its partial changes put back; an edit that changed
-# nothing, or only .node-meta (edit_only_meta_changed), is not offered a restart.
+# nothing, or only records the node does not read (.node-meta, the operator's
+# copy of the trusted nodes map: edit_only_meta_changed), is not offered a restart.
 menu_apply() {
     local fn="$1" value="$2" label="$3" rc=0
     menu_lock || return 0
@@ -2187,7 +2532,7 @@ menu_apply() {
     if edit_only_meta_changed; then
         edit_drop_backups
         edit_unlock
-        print_ok "${label} is already set that way for the node; only its record in .node-meta changed, which the node does not read, so no restart is needed."
+        print_ok "${label} is already set that way for the node; only its ${EDIT_RECORDS_CHANGED} changed, which the node does not read, so no restart is needed."
         echo ""
         read -r -p "  Press Enter to return to menu..." || true
         return 0
@@ -2447,11 +2792,12 @@ show_current_config() {
     else
         fwd_txt="unknown (no ${params})"
     fi
-    # The admission mode as network-config holds it; the trusted nodes map as
-    # .node-meta records it.
-    local adm_txt trusted_txt
+    # The admission mode as network-config holds it; the trusted nodes map the
+    # node runs with and the operator's own, as .node-meta records them.
+    local adm_txt trusted_txt local_txt
     adm_txt="$(admission_mode_text)"
     trusted_txt="$(meta_get TRUSTED_NODES_FILE 2>/dev/null)" || trusted_txt=""
+    local_txt="$(edit_trusted_local_text)"
 
     # Service status
     local status
@@ -2481,6 +2827,7 @@ show_current_config() {
     printf "  %-28s %s\n" "Private forward targets:" "$fwd_txt"
     printf "  %-28s %s\n" "Admission mode:"        "$adm_txt"
     printf "  %-28s %s\n" "Trusted nodes:"         "${trusted_txt:-none}"
+    printf "  %-28s %s\n" "Your trusted nodes:"    "$local_txt"
     echo ""
     set -e  # Restore exit-on-error
 }
@@ -3534,21 +3881,48 @@ edit_admission() {
     menu_apply set_admission "$value" "Admission mode"
 }
 
+# edit_trusted_local_text -- the operator's trusted nodes map as .node-meta records
+# it, for the config display and the menu: the copy (TRUSTED_NODES_LOCAL_FILE), none
+# when there are no entries of the operator's, or the opt-out of trusted_nodes=none.
+# A host set up by an older release, which has no TRUSTED_NODES_LOCAL_FILE, shows the
+# map TRUSTED_NODES_FILE names, which was the operator's there.
+edit_trusted_local_text() {
+    local v rc=0
+    v="$(meta_get TRUSTED_NODES_LOCAL_FILE 2>/dev/null)" || rc=$?
+    case "$rc" in
+        0) ;;
+        1) v="$(meta_get TRUSTED_NODES_FILE 2>/dev/null)" || v="" ;;
+        *)
+            printf 'unknown (TRUSTED_NODES_LOCAL_FILE is set more than once in .node-meta)\n'
+            return 0
+            ;;
+    esac
+    case "$v" in
+        "") printf 'none\n' ;;
+        none) printf 'none, and not the published ones either (trusted_nodes=none)\n' ;;
+        *) printf '%s\n' "$v" ;;
+    esac
+}
+
 edit_trusted_nodes() {
     print_header "Edit Trusted Nodes"
 
-    local dest current input
-    dest="$(tn_resolve_config_dir)/trusted-nodes.yaml"
+    local cfg current input
+    cfg="$(tn_resolve_config_dir)"
     current="$(meta_get TRUSTED_NODES_FILE 2>/dev/null)" || current=""
-    print_info "Current: ${current:-none}"
+    print_info "Yours: $(edit_trusted_local_text)"
+    print_info "Installed: ${current:-none}"
     echo ""
     print_info "A trusted nodes file is a YAML map keyed by BLS public key, each entry a"
     print_info "hub's primary (network_address, network_key) and its workers, at most 64 KiB."
-    print_info "Its shape is checked, then it is installed as ${dest} and"
-    print_info "written into network-config. Set the admission mode first."
+    print_info "Its shape is checked, then it is kept as ${cfg}/trusted-nodes.local.yaml."
+    print_info "In mode closed the nodes the network publishes are added to it; the result"
+    print_info "is installed as ${cfg}/trusted-nodes.yaml and written into"
+    print_info "network-config. default drops your map and keeps the published nodes; none"
+    print_info "trusts no node at all. Set the admission mode first."
     echo ""
 
-    read -r -p "  Absolute path to the trusted nodes file, or none to remove (Enter to cancel): " input || true
+    read -r -p "  Absolute path to your trusted nodes file, default, or none (Enter to cancel): " input || true
     if [[ -z "$input" ]]; then
         print_info "Unchanged."
         echo ""
@@ -3638,14 +4012,28 @@ refresh_copy_configs() {
 # One with pins but no tag copies the checkout's files as published (no pull).
 # devnet pulls the checkout and copies its files. Before anything is copied:
 # the three files present, the pins (tn_chain_configs_check), the same chain id
-# as the node's genesis. Once the update lock is taken, every way back to the
-# menu releases it before the "Press Enter" prompt.
+# as the node's genesis, and, on a network that pins trusted_nodes.yaml or
+# bootstrap_servers.yaml, with an admission mode recorded, the trusted nodes map
+# merged again from the operator's copy and those pinned files of the copy source
+# (edit_trusted_merge), so a merge that is refused leaves the chain configs
+# unchanged; network-config and .node-meta follow the copy (edit_admission_write),
+# which brings the genesis committee.yaml committee_peers is checked against. On a
+# network that pins neither, the admission records, the launch file and
+# node-info.yaml are not read and nothing of the admission settings is written.
+# The pinned directory's extra files (tn_chain_config_extras_check) count for
+# "already holds" and for the clone offer too: a new pin for one of them alone
+# leaves the data dir's three files as they are, but changes what a closed node
+# trusts. The restart that follows treats the edit as a refresh
+# (EDIT_CC_REFRESHED): nothing is put back, neither then nor by a run stopped
+# after the copy, and the P2P committee allowlist is synced. Once the update lock
+# is taken, every way back to the menu releases it before the "Press Enter"
+# prompt.
 refresh_chain_configs() {
     print_header "Refresh Chain Configs"
 
     local source_dir="${TN_ROOT_PREFIX:-}${TN_SOURCE_DIR}"
     local node_data_dir network subdir chain_config_src node_genesis node_id src_id rc
-    local tag was_in_place current f got pin_dir clone
+    local tag was_in_place current f got pin_dir clone merge
     if ! node_data_dir="$(detect_data_dir)"; then
         print_error "Cannot tell the node's data dir: DATA_DIR is set more than once in .node-meta. Chain configs unchanged."
         echo ""
@@ -3698,6 +4086,10 @@ refresh_chain_configs() {
             got="${got%% *}"
             tn_chain_config_pin_ok "$network" "${f##*/}" "$got" || current=false
         done
+        # The extra files are read from the pinned directory (root's), not from
+        # the data dir: a closed node's trusted nodes map is merged from there.
+        tn_chain_config_extras_check "$(tn_chain_configs_dir "$network")" "$network" >/dev/null 2>&1 \
+            || current=false
         if [[ "$current" == "true" ]]; then
             print_ok "Nothing to refresh: the node's data dir already holds the ${network} chain configs this script release pins (${tag}), so ${TARGET_SERVICE} was not restarted."
             print_info "If ${TARGET_SERVICE} has not been restarted since these files were copied, use 14) Restart node."
@@ -3740,7 +4132,8 @@ refresh_chain_configs() {
     # update-node.sh fetches in the same checkout, and kept for the rest of the
     # refresh.
     if [[ -n "$tag" && ! -e "${source_dir}/.git" ]] \
-        && ! tn_chain_configs_check "$(tn_chain_configs_dir "$network")" "$network" >/dev/null 2>&1; then
+        && ! { tn_chain_configs_check "$(tn_chain_configs_dir "$network")" "$network" \
+            && tn_chain_config_extras_check "$(tn_chain_configs_dir "$network")" "$network"; } >/dev/null 2>&1; then
         pin_dir="$(tn_chain_configs_dir "$network")"
         rc=0
         _tn_chain_configs_dest_ok "$pin_dir" edit_wait_say || rc=$?
@@ -3804,6 +4197,7 @@ refresh_chain_configs() {
         # under the config dir.
         was_in_place=false
         if tn_chain_configs_check "$chain_config_src" "$network" >/dev/null 2>&1 \
+            && tn_chain_config_extras_check "$chain_config_src" "$network" >/dev/null 2>&1 \
             && _tn_chain_configs_in_place "$chain_config_src"; then
             was_in_place=true
         fi
@@ -3818,7 +4212,8 @@ refresh_chain_configs() {
                 # the pinned directory does not hold the files.
                 print_error "The pinned ${network} chain configs (${tag}) could not be installed (see above). Chain configs unchanged."
                 if [[ ! -e "${source_dir}/.git" ]] \
-                    && ! tn_chain_configs_check "$chain_config_src" "$network" >/dev/null 2>&1; then
+                    && ! { tn_chain_configs_check "$chain_config_src" "$network" \
+                        && tn_chain_config_extras_check "$chain_config_src" "$network"; } >/dev/null 2>&1; then
                     print_info "Run this again to be offered a clone of the repository at ${tag}."
                 fi
             fi
@@ -3908,12 +4303,46 @@ refresh_chain_configs() {
     fi
     print_ok "Chain id ${src_id} matches the node's genesis"
 
+    # On a network that pins trusted_nodes.yaml or bootstrap_servers.yaml, with an
+    # admission mode recorded, the trusted nodes map is merged again from the
+    # operator's copy and the published files of the copy source, as setup-node
+    # merges it, before anything is copied: a refusal (a pinned file missing or
+    # changed, a contradiction the node would refuse at start) leaves the chain
+    # configs as they were, and whatever the merge wrote is put back. A network
+    # that pins neither has nothing published to merge: the refresh then reads no
+    # admission record, launch file or node-info.yaml for it, and leaves the map,
+    # network-config and .node-meta alone.
+    merge=false
+    rc=0
+    for f in trusted_nodes.yaml bootstrap_servers.yaml; do
+        [[ -z "$(tn_chain_config_extra_pin "$network" "$f" 2>/dev/null)" ]] || merge=true
+    done
+    if [[ "$merge" == true ]]; then
+        edit_admission_recorded || rc=1
+        [[ "$rc" -ne 0 ]] || edit_recorded_mode_ok || rc=1
+        [[ "$rc" -eq 0 && -n "$EDIT_ADM_MODE" ]] || merge=false
+    fi
+    if [[ "$merge" == true ]]; then
+        edit_step "Merging the trusted nodes map again"
+        edit_trusted_merge "$EDIT_ADM_MODE" "$chain_config_src" || rc=1
+    fi
+    if [[ "$rc" -ne 0 ]]; then
+        [[ ${#EDIT_BK_FILES[@]} -eq 0 ]] || edit_restore_backups || true
+        print_error "The trusted nodes map was not merged again (see above). Chain configs unchanged."
+        edit_unlock
+        echo ""
+        read -r -p "  Press Enter to return to menu..." || true
+        return 0
+    fi
+
     # The data dir belongs to the service user, so the copy runs as that user
     # (no root cp, no chown -R of the data dir).
     print_step "Copying chain configs to ${node_data_dir} as ${SERVICE_USER}..."
     rc=0
     refresh_copy_configs "$chain_config_src" "$node_data_dir" || rc=$?
     if [[ "$rc" -ne 0 ]]; then
+        # the merged trusted nodes map goes back with the chain configs
+        [[ ${#EDIT_BK_FILES[@]} -eq 0 ]] || edit_restore_backups || true
         if [[ "$rc" -eq 1 ]]; then
             print_error "Could not copy the chain configs into ${node_data_dir} as ${SERVICE_USER}. Chain configs unchanged."
         else
@@ -3925,6 +4354,25 @@ refresh_chain_configs() {
         return 0
     fi
     print_ok "Chain configs updated"
+    # The copied chain configs have no backup, so the refresh is done from here: a
+    # run stopped before the restart puts nothing back, and does not say it did
+    # (edit_on_exit rolls back only while EDIT_PENDING is true, and edit_backup
+    # leaves it false for a refresh), as apply_changes keeps a refresh whose restart
+    # is refused or fails.
+    EDIT_CC_REFRESHED=true
+    EDIT_PENDING=false
+
+    # network-config and the records follow the merged map, now that the genesis
+    # committee.yaml committee_peers is checked against is in place. A render that
+    # fails puts the merged map back; the chain configs stay copied.
+    if [[ "$merge" == true ]] && ! edit_admission_write "$EDIT_ADM_MODE"; then
+        [[ ${#EDIT_BK_FILES[@]} -eq 0 ]] || edit_restore_backups || true
+        print_error "The chain configs were copied into ${node_data_dir}, but the admission settings could not be written to network-config (see above), so the trusted nodes map was put back. Fix that, then set the admission mode again (11) Admission mode) and restart the node."
+        edit_unlock
+        echo ""
+        read -r -p "  Press Enter to return to menu..." || true
+        return 0
+    fi
 
     apply_changes
 }
@@ -4047,7 +4495,8 @@ main_menu() {
 # boundary when the node is in the committee, restart, and check that the
 # service stays up. A failed restart puts every changed file back and restarts
 # once more, without waiting. An edit that changes nothing ends there, with no
-# restart, and so does one that changes only .node-meta (edit_only_meta_changed).
+# restart, and so does one that changes only records the node does not read
+# (.node-meta, the operator's copy of the trusted nodes map: edit_only_meta_changed).
 # A gateway_upstream edit of a node whose unit was inactive or failed when the
 # run began ends after the files are written: systemd reloads, nothing starts.
 # One whose unit was activating (a crashed node waiting for its automatic
@@ -4110,7 +4559,7 @@ run_set() {
     fi
     if edit_only_meta_changed; then
         edit_drop_backups
-        edit_done true "$field" "$value" "${field} is already ${value} for the node; only its record in .node-meta changed, which the node does not read, so ${TARGET_SERVICE} was not restarted"
+        edit_done true "$field" "$value" "${field} is already ${value} for the node; only its ${EDIT_RECORDS_CHANGED} changed, which the node does not read, so ${TARGET_SERVICE} was not restarted"
         return 0
     fi
     edit_report_backups

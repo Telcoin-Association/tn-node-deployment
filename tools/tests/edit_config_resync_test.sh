@@ -14,8 +14,10 @@
 # firewall-setup.sh, which logs its arguments, whether the update lock is free,
 # whether fd 3 (the --json event channel) is open and how many bytes it read on
 # stdin, then exits FW_STUB_RC. Cases: which edits trigger the sync (node.env,
-# bootstrap-peers.yaml, trusted-nodes.yaml, no backup at all) and which do not
-# (the launch file alone, P2P_COMMITTEE off, missing or set twice); the update
+# bootstrap-peers.yaml, trusted-nodes.yaml, no backup at all, the chain-config
+# refresh whatever its trusted nodes merge recorded) and which do not (the launch
+# file alone, network-config and .node-meta alone outside a refresh, P2P_COMMITTEE
+# off, missing or set twice); the update
 # lock released before the child runs; the child's exit codes; --json events on
 # fd 3 with the child's output kept off it; the sync only after a restart the
 # node came back from, after the host baseline, and before the done event of
@@ -127,6 +129,17 @@ check "trusted-nodes.yaml changed, off: no sync, the lock still held" "| true" "
 edit_unlock
 resync on
 check "no backup (the chain-config refresh), on: one sync" "$SYNC" "$(fwlog)"
+# The refresh of a node with an admission mode merges its trusted nodes map again,
+# which records network-config and .node-meta (and trusted-nodes.yaml when it
+# changed): the refresh is told by EDIT_CC_REFRESHED, not by an empty record.
+EDIT_CC_REFRESHED=true
+resync on "$T/fx/var/lib/telcoin/network-config" "$META"
+# shellcheck disable=SC2034  # read by edit-config.sh
+EDIT_CC_REFRESHED=false
+check "the refresh, its merge recorded network-config and .node-meta, on: one sync" "$SYNC" "$(fwlog)"
+resync on "$T/fx/var/lib/telcoin/network-config" "$META"
+check "network-config and .node-meta changed, not a refresh, on: no sync, the lock still held" "| true" "$(fwlog)| $EDIT_LOCK_HELD"
+edit_unlock
 resync on "$LAUNCH"
 check "only the launch file changed, on: no sync, the lock still held" "| true" "$(fwlog)| $EDIT_LOCK_HELD"
 edit_unlock

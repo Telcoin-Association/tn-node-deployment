@@ -320,10 +320,11 @@ The README has more on [install options](README.md#binary-installation-options) 
 | `/etc/telcoin/bls-passphrase.cred` | The BLS passphrase as an encrypted systemd credential, root 0600 (key `host+tpm2` with a usable TPM2, else `host`). |
 | `/etc/telcoin/bls-passphrase` | The plaintext passphrase, root 0600, only on testnet or devnet hosts below systemd 250 (section 1.2). |
 | `/etc/telcoin/bootstrap-peers.yaml` | The peers map, when the node runs with `--bootstrap-peers` (section 2.7). World-readable. |
-| `/etc/telcoin/trusted-nodes.yaml` | The trusted nodes map, root 0644, when setup ran with `--trusted-nodes` or `edit-config.sh` set `trusted_nodes` (section 2.9). World-readable. |
+| `/etc/telcoin/trusted-nodes.yaml` | The trusted nodes map the node runs with, root 0644, merged by setup and `edit-config.sh` from your map and, in mode closed, the published trusted nodes and bootstrap servers; absent when nothing goes in (section 2.9). World-readable. |
+| `/etc/telcoin/trusted-nodes.local.yaml` | Your trusted nodes map, root 0644, byte for byte as given to `--trusted-nodes` or `edit-config.sh --set trusted_nodes=`, which every merge starts from (section 2.9). World-readable. |
 | `/etc/telcoin/gateway/` | Root 0755, only with a worker gateway (section 4.15): `gateway.meta` (root 0600), the settings `/etc/systemd/system/telcoin-gateway.service` is rendered from. |
-| `/etc/telcoin/chain-configs/<network>/` | The chain configs this script release pins: `genesis.yaml`, `committee.yaml` and `parameters.yaml` as they are at the pinned tag (`v0.16.0-adiri` on testnet). Setup and `13) Refresh chain configs` install them and copy them from here into the data directory. Root owns `chain-configs/` and `<network>/` (0755) and the three files (0644). A directory that holds the right files with another owner or other modes is installed again; a symlink at either directory, or an entry in the way of one of the three files, is refused. |
-| `/etc/telcoin/.node-meta` | Install settings the other scripts read, one `KEY=value` per line: `NETWORK`, `INSTALL_METHOD`, `DOCKER_IMAGE` (and `DOCKER_IMAGE_DIGEST`) or `BINARY_PATH`, `RELEASE_TAG`, `DATA_DIR`, `RPC_PORT`, `VALIDATOR_ADDRESS`, `PASSPHRASE_METHOD`, `CREDENTIAL_KEY`, `LOG_TARGET`, `OWNERSHIP_LAYOUT=2`, `BOOTSTRAP_PEERS_FILE`, `STATE_EXPORT`, `ADMISSION_MODE`, `TRUSTED_NODES_FILE`, and `PUBLIC_RPC_DOMAIN`, `PUBLIC_RPC_URL` and `PUBLIC_WS_URL` while public RPC is on. Root 0600, so run the scripts with `sudo`. |
+| `/etc/telcoin/chain-configs/<network>/` | The chain configs this script release pins: `genesis.yaml`, `committee.yaml` and `parameters.yaml` as they are at the pinned tag (`v0.16.0-adiri` on testnet), and each of `bootstrap_servers.yaml`, `trusted_nodes.yaml` and `committee_peers.yaml` the network pins. Setup and `13) Refresh chain configs` install them and copy the first three from here into the data directory; `edit-config.sh` merges the published trusted nodes and bootstrap servers from here (section 2.9). Root owns `chain-configs/` and `<network>/` (0755) and the files in it (0644). A directory that holds the right files with another owner or other modes is installed again; a symlink at either directory, or an entry in the way of one of the files, is refused. |
+| `/etc/telcoin/.node-meta` | Install settings the other scripts read, one `KEY=value` per line: `NETWORK`, `INSTALL_METHOD`, `DOCKER_IMAGE` (and `DOCKER_IMAGE_DIGEST`) or `BINARY_PATH`, `RELEASE_TAG`, `DATA_DIR`, `RPC_PORT`, `VALIDATOR_ADDRESS`, `PASSPHRASE_METHOD`, `CREDENTIAL_KEY`, `LOG_TARGET`, `OWNERSHIP_LAYOUT=2`, `BOOTSTRAP_PEERS_FILE`, `STATE_EXPORT`, `ADMISSION_MODE`, `TRUSTED_NODES_LOCAL_FILE`, `TRUSTED_NODES_FILE`, and `PUBLIC_RPC_DOMAIN`, `PUBLIC_RPC_URL` and `PUBLIC_WS_URL` while public RPC is on. Root 0600, so run the scripts with `sudo`. |
 | `/var/log/telcoin/telcoin.log`, `telcoin-error.log` | Node output with `--log-target file` (section 2.8). The directory is `root:telcoin-log` 0750 and the files 0640, so root and members of `telcoin-log` can read them. With `--log-target journal`, read the journal instead. |
 | `/var/log/telcoin/node/` | Logs the node writes itself (the observability add-on's JSON logs), service user:`telcoin-log` 2750 (setgid; the node's unit joins `telcoin-log` and its `UMask=0027` keeps the logs group-readable). |
 | `/var/backups/telcoin/` | Root 0700. Every script backs a file up here before it changes it (`<name>.<random>`, root 0600). |
@@ -441,7 +442,7 @@ The node treats these peers as discovery hints only: it does not keep them conne
 - Every `network_address` is an IP address (`/ip4/<address>/udp/<port>/quic-v1/p2p/<peer id>` or the same with `/ip6`), as for the trusted nodes file (section 2.9): the node does not resolve names and never dials a `/dns...` or `/tcp` address, which its parser takes. Setup and `edit-config.sh` refuse one in the preflight, before the parser runs, naming the line and the entry: `line <n>: the network_address of <key>... is a DNS name (...)`.
 - The start script passes `--bootstrap-peers "$(cat /etc/telcoin/bootstrap-peers.yaml)"`, so the node reads the file again at every start. An edit to that file takes effect at the next restart without any check; `edit-config.sh` checks a new map before it installs it.
 - With an admission mode (section 2.9) the map is also written into `network-config` as `committee_peers`, but only when it lists every validator of the genesis committee, this node included, and its entry for this node holds this node's network keys.
-  Any other map is installed and dialed as usual and left out of `committee_peers`, with a warning.
+  Any other map is installed and dialed as usual and left out of `committee_peers`, with a warning (from setup, an ordinary line when the map is the published bootstrap servers).
 
 `--enable-state-export` (`v0.13.0-adiri` or later) writes each epoch's final execution state under `<data dir>/consensus-db/state_exports/epoch-N/`.
 Every export is a full copy of the state and none is deleted, so the disk fills over time.
@@ -500,7 +501,7 @@ The node's own description is `crates/network-libp2p/src/peers/admission.md` in 
 
 Mainnet validators are expected to run `--admission closed`, with their own hubs added by `--trusted-nodes`.
 On mainnet, setup warns when a closed install ends up trusting no node at all: `Admission closed with no trusted nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to trust the published trusted nodes and bootstrap servers: run with --trusted-nodes default, or --trusted-nodes <hubs>.`
-`edit-config.sh` warns when it leaves a closed mainnet node without a trusted nodes map: `Admission closed without --trusted-nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to run --admission closed --trusted-nodes <hubs>.`
+`edit-config.sh` gives the same warning after an edit that leaves a closed mainnet node trusting no node, ending `run with --set trusted_nodes=default, or --set trusted_nodes=<hubs>.`
 Outside the committees, a closed node takes only its trusted nodes and its bootstrap peers.
 On a closed install setup trusts the trusted nodes and bootstrap servers the pinned chain-config tag publishes, beside your hubs (the merged map, below), and a genesis validator given no `--bootstrap-peers` takes the published genesis validators' peer map as its bootstrap peers (`committee_peers`, below).
 Put your own hubs in the trusted nodes file; a bootstrap peers file of your own must list every validator of the genesis committee, this node included, and may list hubs beside them, because with an admission mode it is also written into `network-config` as `committee_peers` (below), and only when it lists the whole committee.
@@ -532,7 +533,7 @@ One correct entry, for a hub with one worker, with the values taken from the hub
 ```
 
 - It must be a regular file of at most 64 KiB that other users can read (`chmod 644`), as for the peers map (section 2.7).
-- Setup keeps it as `/etc/telcoin/trusted-nodes.local.yaml` (root 0644) and merges it into `/etc/telcoin/trusted-nodes.yaml` (root 0644), the map it writes into `network-config` under `trusted_nodes` (the merged map, below).
+- Setup and `edit-config.sh --set trusted_nodes=` keep it as `/etc/telcoin/trusted-nodes.local.yaml` (root 0644) and merge it into `/etc/telcoin/trusted-nodes.yaml` (root 0644), the map they write into `network-config` under `trusted_nodes` (the merged map, below).
 - `setup-node.sh` and `edit-config.sh` check its shape with one check before they write anything: keys of 131 or 132 base58 characters, each named once, `primary` and `workers` as above with the worker ids of the workers this node runs (`0` alone for the one worker setup installs), block YAML only (a byte order mark and CRLF line ends are fine), and every `network_address` an IP address as above.
   The node binary then reads the map too, before network-config is written or a running node restarted, and judges every BLS key, `network_key` and `network_address` as it does at start; its refusal reads `--trusted-nodes: <the node binary> does not read <file> (<the node's reason>; the line and column count in that file). ...` at setup, `the node rejects <file> as a trusted nodes map (<the node's reason>; ...)` in `edit-config.sh`.
   Setup runs it in the preflight, before any key generation or install step, on a map it reads back from `.node-meta` on a re-run, and again just before the install; `edit-config.sh` runs it on a root-only copy.
@@ -545,6 +546,7 @@ One correct entry, for a hub with one worker, with the values taken from the hub
 Each time setup writes the admission settings it builds `/etc/telcoin/trusted-nodes.yaml` from up to three sources, in this order: your copy `/etc/telcoin/trusted-nodes.local.yaml`, then, on a closed install only, the network's pinned `trusted_nodes.yaml` and its pinned `bootstrap_servers.yaml`.
 It reads the two published files from the directory it copies the chain configs from (the one its `Found chain-configs at:` line names) and checks each against its pin in `lib/common.sh` (`MAINNET_TRUSTED_NODES_SHA256` and `MAINNET_BOOTSTRAP_SERVERS_SHA256`, the files at `v1.0.0`; the testnet pair is empty while the tag is `v0.16.0-adiri`, so on testnet the map is your file alone for now).
 A pinned file that is missing or changed there stops setup: `The <network> chain configs at <tag> publish <file>, whose nodes a closed install trusts, and <dir> has no pinned copy of it (see above). Put chain-configs/<network>/<file> of <tag> there and run setup again; the trusted nodes map was not merged.`
+Setup checks and merges copies of the two files made in a directory only root can write, and installs a bootstrap peers map it took from that directory (the bootstrap servers, or a genesis validator's `committee_peers.yaml`) only when the copy it installs still carries the pin (`<dir>/<file> changed after it was checked: sha256 <got>, expected <pin> (the <network> pin of <file>); the bootstrap peers map was not installed.`), so a file replaced there after its check is never used.
 
 - A key an earlier source names keeps that entry, so your entry wins over a published one with the same key.
 - This node's own `bls_public_key` is left out of every source, with the line `Trusted nodes: <key>… left out of <file>: it is this node's own key.`
@@ -562,21 +564,44 @@ A pinned file that is missing or changed there stops setup: `The <network> chain
   A map whose bytes did not change is not written again, so a re-run with nothing new leaves both maps, `network-config` and `.node-meta` byte-identical.
 - `--trusted-nodes default` drops your entries: the copy is removed and the published entries stay.
   `--trusted-nodes none` trusts no node at all, the published entries included: both maps and the `trusted_nodes` entry go, and later runs keep that until you pass a file or `default`.
-- On a closed install setup then counts the privileged peers on each swarm, the genesis validators besides this node (`<data dir>/genesis/committee.yaml`) and the trusted nodes, a key in both counted once.
-  Up to 25 it says nothing; past 25 it prints an ordinary line, `<P> privileged peers on each swarm: <v> genesis validators besides this node and <t> trusted nodes (<d> of them validators too). The node reserves 50 connections per swarm for privileged peers, sized for 25 at two connections each; past that they also use the connections public peers share, up to 128 in all. Every entry is kept.`
+- After a merge on a closed install, setup and `edit-config.sh` count the privileged peers on each swarm, the genesis validators besides this node (`<data dir>/genesis/committee.yaml`) and the trusted nodes, a key in both counted once.
+  Up to 25 they say nothing; past 25 they print an ordinary line, `<P> privileged peers on each swarm: <v> genesis validators besides this node and <t> trusted nodes (<d> of them validators too). The node reserves 50 connections per swarm for privileged peers, sized for 25 at two connections each; past that they also use the connections public peers share, up to 128 in all. Every entry is kept.`
   With ten genesis validators, seven published trusted nodes and ten bootstrap servers that is 26 on a genesis validator and 27 on any other node.
-  Past 64 it warns instead: `... At two connections each that is more than the 128 connections a swarm holds, so the node cannot keep all of them connected at once. Every entry is kept; consider removing some of your own trusted nodes.`
+  Past 64 they warn instead: `... At two connections each that is more than the 128 connections a swarm holds, so the node cannot keep all of them connected at once. Every entry is kept; consider removing some of your own trusted nodes.`
   Nothing is left out for the count.
+
+**The merged map in `edit-config.sh`.**
+`edit-config.sh` merges the same way, from your copy and the recorded mode, at `--set admission=`, at `--set trusted_nodes=`, at `--set bootstrap_peers=` on a node with an admission mode, and in menu `13) Refresh chain configs` (section 4.3).
+
+- It reads the two published files from `/etc/telcoin/chain-configs/<network>/`, where setup and menu 13 install them at the pinned tag, and a closed edit stops with nothing written when one is missing or changed there: `the pinned <file> is missing or changed in /etc/telcoin/chain-configs/<network>; run menu 13 (Refresh Chain Configs) first`.
+- It refuses the same contradictions, naming the same files, checks the merged map as setup does and prints the same `Trusted nodes:` line; a refused edit puts back every file it wrote.
+  The refusal names your copy, so set `trusted_nodes` to the corrected file, or to `default`.
+- `--set trusted_nodes=<file>` checks the file and keeps it as the copy before the merge, `default` removes the copy, and `none` removes both maps and needs no mode.
+- The merge reads `<data dir>/node-info.yaml`, and an edit stops without it: `cannot read this node's BLS key from <data dir>/node-info.yaml, so the trusted nodes map was not merged.`
+  A recorded copy that has gone missing stops an edit too: `TRUSTED_NODES_LOCAL_FILE in .node-meta names <file>, which is missing; set trusted_nodes to the map again, or to none, first`.
+- On a network that pins `trusted_nodes.yaml` or `bootstrap_servers.yaml`, menu 13 merges again before it copies the chain configs (`Merging the trusted nodes map again`), from the published files it has just read, so the map follows a scripts update that moves the pinned tag; a new pin of either file alone is something to refresh.
+  On a network that pins neither, it reads no admission setting, launch file or `node-info.yaml` for that and leaves the map, `network-config` and `.node-meta` as they are.
+  A refused merge stops it with the chain configs unchanged: `The trusted nodes map was not merged again (see above). Chain configs unchanged.`
+  After the copy it writes `network-config` and `.node-meta` again; nothing is put back after the copy, neither when the restart fails nor when the run is stopped before it, as for the copied chain configs, and with the P2P committee allowlist on (section 2.10) the allowlist is synced after the restart.
+- A closed mainnet host set up by `scripts-v2.3.0`, which pins neither `trusted_nodes.yaml` nor `committee_peers.yaml`, trusts no node unless `--trusted-nodes` was passed, takes the bootstrap servers as its bootstrap peers map when no `--bootstrap-peers` was given, and has no `committee_peers`.
+  After it takes these scripts, its next setup run or menu 13, which fetch the two files, merges the published nodes in (a closed edit before that stops, naming menu 13) and keeps the bootstrap peers map it recorded; a map passed with `--trusted-nodes` is read back once as your copy, so its entries stay first.
+  A genesis validator there is told how to take `committee_peers.yaml` by that setup run or by `edit-config.sh --set admission=closed`.
+- Menu item `12) Trusted nodes` takes a path, `default` or `none`, and the configuration display shows the merged map (`Trusted nodes:`) and your copy (`Your trusted nodes:`).
 
 **`committee_peers`.**
 The scripts write the installed bootstrap peers map (`/etc/telcoin/bootstrap-peers.yaml`, section 2.7) into `network-config` as `committee_peers`, the node's launch inventory, when it lists every validator of the genesis committee (the keys under `authorities` in `<data dir>/genesis/committee.yaml`), this node included; keys beside them, a hub's say, do no harm.
 They leave the entry out when the node runs without a map.
 A genesis validator of a closed install with no `--bootstrap-peers` given or recorded gets the map without a flag: when the network pins `committee_peers.yaml` (mainnet does: `MAINNET_COMMITTEE_PEERS_SHA256` in `lib/common.sh` is the file at `v1.0.0`; `TESTNET_COMMITTEE_PEERS_SHA256` is empty while the tag is `v0.16.0-adiri`) and this node's `bls_public_key` is one of the `authorities` of the pinned `committee.yaml`, setup installs the pinned `committee_peers.yaml` as its bootstrap peers map in "Step 6 of 8", says `Bootstrap peers: the <network> genesis validators at <tag> (committee_peers.yaml): this node is one of them and no --bootstrap-peers was given`, puts it on the start line and writes it as `committee_peers`.
 A missing or changed `committee_peers.yaml` beside the other chain configs stops setup before they are copied: `The <network> chain configs at <tag> publish the genesis validators' peer map in committee_peers.yaml, and <dir> has no pinned copy of it (see above). Put chain-configs/<network>/committee_peers.yaml of <tag> there, or pass --bootstrap-peers FILE; nothing was copied.`
-Every other node, and any node in mode open or grace, gets the network's pinned `bootstrap_servers.yaml` when it pins one, as before; that map lists the bootstrap servers, not the genesis validators, so it is installed and dialed but left out of `committee_peers` with the warning below.
+Every other node, and any node in mode open or grace, gets the network's pinned `bootstrap_servers.yaml` when it pins one, as before; that map lists the bootstrap servers, not the genesis validators, so it is installed and dialed but left out of `committee_peers`, with the ordinary line `committee_peers is not written: the bootstrap peers are the published bootstrap servers, not the genesis validators.` instead of the warning below.
 A re-run keeps the bootstrap peers map it recorded, so a node installed open or grace and run again with `--admission closed` keeps its earlier map; pass `--bootstrap-peers` to change it.
+On such a genesis validator, and on one given another `--bootstrap-peers`, setup says how: `This node is a genesis validator: to dial the other validators at start and have committee_peers written, run again with --bootstrap-peers <chain-config dir>/committee_peers.yaml.`
+`edit-config.sh` never changes the bootstrap peers map on an admission or trusted nodes edit.
+On a genesis validator whose node does not load the pinned `committee_peers.yaml`, `--set admission=closed` says how: `This node is a genesis validator: to dial the other validators at start and write committee_peers, run edit-config.sh --set bootstrap_peers=/etc/telcoin/chain-configs/<network>/committee_peers.yaml.`
+That edit installs the map, merges the trusted nodes again, comparing them with it, and writes it as `committee_peers`.
 A node that starts during epoch 0 with a nonempty `committee_peers` stops unless it lists every member of the committee, each with its primary and the on-chain number of workers (`Error: committee_peers: missing validator <key>`, within a second of the start, in every admission mode); after epoch 0 a gap is only logged and discovery covers it, but a new data dir starts at epoch 0 whenever it is made.
 So setup and the `edit-config.sh` edits of `admission`, `trusted_nodes` and `bootstrap_peers` check the map against that `committee.yaml` before they write `network-config`, and leave `committee_peers` out when a validator is missing, with a warning that starts `<map> lacks <n> of the <m> validators of the genesis committee in <committee.yaml> (<the first three keys>), so it is not written to network-config as committee_peers`.
+When the map is the network's pinned `bootstrap_servers.yaml`, as on every node outside the genesis committee, `edit-config.sh` says so in one ordinary line instead: `committee_peers is not written: the bootstrap peers are the published bootstrap servers, not the genesis validators.`
 The run goes on: the map stays installed and on the start line, so the node still dials it at start and finds the other validators through peer discovery, and the P2P committee allowlist keeps it in its floor (section 2.10).
 To have it written, add the missing validators and install the map again with `edit-config.sh --set bootstrap_peers=FILE`.
 Setup copies `committee.yaml` into the data dir in "Step 6 of 8", before it writes `network-config` in "Step 7 of 8", so the check always has the file; when it cannot read it, the map is left out the same way.
@@ -601,12 +626,14 @@ When they cannot tell the release (an `existing` binary without a version marker
 `TRUSTED_NODES_FILE` is written only where setup merges, so a `--json` keygen records the mode and the copy alone, and its finalize merges.
 A `--json` finalize reads `ADMISSION_MODE` and `TRUSTED_NODES_LOCAL_FILE` back from what keygen recorded, and an interactive re-run over an earlier install reads them back too, with `BOOTSTRAP_PEERS_FILE` when a mode is in effect or the network pins `bootstrap_servers.yaml` or `committee_peers.yaml`, so a re-run keeps the settings it does not name.
 A host set up by an older release records no `TRUSTED_NODES_LOCAL_FILE`: its `TRUSTED_NODES_FILE` names the hubs file that release installed, and setup takes that map as your copy and merges it.
+`edit-config.sh` records the same three keys at every edit that merges, and takes an older host's map as your copy the same way; `trusted_nodes=default` empties `TRUSTED_NODES_LOCAL_FILE`, and `trusted_nodes=none` records `none` there and empties `TRUSTED_NODES_FILE`.
+On an older host the first edit that changes nothing else for the node writes only the copy and its record, which the node does not read, so it does not restart the node; and a node binary that cannot be run to check the map the node already runs with is a warning there (`could not check <map> with the node binary (<reason>); the node already runs with it, so it is kept as /etc/telcoin/trusted-nodes.local.yaml unchecked`), not a refusal.
 Setup writes `network-config` as the service user, before the node starts, replacing the node's own `admission`, `trusted_nodes` and `committee_peers` entries rather than adding second copies (a key that appears twice stops the node), and keeps a `snapshot_max_age_secs` the old `admission` entry holds.
 
 **Restart and verify.**
 `edit-config.sh` applies an admission edit with a restart, after the committee quorum check and the epoch wait (section 4.11), and then watches the node.
 The node reads `network-config` only once it has started (after its databases, the epoch state and the catch-up), so the service must be active 3 seconds after the restart and then stay active for `TN_EDIT_VERIFY_TIMEOUT` seconds (default 60) without restarting by itself (systemd's `NRestarts`), checked every 5 seconds.
-When a check fails, `network-config`, the trusted nodes map and `.node-meta` are put back byte for byte and the node is restarted on them without a wait: `restart failed; rolled back to the previous configuration` (with `--set`), or `Node failed to restart with the edit, so the edit was put back and the node runs the previous configuration again.` (in the menu).
+When a check fails, `network-config`, both trusted nodes maps and `.node-meta` are put back byte for byte and the node is restarted on them without a wait: `restart failed; rolled back to the previous configuration` (with `--set`), or `Node failed to restart with the edit, so the edit was put back and the node runs the previous configuration again.` (in the menu).
 The watch has limits:
 
 - A node that refuses the file after the window is not rolled back; raise `TN_EDIT_VERIFY_TIMEOUT` for a node with a long catch-up.
@@ -624,10 +651,11 @@ sudo bash ~/telcoin-node-scripts/edit-config.sh --set trusted_nodes=/home/admin/
 sudo bash ~/telcoin-node-scripts/edit-config.sh --set admission=closed
 ```
 
-- `trusted_nodes=none` removes the installed map, the `trusted_nodes` entry and the record; on a node in mode closed on mainnet it warns as above.
+- `trusted_nodes=none` removes both maps and the `trusted_nodes` entry and records `TRUSTED_NODES_LOCAL_FILE=none`; on a node in mode closed on mainnet it warns as above.
+  `trusted_nodes=default` removes your copy and keeps the published entries.
 - To undo, set the earlier value again: `--set admission=open` (there is no `admission=none`; open is what the node does without the entry) or `--set admission=grace`.
   During an incident, set Open or Grace; the node's admission page gives that advice.
-- An edit whose value is already in place writes nothing and does not restart the node, and one that only adds a missing key to `.node-meta` keeps it without a restart.
+- An edit whose value is already in place writes nothing and does not restart the node, and one that only adds a missing key to `.node-meta`, or on an older host only keeps your map as `/etc/telcoin/trusted-nodes.local.yaml` and records it, keeps that without a restart.
 - The Node Manager UI cannot set either field yet; use `edit-config.sh` on the server.
 
 **Known limitations.**
@@ -635,7 +663,7 @@ sudo bash ~/telcoin-node-scripts/edit-config.sh --set admission=closed
 - `MIN_ADMISSION_VERSION` (0.17.0) is a placeholder until the node team names the first release that reads the entries; `setup-node.sh --help` and `edit-config.sh --help` repeat it.
 - `committee_peers` comes from the bootstrap peers map and is written only when that map lists the whole genesis committee and this node's own network keys (above); any other map keeps the node starting but leaves it without a launch inventory.
 - The node has no check flag for the file, so the scripts check its shape themselves and have the node binary parse it as a bootstrap peers map, which holds the same entries; block YAML only, so a JSON or flow-style map is refused.
-  The node still stops at start on a map that passes both when a `/p2p` peer id is not the one of its `network_key`, which the node checks only at start, and so does a map `edit-config.sh` installs in which a network key is this node's or another hub's; setup's merge refuses those network keys (above).
+  The node still stops at start on a map that passes both when a `/p2p` peer id is not the one of its `network_key`, which the node checks only at start; a network key that is this node's or another entry's is refused by the merge of setup and `edit-config.sh` (above).
   `edit-config.sh` then rolls the change back, but a `setup-node.sh` re-run over a running node leaves it stopped until the map is fixed.
   A node-side check of the file would replace both.
 - When the release cannot be told, `--admission` and the two edits warn and write anyway rather than stop.
@@ -955,7 +983,8 @@ unset PASS
 A validator passes `--admission closed`, the mode mainnet validators run (section 2.9).
 On mainnet it is also what tells these scripts that the node is a validator, whose public RPC is its worker gateway (see the advertised RPC URL below); keygen records it as `ADMISSION_MODE=closed` in `.node-meta`, and finalize reads it back, so a finalize that does not repeat `--admission` still gets a validator's RPC texts and refusals from its first line (section 7.2).
 `--trusted-nodes <file>` gives the trusted hubs map with it, when you have that file.
-Without it keygen warns `Admission closed without --trusted-nodes: ...` and goes on; give the map later to the finalize, which takes `--trusted-nodes <file>` with the mode keygen recorded, or on a running node with `edit-config.sh --set trusted_nodes=<file>` (section 2.9).
+Without it keygen goes on with no warning: the finalize merges the trusted nodes and bootstrap servers the network publishes (section 2.9), and only when it writes `network-config` with no trusted node at all does it warn `Admission closed with no trusted nodes: ...`.
+Give your map later to the finalize, which takes `--trusted-nodes <file>` with the mode keygen recorded, or on a running node with `edit-config.sh --set trusted_nodes=<file>` (section 2.9).
 
 The run checks the binary's build features before anything on the host changes, and runs it for that (`--version`, as root, given 30 seconds) only once it is a root-owned file, not group- or other-writable, in root-owned directories; then it runs the preflight, creates the service user and the directories, records the install and `NETWORK=mainnet` in `.node-meta`, has the keytool generate the keys and the proof of possession for the Safe address, and stores the passphrase as an encrypted credential.
 It gets no chain configs (`Mainnet chain configs are not published before genesis: keygen goes on without them. ...`), writes no unit and starts nothing.
@@ -1339,8 +1368,8 @@ sudo bash ~/telcoin-node-scripts/edit-config.sh
 | `9) State export` | Off, every epoch's export, or the last N epochs (section 2.7). |
 | `10) Private forward targets` | `allow_private_forward_targets` in `parameters.yaml`; private networks only. |
 | `11) Admission mode` | Open, Grace or Closed, in `network-config` (section 2.9). |
-| `12) Trusted nodes` | The trusted hubs map a closed node admits, or none (section 2.9). |
-| `13) Refresh chain configs` | Installs the genesis, committee and parameters files this script release pins for the network (on testnet those of `v0.16.0-adiri`) and copies them into the data directory. It never pulls on testnet or mainnet. |
+| `12) Trusted nodes` | Your trusted hubs map, `default` (your entries dropped, the published ones kept) or `none` (no trusted node at all); the map a closed node admits is merged from it (section 2.9). |
+| `13) Refresh chain configs` | Installs the genesis, committee and parameters files this script release pins for the network (on testnet those of `v0.16.0-adiri`) and copies them into the data directory. It never pulls on testnet or mainnet. With an admission mode, on a network that pins the published trusted nodes or bootstrap servers, it merges the trusted nodes map again first (section 2.9). |
 | `14) Restart node` | |
 | `15) Exit` | |
 
@@ -1358,7 +1387,7 @@ sudo bash ~/telcoin-node-scripts/edit-config.sh --set state_export=3
 
 `--set` restarts the node and checks that it stays up; if it does not, it puts back every file the edit changed and restarts the node on the old configuration.
 An edit that writes `network-config` is watched for `TN_EDIT_VERIFY_TIMEOUT` seconds (default 60) after the restart (section 2.9).
-When the value is already in place, nothing is written and the node is not restarted; nor is it when the only change is to `.node-meta`, which the node does not read.
+When the value is already in place, nothing is written and the node is not restarted; nor is it when the only changes are to `.node-meta` or `/etc/telcoin/trusted-nodes.local.yaml`, which the node does not read.
 
 | Field | Values |
 |---|---|
@@ -1369,8 +1398,8 @@ When the value is already in place, nothing is written and the node is not resta
 | `bootstrap_peers` | An absolute path to a peers map, checked as at setup (section 2.7) and installed as `/etc/telcoin/bootstrap-peers.yaml`, or `none` to remove the flag and the file. With an admission mode it is also written as `committee_peers` when it lists every genesis validator (section 2.9). Needs `v0.15.0-adiri` or later and a start script (section 4.8). |
 | `state_export` | `off`, `unlimited` (every export kept; `v0.13.0-adiri` or later) or a number of epochs to keep, 1 to 999999 (`v0.15.0-adiri` or later). |
 | `allow_private_forward_targets` | `true` or `false`. `true` lets the node forward transactions to committee RPC endpoints on private addresses. `true` is refused on testnet and mainnet, so it is for private networks such as a devnet; `false` is accepted everywhere. |
-| `admission` | `open`, `grace` or `closed`: the admission mode, written into `network-config` with the recorded trusted nodes map and, as `committee_peers`, the installed bootstrap peers map when it lists every genesis validator. Needs node release 0.17.0 or later (section 2.9). |
-| `trusted_nodes` | An absolute path to a trusted nodes map, shape-checked and installed as `/etc/telcoin/trusted-nodes.yaml`, or `none` to remove it. Needs an admission mode first (section 2.9). |
+| `admission` | `open`, `grace` or `closed`: the admission mode, written into `network-config` with the trusted nodes map merged again (in mode closed with the published trusted nodes and bootstrap servers) and, as `committee_peers`, the installed bootstrap peers map when it lists every genesis validator. Needs node release 0.17.0 or later (section 2.9). |
+| `trusted_nodes` | An absolute path to your trusted nodes map, shape-checked and kept as `/etc/telcoin/trusted-nodes.local.yaml`, then merged into `/etc/telcoin/trusted-nodes.yaml`; `default` to drop your entries and keep the published ones; or `none` to trust no node at all, removing both maps. A path or `default` needs an admission mode first (section 2.9). |
 | `gateway_upstream` | `<IPv4>[,<IPv4>...]` or `off`. The list binds the RPC and the health check to every interface (`--http.addr 0.0.0.0`, `--healthcheck 0.0.0.0:43174`) for worker gateways on those hosts, and is refused unless `ufw` already admits them (`firewall-setup.sh --enable --gateway-from`) and keeps every other address out of both ports; `off` puts both back. A stopped node (inactive or failed) stays stopped; a node that is starting, stopping or waiting for its automatic restart is refused. Section 4.15. |
 
 A listener's UDP port must match the advertised external port (`EXTERNAL_PRIMARY_ADDR` or `EXTERNAL_WORKER_ADDR` in `.node-meta`), because that is the port peers dial; a different port is refused unless a NAT or port forward maps the external port to it and you allow the mismatch (`--allow-port-mismatch` or `TN_ALLOW_PORT_MISMATCH=1`; the Node Manager asks you to confirm it).
