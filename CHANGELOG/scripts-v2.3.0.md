@@ -40,7 +40,7 @@ that cannot be reached at genesis cannot be fixed in time.
    unknown running release on mainnet, checks the floor and the downgrade again at apply, and
    leaves room for the restart in the epoch margin; a failed start of the node unit reaches the
    alerts add-on at once (see [update-node 2.2.0](#update-node-220),
-   [lib/common 2.2.10](#libcommon-2210) and
+   [lib/common 2.2.11](#libcommon-2211) and
    [lib/alerts 2.1.1 and lib/tn-heartbeat 2.1.1](#libalerts-211-and-libtn-heartbeat-211);
    OPERATOR.md sections 4.2 and 9).
 
@@ -56,7 +56,7 @@ and the Node Manager UI stay refused on mainnet.
 | install-caddy | 2.2.2 |
 | migrate-node-naming | 2.0.1 |
 | update-scripts | 2.2.2 |
-| lib/common (`COMMON_VERSION`) | 2.2.10 |
+| lib/common (`COMMON_VERSION`) | 2.2.11 |
 | telcoin-ui (`UI_VERSION`) | 2.1.4 |
 | install-ui | 2.1.1 |
 | update-node | 2.2.0 |
@@ -65,7 +65,7 @@ and the Node Manager UI stay refused on mainnet.
 
 Every other script, library and UI file keeps its version; `ui/telcoin-ui-helper.sh` has no
 version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2.0 need lib/common
-2.2.10, which the release installs with them.
+2.2.11, which the release installs with them.
 
 ## What changed
 
@@ -233,6 +233,12 @@ version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2
   The alphabet is spelled out rather than written as bracket ranges, so the locale cannot widen it.
   setup-node lists it, with `tn_node_info_field` and `tn_node_info_rpc`, in its library check; check-node calls it only when the library has it.
 
+### lib/common 2.2.10
+
+- Pins `tn-p2p-allow-sync` v0.1.3: `TN_P2P_ALLOW_VERSION` moves from v0.1.2 and `TN_P2P_ALLOW_TARBALL_SHA256` to `bb5e28e8e46f7b62ded70e10d02a90e6ac31e168d3b28ae45b6613efd6a15531`, the hash on the tarball's line of the release's signed `SHA256SUMS`.
+  v0.1.3 keeps the keys a swarm with a bad key omits, fails a far-regressed epoch instead of keeping it stale, marks every early exit and bounds the `nft` child, and validates only the snapshot fields the decision reads (tn-p2p-allow-sync #21, #20, #15 and #14).
+  Its `SHA256SUMS.asc` is signed by the key in `lib/release-keys/MavenRain.asc`; `firewall-setup.sh --p2p-committee sync` and `on` install it on a validator that runs v0.1.2.
+
 ### Node Manager UI 2.1.4 and install-ui 2.1.1
 
 - The setup wizard's finalize request takes an optional `genesis_dir`: an absolute path of letters, digits, `.`, `_`, `/` and `-`, with no `..`, checked as `data_dir` is.
@@ -264,7 +270,7 @@ version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2
   A testnet downgrade prepared with `--allow-downgrade` needs `--allow-downgrade` again at apply.
 - The source apply paths back up the launch files before the epoch wait and the stop, so the stopped window holds only the install, the re-render and the start.
 
-### lib/common 2.2.10
+### lib/common 2.2.11
 
 - Both node unit forms of `_tn_node_unit_text` (binary and Docker) carry `OnFailure=telcoin-heartbeat.service` directly after `StartLimitBurst=5`.
   A start-limit hit (five failed starts in 60 s) or any other failed stop starts the alerts add-on's heartbeat run at once, which pushes the node's state and the unit's `Result`.

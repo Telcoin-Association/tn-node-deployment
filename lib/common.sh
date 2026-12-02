@@ -129,7 +129,7 @@ readonly DEFAULT_WORKER_PORT="49594"
 readonly DEFAULT_RPC_PORT="8545"
 # network-gated: the comment names the testnet fleet; 9101 is the default on every network
 readonly DEFAULT_METRICS_PORT="9101"   # node loopback Prometheus endpoint (matches the adiri fleet)
-readonly COMMON_VERSION="2.2.10"
+readonly COMMON_VERSION="2.2.11"
 
 # The operator runbook, for any message that should point operators at it.
 readonly TN_OPERATOR_GUIDE_URL="https://github.com/Telcoin-Association/tn-node-deployment/blob/main/OPERATOR.md"
@@ -8722,10 +8722,10 @@ readonly TN_RELEASE_BASE_URL="https://github.com/Telcoin-Association/telcoin-net
 # as root on every validator changes only with a reviewed scripts release, never
 # by fetching "latest".
 readonly TN_P2P_ALLOW_BASE_URL="https://github.com/Telcoin-Association/tn-p2p-allow-sync/releases/download"
-readonly TN_P2P_ALLOW_VERSION="v0.1.2"
+readonly TN_P2P_ALLOW_VERSION="v0.1.3"
 # The sha256 of the TN_P2P_ALLOW_VERSION tarball, from the SHA256SUMS of its signed
 # release; without a pin the install refuses.
-readonly TN_P2P_ALLOW_TARBALL_SHA256="1177ee11c48a5ff27a2de78fed8de8168360e4810ed23956cd169aa5cc0765d8"
+readonly TN_P2P_ALLOW_TARBALL_SHA256="bb5e28e8e46f7b62ded70e10d02a90e6ac31e168d3b28ae45b6613efd6a15531"
 # The installed binary (root 0755), and the config format firewall-setup.sh writes
 # for it (CONFIG_VERSION=), which its --version must name as its config-version.
 readonly TN_P2P_ALLOW_BIN="${TN_ROOT_PREFIX:-}/usr/local/libexec/telcoin/tn-p2p-allow-sync"

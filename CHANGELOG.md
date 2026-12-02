@@ -7,7 +7,7 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
-### Restart safety in update-node and an alert on a failed start, December 2026 -- update-node 2.2.0, lib/common 2.2.10, lib/alerts 2.1.1, lib/tn-heartbeat 2.1.1
+### Restart safety in update-node and an alert on a failed start, December 2026 -- update-node 2.2.0, lib/common 2.2.11, lib/alerts 2.1.1, lib/tn-heartbeat 2.1.1
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). update-node.sh no longer leaves the node
 stopped when its run ends between the stop of the node unit and its start (this repository's #96).

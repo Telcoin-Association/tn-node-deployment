@@ -970,9 +970,9 @@ It is a server task: the Node Manager UI shows the allowlist but cannot turn it 
 
 **The tool and its pin.**
 `tn-p2p-allow-sync` comes from a signed release of `Telcoin-Association/tn-p2p-allow-sync`, checked against the same keys as node releases (`lib/release-keys`).
-`lib/common.sh` pins it: `TN_P2P_ALLOW_VERSION` names the tag (`v0.1.2`) and `TN_P2P_ALLOW_TARBALL_SHA256` the sha256 of its tarball.
+`lib/common.sh` pins it: `TN_P2P_ALLOW_VERSION` names the tag (`v0.1.3`) and `TN_P2P_ALLOW_TARBALL_SHA256` the sha256 of its tarball.
 The scripts never fetch "latest", so the binary changes only with a scripts release, which moves both values in one `chore` commit.
-Without a pin, `on` refuses: `These scripts pin no sha256 for the tn-p2p-allow-sync v0.1.2 tarball yet, so it cannot be installed; update the scripts (update-scripts.sh). Nothing was downloaded.`
+Without a pin, `on` refuses: `These scripts pin no sha256 for the tn-p2p-allow-sync v0.1.3 tarball yet, so it cannot be installed; update the scripts (update-scripts.sh). Nothing was downloaded.`
 `tn_p2p_allow_install` downloads `SHA256SUMS`, `SHA256SUMS.asc` and the tarball into a root-only staging dir over HTTPS, checks the signature with `gpgv`, the tarball's sha256 against its line and the pin, and its member list, then runs the binary's `--version` as the `tn-build` account.
 The first line must be `tn-p2p-allow-sync` and the tag without its `v`, with a `config-version 1` line and a `snapshot-versions` line that holds 1; `tn_install_root_binary` then installs it as `/usr/local/libexec/telcoin/tn-p2p-allow-sync` (root 0755).
 A failure at any step leaves an installed binary as it was.
@@ -1019,7 +1019,7 @@ The commands take the maintainer keys from the signing submodule at the commit t
 Run them in one shell in a new, empty directory, with `TAG` set to the pinned tag:
 
 ```sh
-TAG="v0.1.2"
+TAG="v0.1.3"
 REPO="Telcoin-Association/tn-p2p-allow-sync"
 TARBALL="tn-p2p-allow-sync-$TAG-x86_64-unknown-linux-musl.tar.gz"
 BASE="https://github.com/$REPO/releases/download/$TAG"
@@ -2175,18 +2175,24 @@ prints the exact fix command.
 - See [Updating the node](#updating-the-node) and [OPERATOR.md section 4.2](OPERATOR.md#42-update-the-node).
 - Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md#update-node-220).
 
-### lib/common.sh v2.2.10 -- a failed node start reaches the alerts add-on, and the epoch margin leaves room for the restart
+### lib/common.sh v2.2.11 -- a failed node start reaches the alerts add-on, and the epoch margin leaves room for the restart
 
 - Both node unit forms (binary and Docker) carry `OnFailure=telcoin-heartbeat.service` after `StartLimitBurst=5`, so a start-limit hit or another failure starts the alerts add-on's heartbeat run at once. Without the alerts add-on, systemd logs one `Failed to enqueue OnFailure= job` line per failure and nothing else happens. An installed node gets the line at its next update.
 - A derived or default epoch margin includes the stop-and-start allowance, `TN_EPOCH_STOP_ALLOWANCE` (180 s unless you set a whole number of 1-9 digits). The 6-hour epoch of mainnet and testnet gives a margin of 480 s (was 300), a 12-hour epoch 780, a 7-day epoch 1080 and no epoch length 480; settle is unchanged. A `TN_EPOCH_MARGIN` you set gets no allowance, and `TN_EPOCH_STOP_ALLOWANCE=0` gives the bare margin.
 - See [Restarts and the epoch boundary](#restarts-and-the-epoch-boundary).
-- Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md#libcommon-2210).
+- Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md#libcommon-2211).
 
 ### lib/alerts.sh v2.1.1 and lib/tn-heartbeat.sh v2.1.1 -- the push names the node unit's failed result
 
 - The heartbeat runner reads the node unit's `Result` with its state, and the down reasons name it when it is not `success`: `service telcoin restarted after a failure (NRestarts N, result start-limit-hit)` and `service telcoin inactive (failed, result start-limit-hit)`.
 - See [OPERATOR.md section 4.14](OPERATOR.md#414-private-alerts).
 - Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md#libalerts-211-and-libtn-heartbeat-211).
+
+### lib/common.sh v2.2.10 -- tn-p2p-allow-sync v0.1.3
+
+- Pins `tn-p2p-allow-sync` v0.1.3: `TN_P2P_ALLOW_VERSION` moves from v0.1.2 and `TN_P2P_ALLOW_TARBALL_SHA256` to `bb5e28e8e46f7b62ded70e10d02a90e6ac31e168d3b28ae45b6613efd6a15531`, the hash on the tarball's line of the release's signed `SHA256SUMS`. v0.1.3 keeps the keys a swarm with a bad key omits, fails a far-regressed epoch instead of keeping it stale, marks every early exit and bounds the `nft` child, and validates only the snapshot fields the decision reads (tn-p2p-allow-sync #21, #20, #15 and #14). Its `SHA256SUMS.asc` is signed by the key in `lib/release-keys/MavenRain.asc`. `--p2p-committee sync` and `on` install it on a validator that runs v0.1.2.
+
+Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
 
 ### setup-node v2.1.8 -- finalize checks the keys, the passphrase and the network before it writes, and waits for the node
 
@@ -2653,7 +2659,7 @@ See [Private alerts](#private-alerts-every-network) and
 - `tn_wait_restart_window` derives the margin (epoch length / 72, held to 300-900 s) and the
   settle time (epoch length / 240, held to 90-300 s) from the epoch length; mainnet and testnet
   (6-hour epochs) keep 300 and 90, and so does the blind wait, which derives them from the
-  network's epoch constant (`MAINNET_EPOCH_DURATION`, `TESTNET_EPOCH_DURATION`). From lib/common.sh v2.2.10, a derived or default margin
+  network's epoch constant (`MAINNET_EPOCH_DURATION`, `TESTNET_EPOCH_DURATION`). From lib/common.sh v2.2.11, a derived or default margin
   also gets the 180 s stop-and-start allowance (480 s on a 6-hour epoch). A value you set is used as given, and a `TN_EPOCH_WAIT_MAX` you set is kept and warned about
   when it is shorter than margin + settle + two polls (#49).
 - `check_internet` probes the chosen network's public RPC, not adiri's on every network (#47).
