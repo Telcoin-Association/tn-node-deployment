@@ -322,6 +322,11 @@ check "gateway: without Caddy, its contents" "$(printf '%s\n' etc/telcoin/gatewa
 
 # --- run mode ---------------------------------------------------------------
 
+PINNED="$R/usr/local/lib/telcoin/backup/bin"
+mkdir -p "$PINNED"
+mk_age "$PINNED/age" pinned
+mk_rclone "$PINNED/rclone" pinned
+
 DEST=":s3,env_auth,provider=AWS,region=example-region-1:example-bucket/example-validator-1"
 WRITE_ONLY="--no-check-dest|--s3-no-check-bucket|--s3-no-head|--gcs-no-check-bucket|--azureblob-no-check-container|"
 write_env() {
@@ -343,8 +348,8 @@ cp "$T/rcp-main" "$R/etc/telcoin/backup/recipients"
 run
 check_rc "run: the first run exits 0" 0 "$?"
 check "run: the archive, then its .sha256, write-only flags, in-memory config" \
-    "$(printf '%s\n' "path|copyto|SCRATCH/NAME|${DEST}/NAME|--config||${WRITE_ONLY}" \
-        "path|copyto|SCRATCH/NAME.sha256|${DEST}/NAME.sha256|--config||${WRITE_ONLY}")" \
+    "$(printf '%s\n' "pinned|copyto|SCRATCH/NAME|${DEST}/NAME|--config||${WRITE_ONLY}" \
+        "pinned|copyto|SCRATCH/NAME.sha256|${DEST}/NAME.sha256|--config||${WRITE_ONLY}")" \
     "$(rclone_tail 2)"
 first="$(remote_name)"
 check "run: the uploaded .sha256 matches the uploaded archive" "$(sha "$T/remote/$first")  $first" "$(cat "$T/remote/$first.sha256")"
@@ -372,22 +377,31 @@ printf '%s\n' "$K1" "$K2" > "$R/etc/telcoin/backup/recipients"
 run
 check_rc "changed recipients: exits 0" 0 "$?"
 check "changed recipients: uploads again" "$((n_rc + 4))" "$(lines "$T/rclone.argv")"
-check "changed recipients: age gets the new list" "path -e -r $K1 -r $K2 -o OUT" "$(tail -n1 "$T/age.argv")"
+check "changed recipients: age gets the new list" "pinned -e -r $K1 -r $K2 -o OUT" "$(tail -n1 "$T/age.argv")"
 
-printf 'primary3\n' > "$T/data/node-keys/primary.key"
+n_rc="$(lines "$T/rclone.argv")"
 write_env S3_OBJECT_LOCK_MODE=GOVERNANCE S3_OBJECT_LOCK_RETAIN_DAYS=30
 run
 check_rc "object lock: exits 0" 0 "$?"
+check "object lock: policy alone uploads a new archive" "$((n_rc + 2))" "$(lines "$T/rclone.argv")"
 check "object lock: mode and retain-until reach rclone" \
-    "path|copyto|SCRATCH/NAME|${DEST}/NAME|--config||${WRITE_ONLY}--s3-object-lock-mode|GOVERNANCE|--s3-object-lock-retain-until-date|30d|" \
+    "pinned|copyto|SCRATCH/NAME|${DEST}/NAME|--config||${WRITE_ONLY}--s3-object-lock-mode|GOVERNANCE|--s3-object-lock-retain-until-date|30d|" \
     "$(rclone_tail 2 | head -n1)"
+write_env S3_OBJECT_LOCK_MODE=COMPLIANCE S3_OBJECT_LOCK_RETAIN_DAYS=30
+run
+check_rc "object lock: changing only the mode exits 0" 0 "$?"
+check "object lock: changing only the mode uploads again" "$((n_rc + 4))" "$(lines "$T/rclone.argv")"
+write_env S3_OBJECT_LOCK_MODE=COMPLIANCE S3_OBJECT_LOCK_RETAIN_DAYS=60
+run
+check_rc "object lock: changing only the duration exits 0" 0 "$?"
+check "object lock: changing only the duration uploads again" "$((n_rc + 6))" "$(lines "$T/rclone.argv")"
 
 printf 'primary4\n' > "$T/data/node-keys/primary.key"
 write_env
 printf '[sftp1]\ntype = sftp\n' > "$R/etc/telcoin/backup/rclone.conf"
 run
 check_rc "rclone.conf: exits 0" 0 "$?"
-check "rclone.conf: used as the config" "path|copyto|SCRATCH/NAME|${DEST}/NAME|--config|$R/etc/telcoin/backup/rclone.conf|${WRITE_ONLY}" \
+check "rclone.conf: used as the config" "pinned|copyto|SCRATCH/NAME|${DEST}/NAME|--config|$R/etc/telcoin/backup/rclone.conf|${WRITE_ONLY}" \
     "$(rclone_tail 2 | head -n1)"
 rm -f "$R/etc/telcoin/backup/rclone.conf"
 
@@ -436,15 +450,23 @@ run_refused "fewer recipients than MIN_RECIPIENTS" "minimum"
 rm -f "$R/etc/telcoin/backup/backup.env"
 run_refused "no backup.env" "backup.env"
 
-# The pinned binaries win over PATH.
-mkdir -p "$R/usr/local/lib/telcoin/backup/bin"
-mk_age "$R/usr/local/lib/telcoin/backup/bin/age" pinned
-mk_rclone "$R/usr/local/lib/telcoin/backup/bin/rclone" pinned
 write_env
 printf 'primary6\n' > "$T/data/node-keys/primary.key"
 run
 check_rc "pinned: exits 0" 0 "$?"
 check "pinned: age from the pinned dir" "pinned" "$(tail -n1 "$T/age.argv" | cut -d' ' -f1)"
 check "pinned: rclone from the pinned dir" "pinned" "$(tail -n1 "$T/rclone.argv" | cut -d'|' -f1)"
+
+n_rc="$(lines "$T/rclone.argv")"
+n_age="$(lines "$T/age.argv")"
+for tool in age rclone; do
+    mv "$PINNED/$tool" "$PINNED/$tool.saved"
+    run
+    check_rc "missing pinned $tool with unchanged inputs: exits 2" 2 "$?"
+    check "missing pinned $tool: status is failed" "failed" "$(status_get result)"
+    check "missing pinned $tool: never invokes age from PATH" "$n_age" "$(lines "$T/age.argv")"
+    check "missing pinned $tool: never invokes rclone from PATH" "$n_rc" "$(lines "$T/rclone.argv")"
+    mv "$PINNED/$tool.saved" "$PINNED/$tool"
+done
 
 finish

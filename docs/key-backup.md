@@ -47,12 +47,13 @@ Each upload is two files: `<node>-<role>-<UTC time>-<random>.tar.gz.age` and its
 Each run:
 
 1. checks the settings, the recipients and the role's files;
-2. compares a hash of the files, the recipients and the destination with the last upload, and stops (`unchanged`) when nothing changed;
+2. compares a hash of the files, recipients, destination and S3 Object Lock settings with the last upload, and stops (`unchanged`) when nothing changed;
 3. packs the files with `tar` and encrypts them with `age` to every recipient, on the host, in a private temporary directory;
 4. checks the archive's age header (exactly one stanza per recipient, of the recipients' kind) and writes its `.sha256`;
 5. uploads both files with `rclone copyto` and the flags that skip every read, list and head request.
 
 age and rclone are pinned: `enable` downloads age v1.4.0 and rclone v1.76.0 from their GitHub releases and installs them only when each archive's sha256 matches the value in `lib/backup.sh`.
+The scheduled service requires the installed copies and reports a failure if either copy is missing or unusable.
 
 The runs never ask a cloud metadata service anything themselves; only rclone does, to sign in with the host's identity. `detect` and `enable` ask the metadata service where the host runs, and never choose a destination for you.
 
