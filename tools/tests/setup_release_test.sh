@@ -69,9 +69,17 @@ flags "docker by digest" 0 testnet docker "" "" "${R}@sha256:${D64}"
 flags "docker by tag refused" 1 testnet docker "" "" "${R}:v0.16.0-adiri"
 flags "docker image and release tag together refused" 1 testnet docker v0.16.0-adiri "" "${R}@sha256:${D64}"
 flags "unknown install method refused" 1 testnet binary "" "" ""
-flags "docker on mainnet (no mainnet release verifies yet) refused" 1 mainnet docker "" "" ""
-check "docker on mainnet: the refusal says no mainnet release can be verified" yes "$(grep -q 'No mainnet release can be verified yet' "$T/sn.err" && echo yes || echo no)"
-# Once Docker is allowed on mainnet (the launch release pins the chain configs), a
+# Docker on mainnet as it shipped before v1.0.0, with no chain-config tag or pins: no
+# mainnet release verifies, so it is refused with that reason. UNPIN is code for sn
+# that runs it that way: the mainnet constants are readonly, so it replaces the
+# functions that read them. With the v1.0.0 pins the same install is accepted.
+UNPIN='tn_chain_configs_tag() { :; }; tn_chain_config_pin() { :; }; '
+rc="$(sn "${UNPIN}JSON_MODE=true NETWORK=mainnet INSTALL_METHOD=docker RELEASE_TAG= JSON_BUILD_REF= DOCKER_IMAGE= JSON_PHASE=keygen; init_install_flags; json_check_install_flags")"
+check_rc "docker on mainnet with no pins (as before v1.0.0) refused" 1 "$rc"
+check "docker on mainnet with no pins (as before v1.0.0): the refusal says no mainnet release can be verified" yes "$(grep -q 'No mainnet release can be verified yet' "$T/sn.err" && echo yes || echo no)"
+flags "docker on mainnet at v1.0.0 accepted" 0 mainnet docker "" "" ""
+check "docker on mainnet at v1.0.0: no refusal named" no "$(grep -q 'No mainnet release can be verified yet' "$T/sn.err" && echo yes || echo no)"
+# With Docker allowed on mainnet (the v1.0.0 pins of its chain configs), a
 # digest alone of the mainnet package is taken only when .node-meta records it as
 # a mainnet release's image: _preflight_docker refuses it before any docker
 # call, for --docker-image and for a typed image alike; an image resolved from a
@@ -166,14 +174,26 @@ flags "devnet: a source build at keygen refused" 1 devnet source "" "" ""
 check "devnet: the source refusal names the way out" yes "$(grep -q -- '--install-method source is refused on devnet: it needs a signed release' "$T/sn.err" && echo yes || echo no)"
 flags "devnet: a release install at keygen refused" 1 devnet release "" "" ""
 flags "devnet: an existing binary at keygen accepted" 0 devnet existing "" "" ""
-# _preflight_docker: mainnet (no mainnet release verifies yet) stops before Docker's
-# apt repository, the engine or daemon.json is touched; so does devnet without
-# --docker-image (it has no signed release to take an image from).
+# _preflight_docker: mainnet with no pins (as before v1.0.0, when no mainnet release
+# verified) stops before Docker's apt repository, the engine or daemon.json is
+# touched; so does devnet without --docker-image (it has no signed release to take
+# an image from).
+NODOCKER='command() { return 1; }; _setup_docker_apt() { echo APT_RAN; }; _setup_docker_live_restore() { echo LIVE_RESTORE_RAN; }'
 for net in mainnet devnet; do
-    rc="$(sn "NETWORK=$net RELEASE_TAG= DOCKER_IMAGE=; command() { return 1; }; _setup_docker_apt() { echo APT_RAN; }; _setup_docker_live_restore() { echo LIVE_RESTORE_RAN; }; _preflight_docker")"
-    check "_preflight_docker on $net: refused before apt and daemon.json" "1 no no" \
+    pre="" name="$net"
+    if [[ "$net" == mainnet ]]; then
+        pre="$UNPIN" name="mainnet with no pins (as before v1.0.0)"
+    fi
+    rc="$(sn "${pre}NETWORK=$net RELEASE_TAG= DOCKER_IMAGE=; ${NODOCKER}; _preflight_docker")"
+    check "_preflight_docker on $name: refused before apt and daemon.json" "1 no no" \
         "$rc $(grep -q APT_RAN "$T/sn.out" && echo yes || echo no) $(grep -q LIVE_RESTORE_RAN "$T/sn.out" && echo yes || echo no)"
 done
+# With the v1.0.0 pins mainnet passes that check and goes on to Docker's apt
+# repository; the stubbed command -v still finds no docker after it, so setup stops
+# there, before daemon.json.
+rc="$(sn "NETWORK=mainnet RELEASE_TAG= DOCKER_IMAGE=; ${NODOCKER}; _preflight_docker")"
+check "_preflight_docker on mainnet at v1.0.0: not refused, on to apt (stops there with no docker)" "1 yes no no yes" \
+    "$rc $(grep -q APT_RAN "$T/sn.out" && echo yes || echo no) $(grep -q LIVE_RESTORE_RAN "$T/sn.out" && echo yes || echo no) $(grep -q 'refused on mainnet' "$T/sn.err" && echo yes || echo no) $(grep -q 'Docker installation failed' "$T/sn.err" && echo yes || echo no)"
 rc="$(sn "JSON_MODE=false NETWORK=testnet INSTALL_METHOD=docker RELEASE_TAG=v0.16.0-adiri DOCKER_IMAGE='${R}@sha256:${D64}'; init_install_flags")"
 check "interactive: --docker-image and --release-tag together refused" "1 yes" "$rc $(grep -q 'not both' "$T/sn.err" && echo yes || echo no)"
 rc="$(sn "NETWORK=devnet RELEASE_TAG=v0.2.0-devnet DOCKER_IMAGE=; command() { return 1; }; _setup_docker_apt() { echo APT_RAN; }; _setup_docker_live_restore() { echo LIVE_RESTORE_RAN; }; _preflight_docker")"
@@ -392,7 +412,7 @@ check "finalize --release-tag with no image for it: refused at the resolve, noth
 check "finalize --release-tag with no image for it: .node-meta as it was" same "$(meta_same)"
 check "finalize --release-tag refused: names the release and the flag, says .node-meta was not changed" yes \
     "$(grep -qF "Refusing the image of release v0.17.0-adiri given with --release-tag (see above). No container was started and .node-meta was not changed." "$T/sn.err" && echo yes || echo no)"
-# Mainnet (standing for the launch release, when Docker is allowed there): a new
+# Mainnet (Docker is allowed there with its v1.0.0 pins): a new
 # image is named by --release-tag only, so that is the way out a refusal of the
 # recorded image names; a digest alone of no recorded mainnet release is refused.
 MRE="${MR}@sha256:$(printf '%s' "$D64" | tr 0 e)"
@@ -494,16 +514,26 @@ for tool in python3 jq; do
         "$rc $(grep -q 'live-restore on' "$T/sn.out" && echo yes || echo no)"
 done
 
-# edit-config's Docker image menu on a network without a repository names why.
-( set +e
-         # shellcheck source=/dev/null
-         source "$T/ec/edit-config.sh" >/dev/null 2>&1
-         set +e
-         read_launch_line() { printf 'exec docker run --rm %s@sha256:%s telcoin node --http\n' "$R" "$D64"; }
-         tn_detect_network() { printf 'mainnet\n'; }
-         edit_docker_image ) < /dev/null > "$T/ec.out" 2>&1
-check "edit menu, mainnet: the reason is named, nothing asked" "yes no" \
+# edit-config's Docker image menu on a mainnet Docker node. em [CODE] -- the menu
+# with CODE run first, no input (a prompt it reaches reads Enter); output in ec.out.
+em() {
+    ( set +e
+      # shellcheck source=/dev/null
+      source "$T/ec/edit-config.sh" >/dev/null 2>&1
+      set +e
+      read_launch_line() { printf 'exec docker run --rm %s@sha256:%s telcoin node --http\n' "$R" "$D64"; }
+      tn_detect_network() { printf 'mainnet\n'; }
+      eval "${1:-}"
+      edit_docker_image ) < /dev/null > "$T/ec.out" 2>&1
+}
+# With no pins (as before v1.0.0) the menu names why it refuses and asks nothing.
+em "$UNPIN"
+check "edit menu, mainnet with no pins (as before v1.0.0): the reason is named, nothing asked" "yes no" \
     "$(grep -q 'No mainnet release can be verified yet' "$T/ec.out" && echo yes || echo no) $(grep -q 'Release tag or image' "$T/ec.out" && echo yes || echo no)"
+# With the v1.0.0 pins it asks for a mainnet release tag; Enter keeps the image.
+em
+check "edit menu, mainnet at v1.0.0: no refusal, the release tag asked for, Enter keeps the image" "no no yes yes" \
+    "$(grep -q 'No mainnet release can be verified yet' "$T/ec.out" && echo yes || echo no) $(grep -q 'No mainnet image can be used yet' "$T/ec.out" && echo yes || echo no) $(grep -q 'Enter a mainnet release tag' "$T/ec.out" && echo yes || echo no) $(grep -q 'Image unchanged' "$T/ec.out" && echo yes || echo no)"
 
 # edit-config set_docker_image.
 ec() {
