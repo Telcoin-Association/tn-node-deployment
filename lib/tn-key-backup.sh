@@ -358,14 +358,14 @@ _kb_hash_each() {
     done
 }
 
-# kb_inputs_hash -- the sha256 of what decides an upload: the role, the node
-# name, the destination, the recipients and the sha256 of every file the role
-# archives (after kb_role_check). rc 1 when a file cannot be read.
+# kb_inputs_hash covers the role, node name, destination, Object Lock policy,
+# recipients and every archived file. Returns 1 when a file cannot be read.
 kb_inputs_hash() {
     local list
     list="$(cd "$KB_TAR_BASE" && find "${KB_TAR_MEMBERS[@]}" -type f -print0 | LC_ALL=C sort -z | _kb_hash_each)" || return 1
     {
         printf 'role=%s\nnode=%s\ndestination=%s\n' "$KB_ROLE" "$KB_NODE_NAME" "$KB_DESTINATION"
+        printf 's3_object_lock_mode=%s\ns3_object_lock_days=%s\n' "$KB_LOCK_MODE" "$KB_LOCK_DAYS"
         printf 'recipient=%s\n' "${KB_RECIPIENTS[@]}"
         printf '%s\n' "$list"
     } | kb_sha256
@@ -429,14 +429,14 @@ kb_pack() {
     return 0
 }
 
-# kb_tool NAME -- the path of the pinned NAME, else NAME on PATH. rc 1 when neither.
-kb_tool() {
+# kb_pinned_tool NAME prints the installed executable's path or returns 1.
+kb_pinned_tool() {
     local p="${TN_ROOT_PREFIX:-}${KB_BIN_DIR}/$1"
     if [[ -f "$p" && ! -L "$p" && -x "$p" ]]; then
         printf '%s\n' "$p"
         return 0
     fi
-    command -v "$1" 2>/dev/null
+    return 1
 }
 
 # kb_dest_join DEST NAME -- DEST/NAME (no slash after a bare "remote:").
@@ -507,6 +507,12 @@ kb_run() {
         kb_status_write "$state" refused "$KB_ERR"
         return 1
     fi
+    if ! age="$(kb_pinned_tool age)" || ! rclone="$(kb_pinned_tool rclone)"; then
+        KB_ERR="the pinned age or rclone executable is missing or unusable; run setup-backup.sh enable"
+        kb_log 3 "failed: ${KB_ERR}"
+        kb_status_write "$state" failed "$KB_ERR"
+        return 2
+    fi
     if ! hash="$(kb_inputs_hash)" || [[ -z "$hash" ]]; then
         KB_ERR="the ${KB_ROLE} files cannot be read"
         kb_log 3 "failed: ${KB_ERR}"
@@ -518,12 +524,6 @@ kb_run() {
         kb_log 6 "unchanged since the last upload ($(kb_state_get last_archive "${state}/status"))"
         kb_status_write "$state" unchanged
         return 0
-    fi
-    if ! age="$(kb_tool age)" || ! rclone="$(kb_tool rclone)"; then
-        KB_ERR="age or rclone is not installed; run setup-backup.sh enable"
-        kb_log 3 "failed: ${KB_ERR}"
-        kb_status_write "$state" failed "$KB_ERR"
-        return 2
     fi
     tmp="${TMPDIR:-/tmp}"
     if ! KB_SCRATCH="$(mktemp -d "${tmp%/}/tn-key-backup.XXXXXXXX")"; then
@@ -604,7 +604,7 @@ kb_pack_cmd() {
         kb_log 3 "refused: ${KB_ERR}"
         return 1
     fi
-    if ! KB_AGE="$(kb_tool age)"; then
+    if ! KB_AGE="$(kb_pinned_tool age || command -v age 2>/dev/null)"; then
         kb_log 3 "failed: age is not installed"
         return 2
     fi
