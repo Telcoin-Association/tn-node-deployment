@@ -75,7 +75,7 @@ logging.getLogger("werkzeug").setLevel(logging.WARNING)
 # of the update engine copies in /opt/telcoin-ui-update/ (install-caddy 1.3.0).
 # 1.8.8: on-chain stake status (getValidator) selects the validator view;
 # warn-only hardware preflight; refreshes the engine copies
-UI_VERSION = "2.1.4"
+UI_VERSION = "2.1.5"
 
 NODE_TYPES = ("observer", "validator")
 
@@ -2916,10 +2916,10 @@ DOCKER_IMAGE_TTL = 600
 DOCKER_IMAGE_FAIL_TTL = 60
 _docker_image_cache = {}     # network -> {"expires", "data"}
 
-# Mainnet in the setup wizard stays off until the mainnet release (the page's
-# SETUP_MAINNET_ENABLED); until then no mainnet image is looked up or offered.
+# Mainnet in the setup wizard (the page's SETUP_MAINNET_ENABLED); while this is
+# False no mainnet image is looked up or offered.
 # Follows lib/common.sh `readonly TN_MAINNET_ENABLED`; ui/test_mainnet_flag.py fails when they differ.
-TN_MAINNET_ENABLED = False
+TN_MAINNET_ENABLED = True
 
 
 def latest_docker_image(network="testnet"):

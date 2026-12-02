@@ -7,7 +7,9 @@
 # has moved on with another committee.yaml (the shape of the 2026-11-14 break).
 # The three files are read from the tag into tn_chain_configs_dir and the
 # checkout (on main, dirty, detached at another tag) is never moved; a second
-# run, a network without a tag and --genesis-dir run no git; an unreachable
+# run, a network without a tag (devnet, or mainnet as it shipped before its
+# v1.0.0 pins, the functions that read them replaced) and --genesis-dir run no
+# git; mainnet's tag is v1.0.0 and, with no checkout, offers the clone; an unreachable
 # origin falls back to the local copy of the tag; a tag whose files differ from
 # the pins installs nothing; the clone ensure makes is at the tag, without
 # submodules, and a failed clone returns 2 instead of exiting. After
@@ -171,13 +173,23 @@ stg_empty() { [[ -z "$(ls -A "$T/stg" 2>/dev/null)" ]] && echo yes || echo no; }
 reset_logs() { : > "$PF"; : > "$GL"; : > "$GE"; : > "$WL"; : > "$CL"; }
 # genv VERB -- the distinct git.env lines of VERB, without the verb.
 genv() { sed -n "s/^$1 //p" "$GE" | LC_ALL=C sort -u; }
+# UNPIN=1 runs ft and en with mainnet as it shipped before v1.0.0, no tag and no
+# pins: the mainnet constants are readonly, so unpin replaces the functions that
+# read them inside the subshell the helper runs in. Only mainnet runs that way.
+UNPIN=0
+unpin() {
+    [[ $UNPIN == 1 ]] || return 0
+    tn_chain_configs_tag() { :; }
+    tn_chain_config_pin() { :; }
+    tn_bootstrap_servers_pin() { return 0; }
+}
 # ft DIR NET [fn] -- tn_chain_configs_from_tag in a subshell (TMPDIR=$T/stg):
 # FT_RC its rc ("exit N" when it did not return), FT_OUT stdout+stderr, PFL the
 # progress-fn lines.
 ft() {
     local rc=0
     reset_logs
-    ( TMPDIR="$T/stg" tn_chain_configs_from_tag "$@"; printf 'returned %s\n' "$?" ) > "$T/out" 2>&1 || rc=$?
+    ( unpin; TMPDIR="$T/stg" tn_chain_configs_from_tag "$@"; printf 'returned %s\n' "$?" ) > "$T/out" 2>&1 || rc=$?
     FT_RC="$(sed -n 's/^returned //p' "$T/out")"
     [[ -n "$FT_RC" ]] || FT_RC="exit $rc"
     FT_OUT="$(grep -v '^returned ' "$T/out")"
@@ -187,7 +199,7 @@ ft() {
 en() {
     local rc=0
     reset_logs
-    ( TMPDIR="$T/stg" ensure_chain_configs_available "$@"; printf 'returned %s\n' "$?" ) > "$T/out" 2>&1 || rc=$?
+    ( unpin; TMPDIR="$T/stg" ensure_chain_configs_available "$@"; printf 'returned %s\n' "$?" ) > "$T/out" 2>&1 || rc=$?
     EN_RC="$(sed -n 's/^returned //p' "$T/out")"
     [[ -n "$EN_RC" ]] || EN_RC="exit $rc"
     EN_OUT="$(grep -v '^returned ' "$T/out"; cat "$PF")"
@@ -228,7 +240,8 @@ OUTSIDE0="$(outside_state)"
 
 # --- the printers --------------------------------------------------------------------
 check "tag: testnet is the pinned constant" "v0.16.0-adiri" "$(tn_chain_configs_tag testnet)"
-for n in mainnet devnet garbage ""; do
+check "tag: mainnet is the pinned constant" "v1.0.0" "$(tn_chain_configs_tag mainnet)"
+for n in devnet garbage ""; do
     rc=0; out="$(tn_chain_configs_tag "$n")" || rc=$?
     check "tag: '${n}' has none (rc 0)" "0 " "$rc $out"
 done
@@ -241,11 +254,21 @@ check "dir: CONFIG_DIR honoured" "${PFX}/etc/alt/chain-configs/testnet" "$(CONFI
 check "dir: no prefix" "/etc/telcoin/chain-configs/testnet" "$(TN_ROOT_PREFIX='' tn_chain_configs_dir testnet)"
 
 # --- cases that run no git (every environment) ---------------------------------------
-for n in mainnet devnet garbage; do
+for n in devnet garbage; do
     ft "$T/nowhere" "$n" pf
     check "from_tag ${n}: rc 1, no git" "1 no" "$FT_RC $(ran_git)"
     check "from_tag ${n}: the message" "warn|${n} has no pinned chain-config tag; nothing was read." "$PFL"
 done
+UNPIN=1
+ft "$T/nowhere" mainnet pf
+UNPIN=0
+check "from_tag, mainnet with no tag (as before v1.0.0): rc 1, no git" "1 no" "$FT_RC $(ran_git)"
+check "from_tag, mainnet with no tag (as before v1.0.0): the message" \
+    "warn|mainnet has no pinned chain-config tag; nothing was read." "$PFL"
+ft "$T/nowhere" mainnet pf
+check "from_tag mainnet at v1.0.0, no checkout: rc 2, no git" "2 no" "$FT_RC $(ran_git)"
+check "from_tag mainnet at v1.0.0, no checkout: the message names the tag" \
+    "warn|${T}/nowhere is not a git checkout; the mainnet chain configs at v1.0.0 cannot be read from it." "$PFL"
 ft "$T/notgit" testnet pf
 check "from_tag, a directory that is no checkout: rc 2, no git" "2 no" "$FT_RC $(ran_git)"
 check "from_tag, no checkout: the message" \
@@ -273,10 +296,15 @@ check "ensure --genesis-dir, a changed file: the refusal" yes \
     "$(has "$EN_OUT" "The chain configs in ${T}/bad do not match the testnet pins (see above); nothing was copied.")"
 unset TN_GENESIS_DIR
 CONFIRM_ANSWER=yes
+UNPIN=1
 en mainnet
-check "ensure mainnet, no checkout: rc 1, no git" "1 no" "$EN_RC $(ran_git)"
-check "ensure mainnet, no checkout: no clone prompt" no "$(asked)"
+UNPIN=0
+check "ensure mainnet with no pins (as before v1.0.0), no checkout: rc 1, no git" "1 no" "$EN_RC $(ran_git)"
+check "ensure mainnet with no pins (as before v1.0.0), no checkout: no clone prompt" no "$(asked)"
 CONFIRM_ANSWER=no
+en mainnet
+check "ensure mainnet at v1.0.0, no checkout, clone declined: rc 0, asked, no git" "0 yes no" \
+    "$EN_RC $(asked) $(ran_git)"
 en testnet
 check "ensure testnet, no checkout, clone declined: rc 0, no git" "0 no" "$EN_RC $(ran_git)"
 check "ensure, clone declined: the question" "Clone the repository now to get the chain-config files?" "$(cat "$CL")"
@@ -583,9 +611,12 @@ unset TN_GENESIS_DIR
 check "ensure --genesis-dir with a checkout present: rc 0, no git, nothing installed" "0 no no" \
     "$EN_RC $(ran_git) $([[ -e "$D/genesis.yaml" ]] && echo yes || echo no)"
 CONFIRM_ANSWER=yes
+UNPIN=1
 en mainnet
-check "ensure mainnet with a checkout: rc 1, no git, no prompt" "1 no no" "$EN_RC $(ran_git) $(asked)"
-check "ensure mainnet with a checkout: published as is" yes \
+UNPIN=0
+check "ensure mainnet with no pins (as before v1.0.0), a checkout: rc 1, no git, no prompt" "1 no no" \
+    "$EN_RC $(ran_git) $(asked)"
+check "ensure mainnet with no pins (as before v1.0.0), a checkout: published as is" yes \
     "$(has "$EN_OUT" "Repository present; mainnet chain configs are used as published (no pull).")"
 mv "$SRC" "$T/src-aside"
 dest_clear

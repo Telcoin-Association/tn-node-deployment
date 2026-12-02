@@ -50,7 +50,7 @@
 #
 # Version (tracked by update-scripts.sh). Plain, not readonly, so re-sourcing
 # common.sh cannot trip on a readonly redefinition.
-GATEWAY_VERSION="2.4.0"
+GATEWAY_VERSION="2.4.1"
 
 # Image trust (contract 3.4). Only <repository>@sha256:<64 lowercase hex>.
 # The package every signed telcoin-network release publishes its worker-gateway
@@ -78,7 +78,7 @@ GW_DEVNET_IMAGE_REPOS="us-docker.pkg.dev/telcoin-network/tn-public/worker-gatewa
 # network-gated: the testnet pin and its release (vX.Y.Z-adiri); gw_image_allowed reads them for testnet only
 GW_TESTNET_IMAGE_PIN="ghcr.io/telcoin-association/tn-worker-gateway@sha256:efed742a8a32db4f71b397d17ac448bcd98dcc0d14083197c1f7cecbc72bcffb" GW_TESTNET_PIN_RELEASE="v0.18.0-adiri"
 # network-gated: the mainnet pin and its release (vX.Y.Z); gw_image_allowed reads them for mainnet only
-GW_MAINNET_IMAGE_PIN="" GW_MAINNET_PIN_RELEASE=""
+GW_MAINNET_IMAGE_PIN="ghcr.io/telcoin-association/tn-worker-gateway@sha256:0acca824b63816ca0bef75a34a0d840765211202f559b1990bfa2e8af240610a" GW_MAINNET_PIN_RELEASE="v1.0.0"
 # Every flag the unit can pass; gw_image_probe needs each in the image's --help.
 GW_REQUIRED_FLAGS="--listen-addr --probe-addr --metrics --upstream-rpc-url --upstream-readiness-url --worker-id --redirect-queries --rate-limit-submissions --trusted-proxies"
 # docker for the unit text when `command -v docker` gives no absolute path.

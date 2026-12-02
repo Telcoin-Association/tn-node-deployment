@@ -313,18 +313,15 @@ mc "floor: an image by digest only warns" "${GAR_IMAGE_BASE}@sha256:0123456789ab
 check "mainnet release tags carry no suffix" "" "$NETWORK_TAG_SUFFIX_MAINNET"
 
 # --- the oldest-release floor at every update and image-change entry point ---------------
-# A copy of the library with MIN_SOURCE_VERSION_MAINNET="1.0.0" stands for the launch
-# release (the floor is empty on mainnet today). Each entry point runs in a child bash
-# from that copy, with what comes after the floor stubbed: installed_source_ref (the
-# first call past the floor in a binary prepare) leaves "past the floor" in the log,
-# and every fetch (source_checkout, release_stage, tn_docker_resolve_ref,
-# tn_docker_image_for_tag) leaves "fetch: ...". A refusal leaves the log empty.
+# The shipped library's mainnet floor is 1.0.0 (v1.0.0, the first mainnet release).
+# Each entry point runs in a child bash from a directory that links it, with what
+# comes after the floor stubbed: installed_source_ref (the first call past the floor
+# in a binary prepare) leaves "past the floor" in the log, and every fetch
+# (source_checkout, release_stage, tn_docker_resolve_ref, tn_docker_image_for_tag)
+# leaves "fetch: ...". A refusal leaves the log empty.
 mkdir -p "$T/fl"
-cp -R "$TN_TEST_REPO/lib" "$T/fl/lib"
-sed 's/^readonly MIN_SOURCE_VERSION_MAINNET=""/readonly MIN_SOURCE_VERSION_MAINNET="1.0.0"/' \
-    "$TN_TEST_REPO/lib/common.sh" > "$T/fl/lib/common.sh"
-check "the launch copy sets a mainnet floor" yes \
-    "$(grep -q '^readonly MIN_SOURCE_VERSION_MAINNET="1.0.0"' "$T/fl/lib/common.sh" && echo yes || echo no)"
+ln -s "$TN_TEST_REPO/lib" "$T/fl/lib"
+check "the shipped library sets the mainnet floor (v1.0.0)" "1.0.0" "$MIN_SOURCE_VERSION_MAINNET"
 for s in update-node edit-config; do
     grep -v '^main "\$@"$' "$TN_TEST_REPO/${s}.sh" > "$T/fl/${s}.sh"
 done
@@ -415,13 +412,18 @@ check "set_docker_image v0.9.0: the error event names the floor" yes \
 out="$(TN_ROOT_PREFIX="$T/root" FL_IMG="$FL_IMG" "$BASH" "$T/fl/drv.sh" "$T/fl" edit-config testnet set_docker_image latest "$T/fl/log" 2>&1 </dev/null)"
 check "set_docker_image latest: left to the resolver" "fetch: tn_docker_resolve_ref latest" "$(head -n 1 "$T/fl/log")"
 check "set_docker_image latest: no floor warning" no "$(has "$out" "minimum")"
-# The shipped library has no mainnet floor: v0.9.0 passes it.
+# Mainnet with no floor (as before v1.0.0): a copy of the library with
+# MIN_SOURCE_VERSION_MAINNET blanked lets v0.9.0 pass.
 : > "$T/fl/log"
 mkdir -p "$T/fl0"
-ln -s "$TN_TEST_REPO/lib" "$T/fl0/lib"
+cp -R "$TN_TEST_REPO/lib" "$T/fl0/lib"
+sed 's/^readonly MIN_SOURCE_VERSION_MAINNET=".*/readonly MIN_SOURCE_VERSION_MAINNET=""/' \
+    "$TN_TEST_REPO/lib/common.sh" > "$T/fl0/lib/common.sh"
+check "the copy as before v1.0.0 has no mainnet floor" yes \
+    "$(grep -q '^readonly MIN_SOURCE_VERSION_MAINNET=""$' "$T/fl0/lib/common.sh" && echo yes || echo no)"
 cp "$T/fl/update-node.sh" "$T/fl0/update-node.sh"
 TN_ROOT_PREFIX="$T/root" FL_IMG="$FL_IMG" "$BASH" "$T/fl/drv.sh" "$T/fl0" update-node mainnet json_prepare_release v0.9.0 "$T/fl/log" >/dev/null 2>&1 </dev/null
-check "shipped library, no mainnet floor: v0.9.0 passes it" "past the floor" "$(head -n 1 "$T/fl/log")"
+check "mainnet with no floor (as before v1.0.0): v0.9.0 passes it" "past the floor" "$(head -n 1 "$T/fl/log")"
 
 # --- rustup-init pinned by sha256 ------------------------------------------------------
 : > "$T/setpriv.log"

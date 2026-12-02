@@ -9,8 +9,9 @@ may still change.
 So far it holds five fixes for what could cut a mainnet validator off, or stop it, on genesis day,
 a way to generate mainnet keys before the mainnet genesis exists, an RPC URL for a mainnet
 validator's worker gateway from those keys on, a finalize that checks those keys before it
-writes anything, and an update that starts the node again when its run is cut short after the
-stop. Mainnet starts with ten staked validators on a
+writes anything, an update that starts the node again when its run is cut short after the
+stop, and mainnet itself, switched on with the pins of telcoin-network `v1.0.0`. Mainnet starts
+with ten staked validators on a
 closed subnet that the rest of the network reaches through trusted observer hubs, and a validator
 that cannot be reached at genesis cannot be fixed in time.
 
@@ -43,9 +44,16 @@ that cannot be reached at genesis cannot be fixed in time.
    [lib/common 2.2.11](#libcommon-2211) and
    [lib/alerts 2.1.1 and lib/tn-heartbeat 2.2.1](#libalerts-211-and-libtn-heartbeat-221);
    OPERATOR.md sections 4.2 and 9).
+9. Mainnet is switched on, with the chain configs, the bootstrap servers and the worker-gateway
+   image of telcoin-network `v1.0.0`, the first mainnet release, pinned; a mainnet keygen is then
+   an ordinary keygen, and the keygen-only run of item 5 no longer applies (see
+   [lib/common 2.2.12, lib/gateway 2.4.1 and Node Manager UI
+   2.1.5](#libcommon-2212-libgateway-241-and-node-manager-ui-215); OPERATOR.md sections 1.5, 2.12
+   and 4.15).
 
-Nothing here enables mainnet: `TN_MAINNET_ENABLED` stays 0, and finalize, the interactive install
-and the Node Manager UI stay refused on mainnet.
+This release enables mainnet: `TN_MAINNET_ENABLED` is 1, and setup, finalize, the interactive
+install, the worker gateway and the Node Manager UI take mainnet with the pins of telcoin-network
+`v1.0.0`. `scripts-v2.2.0` keeps mainnet off, with no mainnet pins, until this release is cut.
 
 | Component | Version |
 |---|---|
@@ -58,10 +66,10 @@ and the Node Manager UI stay refused on mainnet.
 | migrate-node-naming | 2.0.1 |
 | update-scripts | 2.2.2 |
 | setup-gateway | 2.4.0 |
-| lib/common (`COMMON_VERSION`) | 2.2.11 |
-| lib/gateway (`GATEWAY_VERSION`) | 2.4.0 |
+| lib/common (`COMMON_VERSION`) | 2.2.12 |
+| lib/gateway (`GATEWAY_VERSION`) | 2.4.1 |
 | lib/tn-heartbeat (`HEARTBEAT_VERSION`) | 2.2.1 |
-| telcoin-ui (`UI_VERSION`) | 2.1.4 |
+| telcoin-ui (`UI_VERSION`) | 2.1.5 |
 | install-ui | 2.1.1 |
 | update-node | 2.2.0 |
 | lib/alerts (`ALERTS_VERSION`) | 2.1.1 |
@@ -114,7 +122,7 @@ version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2
   `--json --phase=keygen --network mainnet` stopped at `Mainnet is not enabled in this script release ...` for every install method, and with only that switch on it still stopped before key generation, at the empty chain-config pins, after it had created the service user, the directories and `.node-meta`.
   It now runs with `--install-method existing --binary-path <binary>`: a binary whose `--version` lists any build feature is refused before anything on the host changes, the chain configs are skipped, the keytool signs the proof of possession for `--address`, the passphrase is stored as an encrypted credential, and the run says to send `node-info.yaml` and never `node-keys/` or the passphrase.
   `release`, `docker` and `source` are refused with a message that names this way.
-  Finalize, the interactive install and the Node Manager UI stay refused on mainnet with the message of before.
+  Finalize, the interactive install and the Node Manager UI stay refused on mainnet with the message of before while `TN_MAINNET_ENABLED` is 0; [lib/common 2.2.12](#libcommon-2212-libgateway-241-and-node-manager-ui-215) sets it to 1, and a mainnet keygen is then an ordinary keygen.
 - An existing binary on mainnet is held to the build-feature rule of mainnet releases and images (none), so a testnet or test build is refused.
   The mainnet keygen ran the `--binary-path` file as root for its `--version` before it checked that the file is root-owned, and with no time limit.
   It now runs it only once it is a root-owned file, not group- or other-writable, in root-owned directories (else `refusing <path>: the node binary must be a root-owned file, ...`, as on testnet), after every other input passed, and gives it 30 seconds (`... its --version did not finish within 30 seconds, ...`).
@@ -330,6 +338,20 @@ version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2
 - The heartbeat runner's state read (the `ExecStartPre` that lib/alerts writes) adds `-p Result`, so the state carries the node unit's `Result`.
 - lib/tn-heartbeat names that result in its down reasons when it is set and is not `success`: `service telcoin restarted after a failure (NRestarts N, result start-limit-hit)` and `service telcoin inactive (failed, result start-limit-hit)`. A `Result` of `success` adds nothing.
 
+### lib/common 2.2.12, lib/gateway 2.4.1 and Node Manager UI 2.1.5
+
+- lib/common pins the mainnet chain configs of telcoin-network `v1.0.0` (commit `b70e685c1d88cdf3a9d2fdcd40431bbf0cab61a0`), the first mainnet release: `MAINNET_CHAIN_CONFIGS_TAG` is `v1.0.0`, and `MAINNET_GENESIS_SHA256`, `MAINNET_COMMITTEE_SHA256` and `MAINNET_PARAMETERS_SHA256` hold one sha256 each, of `chain-configs/mainnet/genesis.yaml`, `committee.yaml` and `parameters.yaml` at that tag.
+  `MAINNET_BOOTSTRAP_SERVERS_SHA256` is the sha256 of `chain-configs/mainnet/bootstrap_servers.yaml` there, so a mainnet node given no `--bootstrap-peers` map gets the pinned file, and `MIN_SOURCE_VERSION_MAINNET` is `1.0.0`, so a mainnet ref older than `v1.0.0` is refused.
+- lib/gateway pins the mainnet worker-gateway image of that release: `GW_MAINNET_IMAGE_PIN` is `ghcr.io/telcoin-association/tn-worker-gateway@sha256:0acca824b63816ca0bef75a34a0d840765211202f559b1990bfa2e8af240610a` and `GW_MAINNET_PIN_RELEASE` is `v1.0.0`; `tools/check-gateway-pin.sh` passes for it and for the testnet pin.
+  `setup-gateway.sh --enable` on mainnet takes that image.
+- The mainnet switch is flipped in all three places: `readonly TN_MAINNET_ENABLED=1` in lib/common, `TN_MAINNET_ENABLED = True` in `ui/server.py` and `const SETUP_MAINNET_ENABLED = true;` in `ui/static/index.html`.
+  Option 2 of the network menu sets up mainnet with no `(coming soon)` and no `Mainnet has not launched yet.`, `--json --network mainnet` runs, and the Node Manager UI's setup wizard offers mainnet.
+  Finalize, the interactive install and the Node Manager UI are no longer refused on mainnet by the switch, and `setup-gateway.sh` no longer by an empty mainnet pin.
+  `TN_MAINNET_KEYGEN_ENABLED` stays 1 but matters only while `TN_MAINNET_ENABLED` is 0 (`setup_mainnet_keygen_only`), so a mainnet keygen is an ordinary keygen, with every install method.
+- Setup, finalize and edit-config's menu 13 fetch the mainnet chain configs from `v1.0.0` and check them against the pins.
+  A mainnet release install checks the release's chain-config lines against the pins, and a mainnet Docker install or image change is no longer refused for want of pins (`tn_docker_network_ok`).
+- The binary in the `v1.0.0` release tarball passes `tn_release_version_ok` for mainnet `v1.0.0` (version 1.0.0, no build features), and the image `ghcr.io/telcoin-association/tn-mainnet@sha256:e9999772de1280988db1720ec9731aaa03a8af19b75ab8459fc20daecdb0a1f4` passes `tn_docker_image_network_ok mainnet`.
+
 ## New keys, flags and exit codes
 
 | Key, flag or exit code | What it is |
@@ -360,7 +382,7 @@ version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2
 
 | Message (shortened) | What to do |
 |---|---|
-| `--install-method <method> cannot install a mainnet node yet: before genesis no mainnet release, image or source tag can be verified. ...` (mainnet keygen) | Generate the keys with `--install-method existing --binary-path <binary>` (OPERATOR.md section 2.12). |
+| `--install-method <method> cannot install a mainnet node yet: before genesis no mainnet release, image or source tag can be verified. ...` (mainnet keygen while `TN_MAINNET_ENABLED` is 0) | Generate the keys with `--install-method existing --binary-path <binary>` (OPERATOR.md section 2.12). |
 | `Refusing the node binary at <path>: it is not a mainnet build (This build has the features <features>; a mainnet build has none.) ...` | Build `telcoin-network` with no build features (`cargo build -p telcoin-network --bin telcoin-network --release --locked`) and pass that binary. |
 | `This host is recorded for mainnet (NETWORK=mainnet in <.node-meta>, written before keygen makes mainnet keys), and a mainnet BLS key must never be used on another network, so a <network> node is refused here. ...` | Finalize this host with `--network mainnet`; set up the testnet or devnet node on another host. |
 | `Could not derive the default RPC name from bls_public_key in <node-info.yaml> (...)`, `keytool set-rpc failed (rc <n>: ...)`, `After keytool set-rpc, worker 0 of <node-info.yaml> reads ...` or `Could not record <url> for your worker gateway: ...` (mainnet keygen, warnings) | The keys are fine. Set the URL later with `install-caddy.sh --phase=rpc-advertise --rpc-domain <name>` (OPERATOR.md section 2.12). |
@@ -421,6 +443,6 @@ OPERATOR.md section 9 lists the warnings about a bootstrap peers map that is lef
   `PUBLIC_RPC_DOMAIN`, as after a `--rpc-http` URL with an IP address, a port other than 443 or a
   path on a mainnet validator; it says so.
 - The default name answers only once the TAO has created its A record and a worker gateway runs
-  for it, and this scripts release pins no mainnet gateway image yet.
+  for it, from the mainnet gateway image this scripts release pins.
 - The partner guide still says that `--p2p-committee off` puts the earlier rules back. It is
   updated with the release, because the published guide describes the released scripts.

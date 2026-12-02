@@ -496,11 +496,22 @@ class MainnetAndImagesTest(ServerTestCase):
         self.assertTrue(server.DEFAULT_DOCKER_IMAGE.startswith(server.TESTNET_LEGACY_IMAGE_REPO + "@sha256:"))
         self.assertTrue(server.image_allowed(server.DEFAULT_DOCKER_IMAGE, "testnet"))
 
-    def test_mainnet_image_stays_off_until_mainnet_is_enabled(self):
+    def test_mainnet_image_is_looked_up_in_this_release(self):
+        calls = []
+        self.no_registry()
+        ghcr = server.MAINNET_IMAGE_REPO + "@sha256:" + "f" * 64
+        self.patch(server, "run", lambda cmd, timeout=10: calls.append(cmd) or (0, ghcr, ""))
+        self.assertIs(server.TN_MAINNET_ENABLED, True)
+        self.assertEqual(server.latest_docker_image("mainnet"), ghcr)
+        self.assertEqual(calls[-1][-1], "mainnet")
+
+    def test_switch_0_mainnet_image_stays_off_until_mainnet_is_enabled(self):
+        # This release ships TN_MAINNET_ENABLED = True; the off state of the
+        # releases before the launch is patched in.
         calls = []
         self.no_registry()
         self.patch(server, "run", lambda cmd, timeout=10: calls.append(cmd) or (1, "", ""))
-        self.assertIs(server.TN_MAINNET_ENABLED, False)
+        self.patch(server, "TN_MAINNET_ENABLED", False)
         self.assertEqual(server.latest_docker_image("mainnet"), "")
         self.assertEqual(server.latest_docker_image("devnet"), "")
         self.assertEqual(calls, [], "nothing is looked up for mainnet while it is off")

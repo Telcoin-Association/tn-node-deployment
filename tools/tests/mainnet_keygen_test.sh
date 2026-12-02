@@ -11,6 +11,12 @@
 # RPC URL gives worker 0 its default name (keytool set-rpc), recorded for the worker
 # gateway; every failure on that path is a warning.
 #
+# This release ships TN_MAINNET_ENABLED=1, where a mainnet keygen is the normal install
+# path and this mode does not apply. The mode is still shipped code, so every case below
+# runs against a copy of the library with the first switch at 0 ($T/sn/lib, the "switch
+# 0 copy"); the shipped library is asked only for the two switches and for
+# setup_mainnet_keygen_only's answer.
+#
 # The refusals run the real script in a child bash: each one stops before the root
 # check, so nothing under the fixture root is written. The keygen itself runs from a
 # copy of setup-node.sh without its last line, sourced at the top level, with the
@@ -25,17 +31,27 @@
 T="$TN_TEST_TMP"
 REC="$T/rec"
 export REC
-mkdir -p "$T/sn" "$T/off" "$T/bin" "$REC" "$T/root" "$T/cfg"
+mkdir -p "$T/sn" "$T/off" "$T/ship" "$T/bin" "$REC" "$T/root" "$T/cfg"
 grep -v '^main "\$@"$' "$TN_TEST_REPO/setup-node.sh" > "$T/sn/setup-node.sh"
+cp "$T/sn/setup-node.sh" "$T/ship/setup-node.sh"
 cp "$TN_TEST_REPO/setup-node.sh" "$T/sn/setup-node-run.sh"
 cp "$TN_TEST_REPO/setup-node.sh" "$T/off/setup-node-run.sh"
-ln -s "$TN_TEST_REPO/lib" "$T/sn/lib"
-# $T/off: the library with the key-generation switch at 0.
-cp -R "$TN_TEST_REPO/lib" "$T/off/lib"
+# $T/ship: the shipped library, the first switch at 1.
+ln -s "$TN_TEST_REPO/lib" "$T/ship/lib"
+# $T/sn: the library with the first switch at 0, where the keygen-only mode applies.
+cp -R "$TN_TEST_REPO/lib" "$T/sn/lib"
+sed 's/^readonly TN_MAINNET_ENABLED=1$/readonly TN_MAINNET_ENABLED=0/' \
+    "$TN_TEST_REPO/lib/common.sh" > "$T/sn/lib/common.sh"
+check "the switch 0 copy sets TN_MAINNET_ENABLED=0" yes \
+    "$(grep -qx 'readonly TN_MAINNET_ENABLED=0' "$T/sn/lib/common.sh" && echo yes || echo no)"
+# $T/off: that library with the key-generation switch at 0 too.
+cp -R "$T/sn/lib" "$T/off/lib"
 sed 's/^readonly TN_MAINNET_KEYGEN_ENABLED=1$/readonly TN_MAINNET_KEYGEN_ENABLED=0/' \
-    "$TN_TEST_REPO/lib/common.sh" > "$T/off/lib/common.sh"
+    "$T/sn/lib/common.sh" > "$T/off/lib/common.sh"
 check "the switch-off copy sets TN_MAINNET_KEYGEN_ENABLED=0" yes \
     "$(grep -qx 'readonly TN_MAINNET_KEYGEN_ENABLED=0' "$T/off/lib/common.sh" && echo yes || echo no)"
+check "the switch-off copy keeps TN_MAINNET_ENABLED=0" yes \
+    "$(grep -qx 'readonly TN_MAINNET_ENABLED=0' "$T/off/lib/common.sh" && echo yes || echo no)"
 
 # Stub node binaries. --version prints one "Build Features:" line holding the
 # features in <stub>.features; a call ending in --help prints clap help that lists
@@ -201,11 +217,20 @@ refused() {
 
 # ---- the switch ------------------------------------------------------------------------
 TN_ROOT_PREFIX="$T/root"
+# The shipped library, in a child bash (its readonly constants refuse a second source
+# here): both switches at 1, so a --json keygen on mainnet is the normal install path
+# and not the keygen-only mode. Prints the two switches and setup_mainnet_keygen_only's rc.
+SHIP="$(TN_ROOT_PREFIX="$T/root" "$BASH" -c '. "$1" > /dev/null 2>&1; set +e
+    rc=0; ( JSON_MODE=true; JSON_PHASE=keygen; JSON_NETWORK_INPUT=mainnet; setup_mainnet_keygen_only ) || rc=$?
+    printf "%s %s %s\n" "${TN_MAINNET_ENABLED-unset}" "${TN_MAINNET_KEYGEN_ENABLED-unset}" "$rc"' _ "$T/ship/setup-node.sh" 2> /dev/null)"
+check "shipped library: TN_MAINNET_ENABLED and TN_MAINNET_KEYGEN_ENABLED are 1 in this release" "1 1" "${SHIP% *}"
+check_rc "shipped library: no keygen-only mode for --json keygen on mainnet" 1 "${SHIP##* }"
+# Everything from here runs the switch 0 copy.
 tn_test_pre_common
 # shellcheck source=/dev/null
 source "$T/sn/setup-node.sh"
 set +e  # setup-node.sh makes SERVICE_NAME readonly
-check "TN_MAINNET_ENABLED stays 0" "0" "${TN_MAINNET_ENABLED-unset}"
+check "switch 0 copy: TN_MAINNET_ENABLED is 0" "0" "${TN_MAINNET_ENABLED-unset}"
 check "TN_MAINNET_KEYGEN_ENABLED is 1 in this release" "1" "${TN_MAINNET_KEYGEN_ENABLED-unset}"
 rc=0; tn_mainnet_keygen_enabled || rc=$?
 check_rc "tn_mainnet_keygen_enabled: rc 0" 0 "$rc"
@@ -214,14 +239,14 @@ mode() {  # mode JSON PHASE NETWORK -- setup_mainnet_keygen_only's rc
     ( JSON_MODE="$1"; JSON_PHASE="$2"; JSON_NETWORK_INPUT="$3"; setup_mainnet_keygen_only ) || rc=$?
     printf '%s\n' "$rc"
 }
-check_rc "keygen-only mode: --json keygen on mainnet" 0 "$(mode true keygen mainnet)"
-check_rc "keygen-only mode: not for finalize" 1 "$(mode true finalize mainnet)"
-check_rc "keygen-only mode: not for testnet" 1 "$(mode true keygen testnet)"
-check_rc "keygen-only mode: not outside --json" 1 "$(mode false keygen mainnet)"
+check_rc "switch 0 copy: keygen-only mode: --json keygen on mainnet" 0 "$(mode true keygen mainnet)"
+check_rc "switch 0 copy: keygen-only mode: not for finalize" 1 "$(mode true finalize mainnet)"
+check_rc "switch 0 copy: keygen-only mode: not for testnet" 1 "$(mode true keygen testnet)"
+check_rc "switch 0 copy: keygen-only mode: not outside --json" 1 "$(mode false keygen mainnet)"
 check_rc "keygen-only mode: not once mainnet is enabled" 1 \
     "$( rc=0; ( tn_mainnet_enabled() { return 0; }; JSON_MODE=true; JSON_PHASE=keygen; JSON_NETWORK_INPUT=mainnet; setup_mainnet_keygen_only ) || rc=$?; echo "$rc" )"
 
-# ---- refusals, each before the root check ---------------------------------------------
+# ---- refusals of the keygen-only mode (switch 0 copy), each before the root check -----
 child "$T/sn" "${MK[@]}" --install-method release --release-tag v1.0.0
 refused "release on mainnet" "--install-method release cannot install a mainnet node yet: ${BEFORE_GENESIS} ${WAY}"
 child "$T/sn" "${MK[@]}" --install-method docker --docker-image "ghcr.io/telcoin-association/tn-mainnet@sha256:$(printf '%064d' 0)"
@@ -264,15 +289,16 @@ check_rc "a 15-byte passphrase: rc 1" 1 "$RC"
 check "a 15-byte passphrase: the mainnet rule names 16 bytes" yes "$(has "$LAST" "16")"
 check "a 15-byte passphrase: nothing written" "" "$FILES"
 PASS="$PASS_SAVED"
-# Finalize, and the keygen with the switch at 0: the refusal of today, byte for byte.
+# Finalize, and the keygen with the key-generation switch at 0 too: the refusal of the
+# first switch at 0, byte for byte.
 child "$T/sn" --json --phase=finalize --network mainnet --install-method existing --binary-path "$T/bin/tn-main" \
     --listener-primary /ip4/0.0.0.0/udp/49590/quic-v1 --listener-worker /ip4/0.0.0.0/udp/49594/quic-v1
-refused "finalize on mainnet" "$MAINNET_OFF"
-check_has "finalize on mainnet: the error event of today" "{\"event\":\"error\",\"msg\":\"${MAINNET_OFF}\"}" "$OUT"
+refused "switch 0 copy: finalize on mainnet" "$MAINNET_OFF"
+check_has "switch 0 copy: finalize on mainnet: the error event of the switch at 0" "{\"event\":\"error\",\"msg\":\"${MAINNET_OFF}\"}" "$OUT"
 child "$T/off" "${MK[@]}" --install-method existing --binary-path "$T/bin/tn-main"
-refused "keygen with TN_MAINNET_KEYGEN_ENABLED=0" "$MAINNET_OFF"
+refused "switch 0 copy: keygen with TN_MAINNET_KEYGEN_ENABLED=0" "$MAINNET_OFF"
 
-# ---- the keygen ---------------------------------------------------------------------
+# ---- the keygen (switch 0 copy) -----------------------------------------------------
 if [[ "$(id -u)" == 0 ]]; then
     SERVICE_USER=nobody
     SERVICE_GROUP="$(id -gn nobody 2>/dev/null || echo nogroup)"

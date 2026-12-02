@@ -12,8 +12,10 @@
 # (derived here from the fixture: bootstrap_servers is {}), through
 # tn_chain_config_pin_ok; a changed, missing or symlinked file is refused before anything
 # is copied; the files are read from the fetched tag into the root-owned
-# chain-configs directory and the checkout is never moved; mainnet refuses
-# while its tag and pins are empty; the working directory is never searched.
+# chain-configs directory and the checkout is never moved; mainnet's tag is
+# v1.0.0 with one hash per file, and mainnet as it shipped before them (no tag,
+# no pins: the functions that read them replaced) refuses; the working
+# directory is never searched.
 # git is a stand-in that records argv and serves the fixture files as blobs.
 #
 #   bash tools/tests/genesis_hash_test.sh
@@ -102,12 +104,25 @@ cp "$FX"/*.yaml "$T/bad2/"
 printf '# changed\n' >> "$T/bad2/committee.yaml"
 cp "$FX/genesis.yaml" "$FX/committee.yaml" "$T/two/"
 
+# UNPIN=1 runs chk, pok, ft, en, wr and infra with mainnet as it shipped before
+# v1.0.0, no tag and no pins: the mainnet constants are readonly, so unpin
+# replaces the functions that read them inside the subshell each helper runs
+# in. Only mainnet runs that way.
+UNPIN=0
+unpin() {
+    [[ $UNPIN == 1 ]] || return 0
+    tn_chain_configs_tag() { :; }
+    tn_chain_config_pin() { :; }
+    tn_bootstrap_servers_pin() { return 0; }
+}
 chk() {
     local rc=0
-    tn_chain_configs_check "$1" "$2" > "$T/out" 2>&1 || rc=$?
+    ( unpin; tn_chain_configs_check "$1" "$2" ) > "$T/out" 2>&1 || rc=$?
     printf '%s\n' "$rc"
 }
 has() { grep -qF -- "$1" "$T/out" && echo yes || echo no; }
+# one_sha VALUE -- yes when VALUE is one lowercase 64-hex sha256.
+one_sha() { printf '%s\n' "$1" | grep -qxE '[0-9a-f]{64}' && echo yes || echo no; }
 
 # ---- the pins and the fixture files -----------------------------------------------------
 check "pins: testnet tag recorded" "v0.16.0-adiri" "$TESTNET_CHAIN_CONFIGS_TAG"
@@ -132,8 +147,10 @@ cp "$FX/genesis.yaml" "$FX/parameters.yaml" "$T/v18/"
 awk '/^bootstrap_servers:/ { print "bootstrap_servers: {}"; exit } { print }' "$FX/committee.yaml" > "$T/v18/committee.yaml"
 check "the v0.18.0-adiri committee.yaml: its hash, no bootstrap servers" "${NEW_COMMITTEE} 0" \
     "$(sha256sum < "$T/v18/committee.yaml" | cut -d' ' -f1) $(grep -c '/quic-v1/p2p/' "$T/v18/committee.yaml")"
-check "mainnet genesis pin empty until the ceremony" "" "$MAINNET_GENESIS_SHA256"
-check "mainnet chain-config tag empty until the ceremony" "" "$MAINNET_CHAIN_CONFIGS_TAG"
+check "pins: mainnet tag recorded (v1.0.0, the first mainnet release)" "v1.0.0" "$MAINNET_CHAIN_CONFIGS_TAG"
+for f in genesis committee parameters; do
+    check "pins: mainnet ${f}.yaml pins one sha256" yes "$(one_sha "$(tn_chain_config_pin mainnet "${f}.yaml")")"
+done
 
 # ---- tn_chain_configs_check ---------------------------------------------------------------
 check_rc "testnet fixture passes" 0 "$(chk "$T/good" testnet)"
@@ -151,13 +168,18 @@ check_rc "symlinked genesis refused" 1 "$(chk "$T/link" testnet)"
 mkdir -p "$T/missing"
 cp "$FX/genesis.yaml" "$FX/committee.yaml" "$T/missing/"
 check_rc "missing parameters refused" 1 "$(chk "$T/missing" testnet)"
-check_rc "mainnet refused while its pins are empty" 1 "$(chk "$T/good" mainnet)"
-check "mainnet: says the pins are not published" yes "$(has "no pinned sha256")"
+UNPIN=1
+check_rc "mainnet with no pins (as before v1.0.0) refused" 1 "$(chk "$T/good" mainnet)"
+check "mainnet with no pins (as before v1.0.0): says the pins are not published" yes "$(has "no pinned sha256")"
+UNPIN=0
+check_rc "mainnet at v1.0.0: the testnet files are refused" 1 "$(chk "$T/good" mainnet)"
+check "mainnet at v1.0.0: the line names the mainnet pin" yes \
+    "$(has "$T/good/genesis.yaml: sha256 ${TESTNET_GENESIS_SHA256}, expected ${MAINNET_GENESIS_SHA256} (mainnet).")"
 check_rc "devnet: no pins, warned, rc 0" 0 "$(chk "$T/good" devnet)"
 check_rc "unknown network refused" 1 "$(chk "$T/good" foo)"
 check_rc "empty network refused" 1 "$(chk "$T/good" "")"
-# One hash per file, as mainnet's pins will be after the ceremony: matched exactly,
-# and the line names that one value, as before the committee list.
+# One hash per file, as mainnet's pins are at v1.0.0: matched exactly, and the
+# line names that one value, as before the committee list.
 one_pin() {
     case "${2:-}" in
         genesis.yaml) printf '%s\n' "$TESTNET_GENESIS_SHA256" ;;
@@ -171,7 +193,7 @@ check "one pin per file: the line names the one value" yes \
     "$(has "$T/v18/committee.yaml: sha256 ${NEW_COMMITTEE}, expected ${OLD_COMMITTEE} (mainnet).")"
 
 # ---- tn_chain_config_pin_ok ---------------------------------------------------------------
-pok() { local rc=0; tn_chain_config_pin_ok "$@" || rc=$?; printf '%s\n' "$rc"; }
+pok() { local rc=0; ( unpin; tn_chain_config_pin_ok "$@" ) || rc=$?; printf '%s\n' "$rc"; }
 check_rc "pin_ok: testnet committee.yaml, the v0.16.0-adiri file" 0 "$(pok testnet committee.yaml "$OLD_COMMITTEE")"
 check_rc "pin_ok: testnet committee.yaml, the v0.18.0-adiri file" 0 "$(pok testnet committee.yaml "$NEW_COMMITTEE")"
 check_rc "pin_ok: testnet committee.yaml, another hash" 1 \
@@ -181,14 +203,19 @@ check_rc "pin_ok: a prefix of a hash" 1 "$(pok testnet committee.yaml "${OLD_COM
 check_rc "pin_ok: an empty hash" 1 "$(pok testnet committee.yaml "")"
 check_rc "pin_ok: testnet genesis.yaml" 0 "$(pok testnet genesis.yaml "$TESTNET_GENESIS_SHA256")"
 check_rc "pin_ok: a committee hash is not a genesis pin" 1 "$(pok testnet genesis.yaml "$OLD_COMMITTEE")"
-check_rc "pin_ok: mainnet pins nothing yet" 1 "$(pok mainnet committee.yaml "$OLD_COMMITTEE")"
+UNPIN=1
+check_rc "pin_ok: mainnet with no pins (as before v1.0.0) accepts nothing" 1 "$(pok mainnet genesis.yaml "$MAINNET_GENESIS_SHA256")"
+UNPIN=0
+check_rc "pin_ok: mainnet genesis.yaml, the v1.0.0 pin" 0 "$(pok mainnet genesis.yaml "$MAINNET_GENESIS_SHA256")"
+check_rc "pin_ok: mainnet committee.yaml, the v1.0.0 pin" 0 "$(pok mainnet committee.yaml "$MAINNET_COMMITTEE_SHA256")"
+check_rc "pin_ok: a testnet committee.yaml is not a mainnet pin" 1 "$(pok mainnet committee.yaml "$OLD_COMMITTEE")"
 check_rc "pin_ok: devnet pins nothing" 1 "$(pok devnet committee.yaml "$OLD_COMMITTEE")"
 check_rc "pin_ok: another file" 1 "$(pok testnet bootstrap_servers.yaml "$OLD_COMMITTEE")"
 
 # ---- tn_chain_configs_tag, tn_chain_configs_dir -------------------------------------------
 TAG="$TESTNET_CHAIN_CONFIGS_TAG"
 check "tag: testnet" "$TAG" "$(tn_chain_configs_tag testnet)"
-check "tag: mainnet has none yet" "" "$(tn_chain_configs_tag mainnet)"
+check "tag: mainnet, v1.0.0" "v1.0.0" "$(tn_chain_configs_tag mainnet)"
 check "tag: devnet has none" "" "$(tn_chain_configs_tag devnet)"
 check "tag: unknown network has none" "" "$(tn_chain_configs_tag foo)"
 CC="$T/root/etc/telcoin/chain-configs"
@@ -227,7 +254,7 @@ fresh() {
 # and fd 9 open (the update lock a caller holds); the output goes to $T/out,
 # the rc is printed.
 ft() {
-    ( export TMPDIR="$T/tmp"; tn_chain_configs_from_tag "$@" ) > "$T/out" 2>&1 9> "$T/lock9"
+    ( export TMPDIR="$T/tmp"; unpin; tn_chain_configs_from_tag "$@" ) > "$T/out" 2>&1 9> "$T/lock9"
     printf '%s\n' "$?"
 }
 # pf KIND MSG -- a progress fn: "KIND|MSG" lines in $REC/pf.
@@ -318,10 +345,24 @@ if [[ "$(id -u)" == 0 ]]; then
 else
     skip "from_tag: another account's checkout is refused" "needs root to chown the fixture"
 fi
-check_rc "from_tag: mainnet has no tag yet" 1 "$(ft "$SRC" mainnet)"
-check "from_tag: mainnet, says so" yes "$(has "mainnet has no pinned chain-config tag; nothing was read.")"
+UNPIN=1
+check_rc "from_tag: mainnet with no tag (as before v1.0.0)" 1 "$(ft "$SRC" mainnet)"
+check "from_tag: mainnet with no tag (as before v1.0.0), says so" yes "$(has "mainnet has no pinned chain-config tag; nothing was read.")"
+UNPIN=0
 check_rc "from_tag: devnet has no tag" 1 "$(ft "$SRC" devnet)"
 check "from_tag: no tag, no git" "" "$(argv)"
+# Mainnet at v1.0.0: that tag is fetched, and the testnet files the stand-in serves
+# for it (with a bootstrap_servers.yaml, which mainnet pins too) are refused.
+mkdir -p "$T/mnblobs"
+cp "$FX"/*.yaml "$T/mnblobs/"
+printf 'bootstrap_servers: {}\n' > "$T/mnblobs/bootstrap_servers.yaml"
+fresh; GIT_REFS="refs/tn-remote-tags/v1.0.0"; GIT_BLOBS="$T/mnblobs"
+check_rc "from_tag: mainnet at v1.0.0, the testnet files refused" 1 "$(ft "$SRC" mainnet)"
+check "from_tag: mainnet at v1.0.0, says they do not match" yes \
+    "$(has "The mainnet chain configs at v1.0.0 do not match the pins; nothing was installed.")"
+check_has "from_tag: mainnet at v1.0.0, v1.0.0 is fetched" \
+    "-C $SRC fetch --quiet --no-tags origin +refs/tags/v1.0.0:refs/tn-remote-tags/v1.0.0" "$(argv)"
+check "from_tag: mainnet at v1.0.0, nothing installed" "no" "$([[ -e "$CC/mainnet" ]] && echo yes || echo no)"
 
 # ---- from_tag after verification (V-FIX-S) --------------------------------------------------
 # Every git child runs over https only, with fd 9 closed and without the
@@ -468,7 +509,7 @@ check "staging under TN_ROOT_PREFIX: nothing made outside the prefix, nothing le
 # subshell; the rc is printed only when it returned (an exit prints nothing).
 en() {
     : > "$REC/ensure"
-    ( export TMPDIR="$T/tmp"
+    ( export TMPDIR="$T/tmp"; unpin
       TN_GENESIS_DIR="${2:-}" ensure_chain_configs_available "$1" "${3:-}"; printf '%s\n' "$?" > "$REC/ensure" ) > "$T/out" 2>&1
     cat "$REC/ensure"
 }
@@ -516,12 +557,13 @@ check_rc "ensure: a --genesis-dir that does not match is refused" 1 "$(en testne
 check_rc "ensure: a pinned --genesis-dir passes" 0 "$(en testnet "$T/good")"
 check "ensure: --genesis-dir, no git" "" "$(argv)"
 check "ensure: --genesis-dir, nothing installed" "no" "$([[ -e "$DEST" ]] && echo yes || echo no)"
-fresh
-check_rc "ensure: mainnet refused while unpinned" 1 "$(en mainnet)"
-check "ensure: mainnet runs no git" "" "$(argv)"
-check "ensure: mainnet, the checkout is used as published" yes \
+fresh; UNPIN=1
+check_rc "ensure: mainnet with no pins (as before v1.0.0) refused" 1 "$(en mainnet)"
+UNPIN=0
+check "ensure: mainnet with no pins (as before v1.0.0) runs no git" "" "$(argv)"
+check "ensure: mainnet with no pins (as before v1.0.0), the checkout is used as published" yes \
     "$(has "Repository present; mainnet chain configs are used as published (no pull).")"
-check "ensure: mainnet, no prompt" "" "$(cat "$REC/confirm")"
+check "ensure: mainnet with no pins (as before v1.0.0), no prompt" "" "$(cat "$REC/confirm")"
 fresh
 check_rc "ensure: devnet with a checkout" 0 "$(en devnet)"
 check "ensure: devnet still pulls --ff-only" yes "$(grep -q "^-C $SRC pull --ff-only\$" "$REC/git.argv" && echo yes || echo no)"
@@ -613,7 +655,7 @@ eval "$(declare -f step_write_config | sed -e '1s/^step_write_config /swc /' \
 wr() {
     rm -rf "${T:?}/data/genesis" "$T/data/parameters.yaml"
     : > "$REC/as_user"
-    ( cd "$T" && TN_GENESIS_DIR="$1" swc ) > "$T/out" 2>&1
+    ( cd "$T" && unpin && TN_GENESIS_DIR="$1" swc ) > "$T/out" 2>&1
     printf '%s\n' "$?"
 }
 # copied -- the sha256 of the three files step_write_config put in the data dir.
@@ -673,11 +715,16 @@ check "write: nothing found, the hint names the tag, the reader and --genesis-di
   ->  Copy the three raw files, readable by ${SERVICE_USER}, into $T/conf/chain-configs/testnet/,
   ->  or run setup again with --genesis-dir <dir>, any directory that holds them." "$(hint)"
 NETWORK=mainnet
-check_rc "write: mainnet, nothing found" 1 "$(wr "")"
-check "write: mainnet has no tag, the hint names main" yes \
+UNPIN=1
+check_rc "write: mainnet with no tag (as before v1.0.0), nothing found" 1 "$(wr "")"
+UNPIN=0
+check "write: mainnet with no tag (as before v1.0.0), the hint names main" yes \
     "$(has "https://github.com/Telcoin-Association/telcoin-network/tree/main/chain-configs/mainnet/")"
-check "write: mainnet has no tag, the files are at main" yes \
+check "write: mainnet with no tag (as before v1.0.0), the files are at main" yes \
     "$(has "genesis.yaml, committee.yaml and parameters.yaml are in chain-configs/mainnet/ at main:")"
+check_rc "write: mainnet at v1.0.0, nothing found" 1 "$(wr "")"
+check "write: mainnet at v1.0.0, the hint names v1.0.0" yes \
+    "$(has "https://github.com/Telcoin-Association/telcoin-network/tree/v1.0.0/chain-configs/mainnet/")"
 # Devnet has no tag: its chain-configs directory is not put ahead of the checkout.
 NETWORK=devnet
 DEVPIN="$(tn_chain_configs_dir devnet)"
@@ -729,6 +776,7 @@ infra() {
       write_node_meta_runner() { :; }
       verify_binary() { :; }
       prepare_node_extra_flags() { :; }
+      unpin
       exec 3> "$T/json"
       cd "$T" || exit
       TN_GENESIS_DIR="${1:-}" step_create_infrastructure ) > "$T/out" 2>&1
@@ -779,12 +827,12 @@ fresh
 check "infra: a --genesis-dir that does not match ends the run as refused" "$(ends 1 "$REFUSED")" "$(last "$(infra "$T/bad")")"
 check "infra: --genesis-dir, the cause is a log event before the error" yes \
     "$(before "WARNING: $T/bad/genesis.yaml: sha256 " "$REFUSED_EV")"
-fresh; NETWORK=mainnet
+fresh; NETWORK=mainnet; UNPIN=1
 MN_REFUSED="The mainnet chain configs were refused (see above); nothing was copied."
-check "infra: mainnet without pins ends the run as refused" "$(ends 1 "$MN_REFUSED")" "$(last "$(infra)")"
-check "infra: mainnet, the cause is a log event before the error" yes \
+check "infra: mainnet with no pins (as before v1.0.0) ends the run as refused" "$(ends 1 "$MN_REFUSED")" "$(last "$(infra)")"
+check "infra: mainnet with no pins (as before v1.0.0), the cause is a log event before the error" yes \
     "$(before "WARNING: mainnet has no pinned sha256 for genesis.yaml yet" "{\"event\":\"error\",\"msg\":\"${MN_REFUSED}\"}")"
-NETWORK=testnet
+NETWORK=testnet; UNPIN=0
 # rc 2 keeps its line.
 fresh; GIT_FETCH_RC=1; GIT_REFS=""
 NOGET="Could not get the testnet chain configs (see above)."
