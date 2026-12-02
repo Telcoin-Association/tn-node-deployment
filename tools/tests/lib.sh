@@ -47,7 +47,16 @@ FAILS=0
 SKIPS=0
 
 # macOS sets TMPDIR with a trailing slash; strip it so no path holds "//".
-_tn_test_tmpdir="${TMPDIR:-/tmp}"
+# On macOS the test tree goes under /tmp, not $TMPDIR, unless TN_TEST_TMPDIR
+# names a directory: gpg-agent keeps its sockets inside GNUPGHOME, and a Unix
+# socket path is at most 104 bytes there. The throwaway homes the release
+# checks make under this tree pass that limit below the 48-byte $TMPDIR, so
+# the agent exits at once and each `gpg --import` waits 8 s for it (about 9 s
+# per signed tag; 2 min per run of assemble_site_test and source_ref_test).
+_tn_test_tmpdir="${TN_TEST_TMPDIR:-${TMPDIR:-/tmp}}"
+if [ -z "${TN_TEST_TMPDIR:-}" ] && [ "$(uname -s 2>/dev/null)" = Darwin ]; then
+    _tn_test_tmpdir=/tmp
+fi
 TN_TEST_TMP="$(mktemp -d "${_tn_test_tmpdir%/}/tn_test.XXXXXX")" || {
     echo "tools/tests/lib.sh: mktemp failed" >&2
     exit 1
