@@ -16,8 +16,8 @@
 #      (not a draft), and its release workflow run (the run of the "release"
 #      event for TAG) completed with conclusion success and a green
 #      verify-release job. A release published with GITHUB_TOKEN starts no
-#      such run: the tool then prints the dispatch that runs the check and
-#      takes the green run's URL as --run-url. --no-run-check skips this step;
+#      such run: the tool prints the dispatch and accepts its green run URL
+#      when the verification job log identifies TAG. --no-run-check skips this step;
 #      the commit message then says the run was not checked.
 #   2. SHA256SUMS and SHA256SUMS.asc of TAG are downloaded over https, and the
 #      signature is verified against lib/release-keys by _tn_release_keyring
@@ -257,6 +257,9 @@ case "$TN_P2P_ALLOW_BASE_URL" in
 esac
 PPA_SLUG="${TN_P2P_ALLOW_BASE_URL#https://github.com/}"
 PPA_SLUG="${PPA_SLUG%/releases/download}"
+if [ "$opt_run" -eq 1 ] && [ "${PPA_RUN_URL%%\?*}" != "https://github.com/${PPA_SLUG}/actions/runs/${PPA_RUN_ID}" ]; then
+    cannot "--run-url must name an Actions run in ${PPA_SLUG}"
+fi
 
 if [ "$opt_dir" -eq 0 ] && [ "$opt_base" -eq 0 ]; then
     PPA_BASE="${TN_P2P_ALLOW_BASE_URL%/}"
@@ -308,7 +311,7 @@ PPA_WORK="$(mktemp -d "${ppa_tmp%/}/pin-p2p-allow.XXXXXX")" \
 # PPA_RELEASE_URL and PPA_RUN_LINE for the commit message. rc 0, 1 refused,
 # 2 gh failed.
 _ppa_run_check() {
-    local tag="$1" out draft pre url id status concl runurl jobs
+    local tag="$1" out draft pre url id status concl runurl jobs job_id path event ref trace
     if ! out="$(gh release view "$tag" --repo "$PPA_SLUG" --json isDraft,isPrerelease,url \
         --jq '"\(.isDraft) \(.isPrerelease) \(.url)"' 2>/dev/null)"; then
         printf 'release: cannot check: gh release view %s --repo %s failed (no such release, no network, or gh is not logged in)\n' \
@@ -348,12 +351,12 @@ _ppa_run_check() {
         read -r id status concl runurl <<< "$out"
     fi
     if ! out="$(gh run view "$id" --repo "$PPA_SLUG" --json status,conclusion,url,jobs \
-        --jq '"\(.status) \(.conclusion) \(.url) " + ([.jobs[] | select(.name == "'"$PPA_VERIFY_JOB"'") | .conclusion] | join(","))' \
+        --jq '"\(.status) \(.conclusion) \(.url) " + ([.jobs[] | select(.name == "'"$PPA_VERIFY_JOB"'") | .conclusion] | join(",")) + " " + ([.jobs[] | select(.name == "'"$PPA_VERIFY_JOB"'") | .databaseId | tostring] | join(","))' \
         2>/dev/null)"; then
         printf 'run: cannot check: gh run view %s --repo %s failed\n' "$id" "$PPA_SLUG"
         return 2
     fi
-    read -r status concl runurl jobs <<< "$out"
+    read -r status concl runurl jobs job_id <<< "$out"
     if [ "$status" != "completed" ]; then
         printf 'run: refused: run %s is %s, not completed; wait for it (gh run watch %s --repo %s --exit-status)\n' \
             "$runurl" "$status" "$id" "$PPA_SLUG"
@@ -368,6 +371,52 @@ _ppa_run_check() {
             "$runurl" "$PPA_VERIFY_JOB" "${jobs:-no such job}"
         return 1
     fi
+    if ! out="$(gh api "repos/${PPA_SLUG}/actions/runs/${id}" \
+        --jq '"\(.path) \(.event) \(.head_branch)"' 2>/dev/null)"; then
+        printf 'run: cannot check: could not read run metadata for %s\n' "$runurl"
+        return 2
+    fi
+    read -r path event ref <<< "$out"
+    if [ "$path" != ".github/workflows/${PPA_WORKFLOW}" ]; then
+        printf 'run: refused: %s did not run %s\n' "$runurl" "$PPA_WORKFLOW"
+        return 1
+    fi
+    case "$event" in
+        release)
+            if [ "$ref" != "$tag" ]; then
+                printf 'run: refused: %s verified release %s, expected %s\n' "$runurl" "$ref" "$tag"
+                return 1
+            fi
+            ;;
+        workflow_dispatch)
+            if [ "$opt_run" -ne 1 ] || [ "$ref" != main ] || [[ ! "$job_id" =~ ^[0-9]+$ ]]; then
+                printf 'run: refused: %s must be an explicit verify dispatch from main\n' "$runurl"
+                return 1
+            fi
+            if ! trace="$(gh run view --repo "$PPA_SLUG" --job "$job_id" --log 2>/dev/null)"; then
+                printf 'run: cannot check: could not read %s job log for %s\n' "$PPA_VERIFY_JOB" "$runurl"
+                return 2
+            fi
+            # The workflow sets RELEASE_TAG from the dispatch input. The
+            # runner logs that environment value even if the step name is absent.
+            if ! printf '%s\n' "$trace" | LC_ALL=C awk -F '\t' -v tag="$tag" -v job="$PPA_VERIFY_JOB" '
+                $1 == job && $3 ~ /^[0-9][^ ]*Z +RELEASE_TAG: +/ {
+                    value = $3
+                    sub(/^[0-9][^ ]*Z +RELEASE_TAG: +/, "", value)
+                    sub(/[[:space:]]+$/, "", value)
+                    seen = 1
+                    if (value != tag) mismatch = 1
+                }
+                END { exit (!seen || mismatch) }'; then
+                printf 'run: refused: %s does not verify requested tag %s\n' "$runurl" "$tag"
+                return 1
+            fi
+            ;;
+        *)
+            printf 'run: refused: %s is neither a release run nor a verify dispatch\n' "$runurl"
+            return 1
+            ;;
+    esac
     printf 'run: ok: %s completed with conclusion success and %s green (%s)\n' "$PPA_WORKFLOW" "$PPA_VERIFY_JOB" "$runurl"
     PPA_RUN_LINE="Release workflow, green: ${runurl}"
     return 0

@@ -66,15 +66,22 @@ SH
 chmod 0755 "$BIN/curl"
 
 # gh: logs each call to $PPT_GH_LOG and answers from GH_REL ("draft prerelease
-# url"), GH_LIST ("id status conclusion url"; empty for no run) and GH_VIEW
-# ("status conclusion url verify-release-conclusion"). The value "fail" exits 1.
+# url"), GH_LIST ("id status conclusion url"), GH_VIEW ("status conclusion url
+# verify-release-conclusion job-id"), GH_RUN_META and GH_VERIFY_LOG.
+# The value "fail" exits 1.
 cat > "$BIN/gh" <<'SH'
 #!/bin/sh
 echo "gh $*" >> "$PPT_GH_LOG"
 case "$1 $2" in
     "release view") v="${GH_REL-false false https://github.example.invalid/release/$3}" ;;
     "run list") v="${GH_LIST-7 completed success https://github.example.invalid/actions/runs/7}" ;;
-    "run view") v="${GH_VIEW-completed success https://github.example.invalid/actions/runs/$3 success}" ;;
+    "run view")
+        if [ "$3" = --repo ]; then
+            v="${GH_VERIFY_LOG-}"
+        else
+            v="${GH_VIEW-completed success https://github.example.invalid/actions/runs/$3 success 4242}"
+        fi ;;
+    "api repos/"*) v="${GH_RUN_META-.github/workflows/release.yaml release $PPT_TAG}" ;;
     *) exit 1 ;;
 esac
 [ "$v" != fail ] || exit 1
@@ -169,6 +176,7 @@ newkey rel >/dev/null
 newkey other >/dev/null
 cp "$T/rel.asc" "$T/keys/rel.asc"
 TAG=v9.9.9
+export PPT_TAG="$TAG"
 TARX="tn-p2p-allow-sync-${TAG}-x86_64-unknown-linux-musl.tar.gz"
 SUMX="$(printf 'x86_64 tarball of %s' "$TAG" | _h)"
 SUMA="$(printf 'aarch64 tarball of %s' "$TAG" | _h)"
@@ -321,7 +329,8 @@ expect "gh: a published release with a green run" 0 \
     "Release workflow, green: https://github.example.invalid/actions/runs/7"
 check "gh: release view, run list and run view, in that order" "release view ${TAG}
 run list --repo
-run view 7" "$(gh_calls)"
+run view 7
+api repos/${SLUG}/actions/runs/7 --jq" "$(gh_calls)"
 says "gh: run list asks for the release event of the tag" \
     " --workflow release.yaml --event release --branch ${TAG} --limit 1 " "$GHLOG"
 common "$C" "$OLD_TAG" "$OLD_SUM"
@@ -369,7 +378,34 @@ expect "gh: --run-url names the run" 0 \
     "run: ok: release.yaml completed with conclusion success and verify-release green (https://github.example.invalid/actions/runs/42)" \
     "Release workflow, green: https://github.example.invalid/actions/runs/42"
 check "gh: --run-url skips run list" "release view ${TAG}
-run view 42" "$(gh_calls)"
+run view 42
+api repos/${SLUG}/actions/runs/42 --jq" "$(gh_calls)"
+
+common "$C" "$OLD_TAG" "$OLD_SUM"
+RUN_URL="https://github.com/${SLUG}/actions/runs/42"
+export GH_RUN_META=".github/workflows/release.yaml release v9.9.8"
+run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "$RUN_URL"
+expect "gh: an earlier successful release is refused" 1 "verified release v9.9.8, expected ${TAG}"
+export GH_RUN_META=".github/workflows/other.yaml release ${TAG}"
+run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "$RUN_URL"
+expect "gh: the release workflow is required" 1 "did not run release.yaml"
+unset GH_RUN_META
+run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "https://github.com/other/repo/actions/runs/42"
+expect "gh: an unrelated run URL is refused" 2 "--run-url must name an Actions run in ${SLUG}"
+
+export GH_RUN_META=".github/workflows/release.yaml workflow_dispatch main"
+export GH_VERIFY_LOG=""
+run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "$RUN_URL"
+expect "gh: the dispatch must identify the tag" 1 "does not verify requested tag ${TAG}"
+GH_VERIFY_LOG="$(printf 'verify-release\tUNKNOWN STEP\t2026-12-01T20:18:05.7800609Z   RELEASE_TAG: v9.9.8')"
+run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "$RUN_URL"
+expect "gh: a dispatch for a different tag is refused" 1 "does not verify requested tag ${TAG}"
+check "gh: refusals leave the old pin" "$OLD_TAG" "$(var "$C" TN_P2P_ALLOW_VERSION)"
+GH_VERIFY_LOG="$(printf 'verify-release\tUNKNOWN STEP\t2026-12-01T20:18:05.7800609Z   RELEASE_TAG: %s' "$TAG")"
+run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "$RUN_URL"
+expect "gh: a dispatch for the requested tag is accepted" 0 "verify-release green"
+says "gh: the verification log uses the verified job id" "--job 4242 --log" "$GHLOG"
+unset GH_RUN_META GH_VERIFY_LOG
 check "gh: no work directory is left" no "$(work_left)"
 
 # --- online ------------------------------------------------------------------------------
