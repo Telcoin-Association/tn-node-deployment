@@ -97,7 +97,7 @@ cp "$tf" "$ATEST_T/runner-saw" 2>/dev/null || : > "$ATEST_T/runner-saw"
 mkdir -p "$d"
 now="$(date +%s)"
 [ "$sc" = stale ] && now=$((now - 1000))
-out="version=2.1.0
+out="version=2.2.0
 last_run=${now}
 mono=500
 last_status=up
@@ -934,7 +934,7 @@ run alerts_status
 check "status on: no issue" "0" "$RC" || printf '%s\n' "$OUT" | sed 's/^/      /'
 check "status on: the lines" "yes yes yes yes yes" \
     "$(has "$OUT" "Private alerts: on") $(has "$OUT" "timer active, next run Wed 2026-11-04 12:00:00 UTC") $(has "$OUT" "s ago: up, CvvActive block 1234567 epoch 42") $(has "$OUT" "target 1 kuma@kuma.example.org ok 200") $(has "$OUT" "target 2 webhook@hooks.example.net ok 200")"
-check "status on: ALERTS_ST_*" "true active up 2.1.1" "$ALERTS_ST_ENABLED $ALERTS_ST_TIMER $ALERTS_ST_LAST_STATUS $ALERTS_ST_RUNNER_VERSION"
+check "status on: ALERTS_ST_*" "true active up 2.2.1" "$ALERTS_ST_ENABLED $ALERTS_ST_TIMER $ALERTS_ST_LAST_STATUS $ALERTS_ST_RUNNER_VERSION"
 check "status on: last run recorded" "yes" "$([[ "$ALERTS_ST_LAST_RUN" =~ ^[0-9]+$ ]] && echo yes)"
 rm -f "$T/timer-active"
 run alerts_status

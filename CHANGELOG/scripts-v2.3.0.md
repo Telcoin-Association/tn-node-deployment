@@ -41,7 +41,7 @@ that cannot be reached at genesis cannot be fixed in time.
    leaves room for the restart in the epoch margin; a failed start of the node unit reaches the
    alerts add-on at once (see [update-node 2.2.0](#update-node-220),
    [lib/common 2.2.11](#libcommon-2211) and
-   [lib/alerts 2.1.1 and lib/tn-heartbeat 2.1.1](#libalerts-211-and-libtn-heartbeat-211);
+   [lib/alerts 2.1.1 and lib/tn-heartbeat 2.2.1](#libalerts-211-and-libtn-heartbeat-221);
    OPERATOR.md sections 4.2 and 9).
 
 Nothing here enables mainnet: `TN_MAINNET_ENABLED` stays 0, and finalize, the interactive install
@@ -52,18 +52,19 @@ and the Node Manager UI stay refused on mainnet.
 | firewall-setup | 2.2.1 |
 | setup-node | 2.1.8 |
 | edit-config | 2.2.4 |
-| check-node | 2.2.2 |
+| check-node | 2.3.0 |
+| prepare-stake | 2.1.0 |
 | install-caddy | 2.2.2 |
 | migrate-node-naming | 2.0.1 |
 | update-scripts | 2.2.2 |
 | setup-gateway | 2.4.0 |
 | lib/common (`COMMON_VERSION`) | 2.2.11 |
 | lib/gateway (`GATEWAY_VERSION`) | 2.4.0 |
+| lib/tn-heartbeat (`HEARTBEAT_VERSION`) | 2.2.1 |
 | telcoin-ui (`UI_VERSION`) | 2.1.4 |
 | install-ui | 2.1.1 |
 | update-node | 2.2.0 |
 | lib/alerts (`ALERTS_VERSION`) | 2.1.1 |
-| lib/tn-heartbeat (`HEARTBEAT_VERSION`) | 2.1.1 |
 
 Every other script, library and UI file keeps its version; `ui/telcoin-ui-helper.sh` has no
 version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2.0 need lib/common
@@ -201,6 +202,33 @@ version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2
   A 200 is `public RPC: OK`. A name that does not resolve and is the node's default name (`tn_rpc_default_host`, when the library has it) gets a warning that its A record comes from the TAO, with the handoff and the route to a name of one's own; another such name gets `fix: point the A record of <name> at your worker gateway's static IP`; any other answer names `bash setup-gateway.sh --status` on the gateway host.
   It never probes wss or names `rpc-enable` there, and, like the rest of the block, it only warns: no health issue, no change to the exit code.
 
+### check-node 2.3.0
+
+- Fix for verdicts of healthy on a node that is not (this repository's #95).
+  These now count as issues: the network comparison that did not run (a reference RPC on another chain, or a failed probe; not with `--no-network`), more than 5 service restarts, a local RPC that is `DOWN` or has `eth_chainId` `DISABLED`, and a consensus tip older than the stale threshold (60 s).
+- A reference RPC that serves another chain is refused with an error (`<rpc> serves chain <X> (<name>), not chain <Y> (<network>) -- the network comparison is refused`), not skipped with a warning.
+  On mainnet the default reference RPC, `https://rpc.telcoin.network`, serves chain 2017 until mainnet launches, so a mainnet run needs `--network-rpc <mainnet RPC>` or `--no-network`.
+- The full check exits 1 when it found issues and 0 when it found none; before, it exited with 0 whatever it found. `--audit` keeps its exit status.
+- New `--json`: the report goes to stderr and one JSON object goes to stdout at the end: `event`, `ok`, `exit`, `verdict` (`healthy`, `catching-up`, `issues`, or `aborted` when the run ends before the verdict), `health_issues`, `script_version`, `network`, `expected_chain_id`, `network_queried`, `network_rpc`, `network_chain_id`, `network_wrong_chain`, `network_probe_failed`, `service`, `service_active`, `restarts`, `local_rpc`, `local_rpc_mode`, `local_chain_id`, `consensus_block`, `consensus_tip_age`, `consensus_tip_stale`, `evm_lag`, `catching_up`, `gateway_only`, `address` and `skipped_checks` (a list). Every field is present; block numbers and lags are strings, and a value the run did not reach is `null`.
+  `--json` does not apply to `--audit`.
+
+### prepare-stake 2.1.0
+
+- New `--network <testnet|mainnet|devnet>` (this repository's #95).
+  Without the flag and without a `NETWORK` record in `.node-meta` the run exits 1; before, it took testnet. A flag that differs from the record exits 1, and a host recorded for mainnet refuses another network.
+  `--rotate-address` reads the registry of the recorded network.
+- The local node's `eth_chainId` is read and compared with the network's chain id: a different chain exits 2, and a local RPC that does not answer is a warning.
+- New `--skip-simulation`.
+  Without it, a `stake()` simulation that did not run (an RPC error, a timeout or a malformed answer) ends `Not ready: the simulation did not run` with exit 3; before, it warned and ended with exit 0 and `Ready to stake`.
+  With it, the simulation is skipped with a warning and the commands are printed.
+- The JSON output gains `local_chain_id`, and `simulation` can be `skipped`.
+
+### lib/tn-heartbeat 2.2.0
+
+- When the RPC answers but the tn namespace does not (`tn_nodeMode` or `tn_latestConsensusHeader` missing or unreadable), an up heartbeat's reason ends with ` (consensus check unavailable)`, and the webhook JSON `mode` field reads `<mode> (consensus check unavailable)` (this repository's #95).
+  Down reasons do not change, and the state file keeps the plain mode.
+  update-scripts says when the heartbeat runner changed; refresh it then.
+
 ### install-caddy 2.2.2
 
 - On mainnet `rpc-enable` refuses a node that runs admission closed, as a validator does: `This mainnet node runs admission closed, as a validator does. A mainnet validator's RPC is served by its worker gateway, never by a Caddy site on the validator. Advertise the gateway with --phase=rpc-advertise --rpc-domain <name>. Nothing was changed.`
@@ -297,7 +325,7 @@ version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2
   The 6 h epoch of mainnet and testnet gives a margin of 480 s (was 300), a 12 h epoch 780 (was 600), a 7-day epoch 1080 (was 900), and no epoch length 480 (was 300); settle is unchanged.
   When the allowance applies, the timing sentences end `The margin includes the 180s stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).` (`_tn_epoch_allowance_text`).
 
-### lib/alerts 2.1.1 and lib/tn-heartbeat 2.1.1
+### lib/alerts 2.1.1 and lib/tn-heartbeat 2.2.1
 
 - The heartbeat runner's state read (the `ExecStartPre` that lib/alerts writes) adds `-p Result`, so the state carries the node unit's `Result`.
 - lib/tn-heartbeat names that result in its down reasons when it is set and is not `success`: `service telcoin restarted after a failure (NRestarts N, result start-limit-hit)` and `service telcoin inactive (failed, result start-limit-hit)`. A `Result` of `success` adds nothing.
@@ -316,6 +344,13 @@ version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2
 | `setup-node.sh --json --phase=finalize --genesis-dir <dir>` | Finalize takes its chain configs from `<dir>`, checked against the pins, and fetches nothing; without it finalize gets the pinned files itself |
 | `TN_CRED_HEALTH_SECS` at finalize | Seconds a `--json` finalize waits after the start for the unit to be active and its RPC to answer (default 300) |
 | UI finalize field `genesis_dir`, helper variable `TN_SETUP_GENESIS_DIR` | The directory the helper passes to finalize as `--genesis-dir`; install-ui keeps the variable through sudo |
+| `check-node.sh` exit 1 | The full check found one or more issues; 0 when it found none. Before, it exited with 0 whatever it found. `--audit` keeps its exit status |
+| `check-node.sh --json` | The report on stderr and one JSON object on stdout at the end, with `verdict` (`healthy`, `catching-up`, `issues` or `aborted`), `exit`, `health_issues` and the values the checks read; not with `--audit` |
+| `prepare-stake.sh --network <testnet\|mainnet\|devnet>` | The network to check. It must match `NETWORK` in `.node-meta`; with neither, the run exits 1 |
+| `prepare-stake.sh --skip-simulation` | Skips the `stake()` simulation with a warning and prints the commands |
+| `prepare-stake.sh` exit 3 with `Not ready: the simulation did not run` | The simulation got an RPC error, a timeout or a malformed answer; before, a warning and exit 0 |
+| `prepare-stake.sh --json` field `local_chain_id`; `simulation` value `skipped` | The local node's chain id; `skipped` after `--skip-simulation` |
+| Heartbeat webhook `mode` `<mode> (consensus check unavailable)` | The RPC answered but the tn namespace did not; an up reason ends with the same note |
 | `install.sh --allow-older`, or `TN_ALLOW_OLDER=1` | Installs a release the serial check refuses (an older serial, the same serial with a different manifest, or an installed record without a readable serial), with a warning instead of the refusal |
 | `setup-gateway.sh --enable --no-redirect-queries` | Enables the worker gateway with no query endpoint: the worker gets every call, reads included, and `tn_`, `debug_`, `trace_` and `admin_` methods get `403` (`-32011`). Takes no value; given in place of `--redirect-queries <url>`, never with it |
 | `gateway.meta` `REDIRECT_QUERIES=` with an empty value; `--status --json` `"redirect_queries":null` | A gateway with no query endpoint. The key is still required, and `GATEWAY_META_VERSION` stays 1 |
@@ -345,6 +380,10 @@ version line of its own. setup-node 2.1.8, edit-config 2.2.4 and update-node 2.2
 | `The <network> chain configs were refused (see above); nothing was copied. Finalize can also take --genesis-dir <dir>, ...` or `Could not get the <network> chain configs (see above). Finalize can also take --genesis-dir <dir> ...` (finalize) | Fix the cause the warning above names, or pass `--genesis-dir <dir>` with the three files at the pinned tag. |
 | `<service> did not hold after the start (stopped)` or `(no RPC within <N> s)` (finalize) | Read `journalctl -u <service> --no-pager -n 50`. The unit stays installed and enabled. |
 | The installer names the installed and the downloaded release and their serials, then says `Nothing was changed.` and names `--allow-older` | Nothing was installed. For the same serial with a different manifest, write to support@telcoin.org. To go back to an older release on purpose, run the installer again with `--allow-older`. |
+| `<rpc> serves chain <X> (...), not chain <Y> (...) -- the network comparison is refused` (check-node) | Pass `--network-rpc <URL>` with an RPC for the node's chain, or `--no-network`. On mainnet the default RPC serves chain 2017 until mainnet launches. |
+| A refusal that names `--network` (prepare-stake, exit 1: no `--network` and no `NETWORK` in `.node-meta`, a `--network` that differs from it, or another network on a host recorded for mainnet) | Pass `--network` with the network the node runs on. |
+| The local node serves another chain than the network's (prepare-stake, exit 2) | Check `NETWORK` in `.node-meta` and the node's chain configs. |
+| `Not ready: the simulation did not run` (prepare-stake) | Run it again once the network RPC answers, or pass `--skip-simulation`. |
 | `No query is redirected (--no-redirect-queries): the worker gateway forwards every request to the node's worker at ..., reads included. ...` (`setup-gateway.sh --enable` and `--refresh`, warning) | Nothing, when the gateway is meant to run without a query endpoint. To give it one, run `setup-gateway.sh --enable` again with `--redirect-queries <url>` and the full set of options. |
 | `give --redirect-queries <url> or --no-redirect-queries, not both` (`setup-gateway.sh --enable`) | Give one of the two. |
 | `give --redirect-queries <url> (where the gateway sends every call that is not a submission), or --no-redirect-queries to send every call to the worker` (`setup-gateway.sh --enable`; it used to name `--redirect-queries` alone) | Give `--redirect-queries <url>`, or `--no-redirect-queries` for a gateway with no query endpoint (OPERATOR.md section 4.15). |

@@ -40,7 +40,7 @@ source "${SCRIPT_DIR}/lib/common.sh"
 # else should abort the run.
 set +e
 
-readonly SCRIPT_VERSION="2.2.2"
+readonly SCRIPT_VERSION="2.3.0"
 readonly STALE_THRESHOLD_SECONDS=60
 # WorkerConfigs system contract: numWorkers() is the number of workers every
 # committee member must run.
@@ -174,6 +174,93 @@ report_onchain_validator_status() {
     return 0
 }
 
+# --json output: the report goes to stderr and one JSON object goes to stdout
+# at the end. The helpers mirror prepare-stake.sh's ps_json_* set.
+
+# cn_json_str -- one JSON string literal from "$1" (backslash, quote and the
+# control characters escaped).
+cn_json_str() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    printf '"%s"' "$s"
+}
+
+# cn_jf KEY VALUE TYPE -- one "key":value field. TYPE s = string (empty is
+# null), n = number (empty or not a number is null), b = boolean (the word
+# true is true, anything else is false).
+cn_jf() {
+    local key="$1" val="$2" type="${3:-s}"
+    printf '"%s":' "$key"
+    case "$type" in
+        n)
+            if [[ "$val" =~ ^-?[0-9]+$ ]]; then printf '%s' "$val"; else printf 'null'; fi
+            ;;
+        b)
+            if [[ "$val" == "true" ]]; then printf 'true'; else printf 'false'; fi
+            ;;
+        *)
+            if [[ -n "$val" ]]; then cn_json_str "$val"; else printf 'null'; fi
+            ;;
+    esac
+}
+
+# cn_json_object -- the one JSON object a --json run prints on stdout. Block
+# numbers and lags are strings (they can exceed a JSON number). Every field
+# is present; a value the run did not reach is null.
+cn_json_object() {
+    local ok=false lc="${LOCAL_CHAIN_ID:-}"
+    [[ "${CN_EXIT:-0}" -ne 0 ]] || ok=true
+    [[ "$lc" != 0x* ]] || lc="$(hex_to_dec "$lc")"
+    printf '{'
+    cn_jf event done; printf ','
+    cn_jf ok "$ok" b; printf ','
+    cn_jf exit "${CN_EXIT:-0}" n; printf ','
+    cn_jf verdict "${CN_VERDICT:-}"; printf ','
+    cn_jf health_issues "${HEALTH_ISSUES:-0}" n; printf ','
+    cn_jf script_version "${SCRIPT_VERSION:-}"; printf ','
+    cn_jf network "${NODE_NETWORK:-}"; printf ','
+    cn_jf expected_chain_id "${EXPECTED_CHAIN_ID:-}" n; printf ','
+    cn_jf network_queried "${QUERY_NETWORK:-}" b; printf ','
+    cn_jf network_rpc "${NETWORK_RPC:-}"; printf ','
+    cn_jf network_chain_id "${NET_CHAIN_DEC:-}" n; printf ','
+    cn_jf network_wrong_chain "${NETWORK_WRONG_CHAIN:-}" b; printf ','
+    cn_jf network_probe_failed "${NETWORK_PROBE_FAILED:-}" b; printf ','
+    cn_jf service "${SERVICE_NAME:-}"; printf ','
+    cn_jf service_active "${CN_SERVICE_ACTIVE:-}" b; printf ','
+    cn_jf restarts "${CN_RESTARTS:-}" n; printf ','
+    cn_jf local_rpc "${RPC_URL:-}"; printf ','
+    cn_jf local_rpc_mode "${LOCAL_RPC_MODE:-}"; printf ','
+    cn_jf local_chain_id "$lc" n; printf ','
+    cn_jf consensus_block "${LOC_BLOCK:-}"; printf ','
+    cn_jf consensus_tip_age "${CN_TIP_AGE:-}" n; printf ','
+    cn_jf consensus_tip_stale "${CN_TIP_STALE:-}" b; printf ','
+    cn_jf evm_lag "${EVM_LAG:-}"; printf ','
+    cn_jf catching_up "${CATCHING_UP:-}" b; printf ','
+    cn_jf gateway_only "${CN_GATEWAY_ONLY:-}" b; printf ','
+    cn_jf address "${VALIDATOR_ADDRESS:-}"; printf ','
+    printf '"skipped_checks":['
+    printf '%s' "${CN_SKIPPED_CHECKS:-}" | awk -v RS=',' '{ gsub(/^[ \t\n]+|[ \t\n]+$/, ""); if ($0 != "") { printf "%s\"%s\"", (n++ ? "," : ""), $0 } }'
+    printf ']}\n'
+}
+
+# cn_json_on_exit -- with --json, a run that ends before the verdict (no node
+# found, a refused probe) still prints the object: verdict "aborted" with the
+# exit status the run ends with.
+cn_json_on_exit() {
+    local rc=$?
+    [[ "${CN_JSON:-false}" == "true" ]] || return 0
+    [[ -z "${CN_VERDICT:-}" ]] || return 0
+    CN_EXIT="$rc"
+    CN_VERDICT="aborted"
+    cn_json_object >&3
+    return 0
+}
+
+CN_JSON=false
 while [[ $# -gt 0 ]]; do
     # A value-taking flag given last, or followed by another --flag, has no value.
     # Say so on stderr and stop before set -u turns the missing "$2" into an
@@ -198,6 +285,7 @@ while [[ $# -gt 0 ]]; do
         --network-rpc)  NETWORK_RPC="$2";       shift 2 ;;
         --no-network)   QUERY_NETWORK=false;    shift ;;
         --audit)        RUN_AUDIT=true;         shift ;;
+        --json)         CN_JSON=true;           shift ;;
         -h|--help)
             cat <<EOF
 
@@ -211,6 +299,8 @@ Usage: $0 [OPTIONS]
   --no-network             Skip the network RPC query (local-only mode)
   --audit                  Only audit this host's node security settings (systemd floor,
                            passphrase delivery, credential, unit) and exit 1 on any warning
+  --json                   Print the report on stderr and one JSON object on stdout at the
+                           end (not with --audit)
   --service <name>         systemd service name override
   --address <0x...>        Validator address for on-chain status check
   --authority-id <BASE58>  Authority ID to look for in the consensus headers when the local
@@ -222,6 +312,18 @@ EOF
         *) print_warn "Unknown argument: $1"; shift ;;
     esac
 done
+
+# --json: keep the original stdout on fd 3 for the object and send the report
+# to stderr. --audit has its own report and status, so --json is ignored there.
+if [[ "$CN_JSON" == "true" ]]; then
+    if [[ "$RUN_AUDIT" == "true" ]]; then
+        echo "note: --json does not apply to --audit" >&2
+        CN_JSON=false
+    else
+        exec 3>&1 1>&2
+        trap cn_json_on_exit EXIT
+    fi
+fi
 
 # Fill in the service name and local RPC URL from the installed node.
 detect_node
@@ -247,11 +349,21 @@ CATCHING_UP=false
 # operator sees a half-empty report and may misread it as "everything passed".
 NETWORK_PROBE_FAILED=false
 # Set true when the network RPC answers for a different chain than this node's
-# network (§3). The comparison is skipped the same way, but it is the endpoint
-# that is wrong, not the node, so it is not a health issue. NET_CHAIN_DEC is the
+# network (§3). The comparison is refused the same way. The endpoint is wrong,
+# not the node, but a report that could not compare the node with its network
+# cannot call it healthy, so §10 counts it as an issue. NET_CHAIN_DEC is the
 # chain id the endpoint reported.
 NETWORK_WRONG_CHAIN=false
 NET_CHAIN_DEC=""
+# Values the --json object reports, set where each section computes them, and
+# the verdict cn_verdict decides (CN_VERDICT: healthy, catching-up, issues;
+# CN_EXIT: the exit status).
+CN_SERVICE_ACTIVE=false
+CN_RESTARTS=""
+CN_TIP_AGE=""
+CN_TIP_STALE=false
+CN_VERDICT=""
+CN_EXIT=0
 # Where §6 found the consensus headers it checks: "network", "local node" (the
 # network RPC was unavailable) or "" (§6 did not run).
 PARTICIPATION_SRC=""
@@ -1448,10 +1560,11 @@ report_public_rpc() {
 # check_network_chain -- read the network RPC's own eth_chainId (§3). When it is
 # not the chain this node's network uses, the endpoint is the wrong yardstick
 # (today https://rpc.telcoin.network, the planned mainnet RPC, still serves the
-# network-gated: documents which chain the mainnet RPC serves today; no endpoint
-# Adiri testnet, chain 2017): warn, set NETWORK_WRONG_CHAIN and let §3 skip the
-# comparison instead of blaming the node. Says nothing when the chain id cannot
-# be read; the consensus probe that follows reports an endpoint that is down.
+# testnet, chain 2017): refuse the comparison with an error, set
+# NETWORK_WRONG_CHAIN and let §3 skip it instead of blaming the node. §10 counts
+# the comparison that did not run as an issue. Says nothing when the chain id
+# cannot be read; the consensus probe that follows reports an endpoint that is
+# down.
 check_network_chain() {
     local out rc hex net
     [[ -n "$EXPECTED_CHAIN_ID" ]] || return 0
@@ -1468,8 +1581,8 @@ check_network_chain() {
     [[ "$NET_CHAIN_DEC" != "$EXPECTED_CHAIN_ID" ]] || return 0
     NETWORK_WRONG_CHAIN=true
     net="$(chain_network "$NET_CHAIN_DEC")"
-    print_warn "${NETWORK_RPC} serves chain ${NET_CHAIN_DEC}${net:+ (${net})}, not chain ${EXPECTED_CHAIN_ID} (${NODE_NETWORK}) -- skipping the network comparison"
-    print_info "Pass --network-rpc <URL> with an RPC for chain ${EXPECTED_CHAIN_ID} to compare this node with its network."
+    print_error "${NETWORK_RPC} serves chain ${NET_CHAIN_DEC}${net:+ (${net})}, not chain ${EXPECTED_CHAIN_ID} (${NODE_NETWORK}) -- the network comparison is refused"
+    print_info "Pass --network-rpc <URL> with an RPC for chain ${EXPECTED_CHAIN_ID} to compare this node with its network, or --no-network for a local-only check."
     return 0
 }
 
@@ -2939,12 +3052,15 @@ if [[ "$CN_GATEWAY_ONLY" != "true" ]]; then
 print_step "Checking systemd service..."
 if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
     print_ok "Service '${SERVICE_NAME}' is running"
+    CN_SERVICE_ACTIVE=true
     uptime_line=$(systemctl show "$SERVICE_NAME" --property=ActiveEnterTimestamp 2>/dev/null | cut -d= -f2-)
     [[ -n "$uptime_line" ]] && print_info "Running since: ${uptime_line}"
-    # Restart-loop check
+    # Restart-loop check: more than 5 restarts is an issue, not a note.
     n_restarts=$(systemctl show "$SERVICE_NAME" --property=NRestarts 2>/dev/null | cut -d= -f2)
+    CN_RESTARTS="$n_restarts"
     if [[ -n "$n_restarts" ]] && (( n_restarts > 5 )); then
         print_warn "Service has restarted ${n_restarts} times -- check logs for crash loop"
+        (( ++HEALTH_ISSUES ))
     fi
 else
     print_error "Service '${SERVICE_NAME}' is NOT running"
@@ -3003,12 +3119,16 @@ case "$LOCAL_RPC_MODE" in
         print_warn "Local RPC is responding but slow (>6s) -- node may be under load"
         ;;
     DISABLED)
-        print_info "Local RPC reachable but eth_chainId is disabled or filtered"
+        # An unreadable local RPC is an issue: the execution checks below
+        # cannot run, so the report cannot call the node healthy.
+        print_warn "Local RPC reachable but eth_chainId is disabled or filtered"
         print_info "(This is normal if --http is off, or nginx is filtering methods)"
+        (( ++HEALTH_ISSUES ))
         ;;
     DOWN)
-        print_info "Local RPC not reachable at ${RPC_URL}"
+        print_warn "Local RPC not reachable at ${RPC_URL}"
         print_info "(Expected if the node runs without --http; pass --rpc <URL> if it listens elsewhere)"
+        (( ++HEALTH_ISSUES ))
         ;;
 esac
 
@@ -3081,15 +3201,18 @@ if [[ "$LOCAL_RPC_MODE" == "HEALTHY" ]] || [[ "$LOCAL_RPC_MODE" == "SLOW" ]]; th
         # node can track a fresh tip (so this looks "current") while its
         # execution layer is thousands of blocks behind. The authoritative
         # sync signal is the EVM execution lag in section 5, not this.
+        CN_TIP_AGE="$LOC_AGE"
         if (( LOC_BLOCK == 0 )); then
             print_error "Local consensus block is 0 -- node is FULLY STALLED"
             (( ++HEALTH_ISSUES ))
         elif (( LOC_AGE > STALE_THRESHOLD_SECONDS )); then
-            # Local consensus tip is older than the network's. This is a
-            # symptom of catching-up, not a confirmed failure -- a node that
-            # is state-syncing legitimately lags the live tip. Reported as
-            # info; the operator interprets alongside the §5 state-sync data.
-            print_info "Consensus tip: block ${LOC_BLOCK} ($(fmt_age "$LOC_AGE")) -- older than ${STALE_THRESHOLD_SECONDS}s threshold"
+            # Local consensus tip is older than the threshold. A node that is
+            # state-syncing lags the live tip too, so the operator reads this
+            # with the §5 state-sync data, but a stale tip is an issue: the
+            # node is not following its network right now.
+            CN_TIP_STALE=true
+            print_warn "Consensus tip: block ${LOC_BLOCK} ($(fmt_age "$LOC_AGE")) -- older than ${STALE_THRESHOLD_SECONDS}s threshold"
+            (( ++HEALTH_ISSUES ))
         else
             print_ok "Consensus tip tracked: block ${LOC_BLOCK} ($(fmt_age "$LOC_AGE"))"
         fi
@@ -3426,44 +3549,64 @@ echo ""
 # local node's view of the latest commit when the local RPC answers.
 if [[ "$NETWORK_PROBE_FAILED" == "true" || "$NETWORK_WRONG_CHAIN" == "true" ]]; then
     if [[ "$NETWORK_WRONG_CHAIN" == "true" ]]; then
-        print_warn "Network RPC serves chain ${NET_CHAIN_DEC}, not ${EXPECTED_CHAIN_ID} -- the following sections were SKIPPED:"
+        print_error "Network RPC serves chain ${NET_CHAIN_DEC}, not ${EXPECTED_CHAIN_ID} -- the network comparison did not run; these sections were SKIPPED:"
     else
-        print_warn "Network probe failed -- the following sections were SKIPPED:"
+        print_error "Network probe failed -- the network comparison did not run; these sections were SKIPPED:"
     fi
     print_info "  - Consensus tip and EVM lag comparison (§4, §5 cross-network)"
     [[ -n "$PARTICIPATION_SRC" ]] || print_info "  - Author presence and reputation (§6)"
     print_info "  - On-chain validator status (§7)"
     if [[ "$NETWORK_WRONG_CHAIN" == "true" ]]; then
-        print_info "Pass --network-rpc <URL> with an RPC for chain ${EXPECTED_CHAIN_ID}, or --no-network to silence."
+        print_info "Pass --network-rpc <URL> with an RPC for chain ${EXPECTED_CHAIN_ID}, or --no-network for a local-only check."
     else
-        print_info "Re-run when network connectivity is restored, or pass --no-network to silence."
+        print_info "Re-run when network connectivity is restored, or pass --no-network for a local-only check."
     fi
+    # A comparison that did not run is an issue: the report cannot say the
+    # node follows its network. --no-network is the way to go local-only on
+    # purpose, and it never reaches this block.
+    (( ++HEALTH_ISSUES ))
     echo ""
 fi
 
-# The verdict prioritises the EVM execution lag as the real sync signal.
-# A node can pass every other check (service up, RPC healthy, consensus tip
-# tracked) while still being thousands of execution blocks behind -- so
-# "catching up" is reported distinctly from "healthy".
-if [[ "$CATCHING_UP" == "true" ]]; then
-    if [[ -n "$EVM_LAG" ]]; then
-        print_warn "CATCHING UP: ${EVM_LAG} execution blocks behind"
+# cn_verdict -- print the verdict and set CN_VERDICT and CN_EXIT. The verdict
+# prioritises the EVM execution lag as the real sync signal: a node can pass
+# every other check (service up, RPC healthy, consensus tip tracked) while
+# still being thousands of execution blocks behind, so "catching up" is
+# reported distinctly from "healthy". The exit status follows HEALTH_ISSUES:
+# 0 when nothing was found (healthy, or catching up with no issue), 1 when
+# the count is above 0, so a cron job or a runbook can key on it.
+cn_verdict() {
+    if [[ "$CATCHING_UP" == "true" ]]; then
+        CN_VERDICT="catching-up"
+        if [[ -n "$EVM_LAG" ]]; then
+            print_warn "CATCHING UP: ${EVM_LAG} execution blocks behind"
+        else
+            print_warn "CATCHING UP: execution layer is behind the network"
+        fi
+        (( HEALTH_ISSUES == 0 )) || print_warn "${HEALTH_ISSUES} issue(s) found -- review warnings/errors above"
+    elif (( HEALTH_ISSUES == 0 )); then
+        CN_VERDICT="healthy"
+        if [[ "$CN_GATEWAY_ONLY" == "true" ]]; then
+            print_ok "All checks passed -- the worker gateway appears healthy"
+        elif [[ -n "$EVM_LAG" ]]; then
+            print_ok "All checks passed -- node is healthy and caught up (EVM lag ${EVM_LAG})"
+        else
+            print_ok "All checks passed -- node appears healthy"
+            [[ "$LOCAL_RPC_MODE" != "HEALTHY" ]] && [[ "$LOCAL_RPC_MODE" != "SLOW" ]] && \
+                print_info "Note: local RPC was ${LOCAL_RPC_MODE} -- execution sync could not be verified directly."
+        fi
     else
-        print_warn "CATCHING UP: execution layer is behind the network"
+        CN_VERDICT="issues"
+        print_warn "${HEALTH_ISSUES} issue(s) found -- review warnings/errors above"
     fi
-elif (( HEALTH_ISSUES == 0 )); then
-    if [[ "$CN_GATEWAY_ONLY" == "true" ]]; then
-        print_ok "All checks passed -- the worker gateway appears healthy"
-    elif [[ -n "$EVM_LAG" ]]; then
-        print_ok "All checks passed -- node is healthy and caught up (EVM lag ${EVM_LAG})"
-    else
-        print_ok "All checks passed -- node appears healthy"
-        [[ "$LOCAL_RPC_MODE" != "HEALTHY" ]] && [[ "$LOCAL_RPC_MODE" != "SLOW" ]] && \
-            print_info "Note: local RPC was ${LOCAL_RPC_MODE} -- execution sync could not be verified directly."
-    fi
-else
-    print_warn "${HEALTH_ISSUES} issue(s) found -- review warnings/errors above"
-fi
+    if (( HEALTH_ISSUES == 0 )); then CN_EXIT=0; else CN_EXIT=1; fi
+    return 0
+}
+
+cn_verdict
 echo ""
-# A diagnostic: the report above is the result; the exit status is always 0.
-exit 0
+# A diagnostic: the report above is the result. The exit status is 0 when no
+# issue was found and 1 when the count is above 0 (cn_verdict). With --json
+# the object goes to the original stdout kept on fd 3.
+[[ "$CN_JSON" != "true" ]] || cn_json_object >&3
+exit "$CN_EXIT"

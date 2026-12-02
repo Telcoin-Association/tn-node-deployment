@@ -31,7 +31,7 @@ SVC_FILE="$T/svc/heartbeat-service"
 out="$("$SH" -c 'set -euo pipefail; source "$1"; printf "sourced %s\n" "$HEARTBEAT_VERSION"' _ "$RUNNER" 2>&1)"
 rc=$?
 check_rc "sourcing under set -euo pipefail succeeds" 0 "$rc"
-check "sourcing runs nothing but the definitions" "sourced 2.1.1" "$out"
+check "sourcing runs nothing but the definitions" "sourced 2.2.1" "$out"
 
 # shellcheck source=lib/tn-heartbeat.sh
 source "$RUNNER"
@@ -333,7 +333,7 @@ check "all up: the exact webhook JSON" \
     "POST https://hooks.example.net/hook/SECRETweb2||{\"status\":\"up\",\"reason\":\"${UP_MSG}\",\"node\":\"node-1\",\"network\":\"testnet\",\"mode\":\"CvvActive\",\"block\":1234567,\"epoch\":42,\"ts\":1762257600,\"changed\":true}|Content-Type: application/json" \
     "$PUSH2"
 check "all up: the RPC calls" "eth_chainId tn_latestConsensusHeader tn_nodeMode eth_blockNumber tn_getCurrentEpochInfo " "$RPCS"
-check "all up: state written" "version=2.1.1
+check "all up: state written" "version=2.2.1
 last_run=1762257600
 mono=10000
 last_status=up
@@ -361,7 +361,7 @@ check_has "all up: the systemctl query" \
 argv="$(cat "$T/argv.log")"
 pline="$(grep -e '--proto' "$T/argv.log" | head -1)"
 check "all up: the push argv" \
-    "-q -sS --proto =http,https --connect-timeout 5 --max-time 10 --max-filesize 65536 -A tn-heartbeat/2.1.1 -w \n%{http_code} -G --data-urlencode status=up --data-urlencode msg=${UP_MSG} --data-urlencode ping=12" \
+    "-q -sS --proto =http,https --connect-timeout 5 --max-time 10 --max-filesize 65536 -A tn-heartbeat/2.2.1 -w \n%{http_code} -G --data-urlencode status=up --data-urlencode msg=${UP_MSG} --data-urlencode ping=12" \
     "${pline% -K *}"
 check "all up: the URL comes from a process substitution" "ok" \
     "$(printf '%s\n' "${pline##* -K }" | grep -Eq '^/(dev|proc/self)/fd/[0-9]+$' && echo ok)"
@@ -670,7 +670,11 @@ rpc tn_latestConsensusHeader '{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"me
 run_hb
 tick 600
 run_hb
-check_has "header method missing (-32601): check skipped" "<6>up: ${UP_MSG} | 1 kuma@kuma.example.org ok 200, 2 webhook@hooks.example.net ok 200" "$OUT"
+check_has "header method missing (-32601): check skipped, the reason says so" "<6>up: ${UP_MSG} (consensus check unavailable) | 1 kuma@kuma.example.org ok 200, 2 webhook@hooks.example.net ok 200" "$OUT"
+check "header method missing (-32601): the webhook mode field says so" \
+    "POST https://hooks.example.net/hook/SECRETweb2||{\"status\":\"up\",\"reason\":\"${UP_MSG} (consensus check unavailable)\",\"node\":\"node-1\",\"network\":\"testnet\",\"mode\":\"CvvActive (consensus check unavailable)\"" \
+    "${PUSH2%%,\"block\":*}"
+check "header method missing (-32601): the state keeps the plain mode" "CvvActive" "$(st last_mode)"
 
 # A restart of the node restarts the stall window: the header is measured from
 # the run that saw the new activation.
@@ -715,13 +719,44 @@ run_hb
 advance 450
 rm -f "$T/rpc/tn_nodeMode"
 run_hb
-check "mode unreadable: up without the mode" "<6>up: block 1234567 epoch 42 | 1 kuma@kuma.example.org ok 200, 2 webhook@hooks.example.net ok 200" "$OUT"
+check "mode unreadable: up without the mode, the reason says so" "<6>up: block 1234567 epoch 42 (consensus check unavailable) | 1 kuma@kuma.example.org ok 200, 2 webhook@hooks.example.net ok 200" "$OUT"
+check "mode unreadable: the webhook mode field says so" \
+    "POST https://hooks.example.net/hook/SECRETweb2||{\"status\":\"up\",\"reason\":\"block 1234567 epoch 42 (consensus check unavailable)\",\"node\":\"node-1\",\"network\":\"testnet\",\"mode\":\"unknown (consensus check unavailable)\"" \
+    "${PUSH2%%,\"block\":*}"
 check "mode unreadable: the window kept" "unknown 10000" "$(st last_mode) $(st inactive_since)"
 advance 450
 rpc_result tn_nodeMode '"CvvInactive"'
 run_hb
 check_has "mode unreadable: 900s from the first CvvInactive is down" \
     "<4>down: CvvInactive for 900s: committee member not voting | 1 kuma@kuma.example.org ok 200, 2 webhook@hooks.example.net ok 200" "$OUT"
+
+# --- the tn namespace does not answer: up says so, down keeps its reason ----
+
+# Both tn methods missing (-32601): an up with the note in the reason and in the
+# webhook mode field. The state file keeps the plain mode.
+fresh
+rpc tn_latestConsensusHeader '{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}'
+rpc tn_nodeMode '{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}'
+run_hb
+check_rc "tn unavailable: exit 0" 0 "$RC"
+check "tn unavailable: the journal lines" "<5>status none -> up: block 1234567 epoch 42 (consensus check unavailable)
+<6>up: block 1234567 epoch 42 (consensus check unavailable) | 1 kuma@kuma.example.org ok 200, 2 webhook@hooks.example.net ok 200" "$OUT"
+check "tn unavailable: kuma push" "GET https://kuma.example.org/api/push/SECRETkuma1|status=up&msg=block 1234567 epoch 42 (consensus check unavailable)&ping=12||" "$PUSH1"
+check "tn unavailable: the exact webhook JSON" \
+    "POST https://hooks.example.net/hook/SECRETweb2||{\"status\":\"up\",\"reason\":\"block 1234567 epoch 42 (consensus check unavailable)\",\"node\":\"node-1\",\"network\":\"testnet\",\"mode\":\"unknown (consensus check unavailable)\",\"block\":1234567,\"epoch\":42,\"ts\":1762257600,\"changed\":true}|Content-Type: application/json" \
+    "$PUSH2"
+check "tn unavailable: the state keeps the plain mode and the full reason" \
+    "unknown block 1234567 epoch 42 (consensus check unavailable)" "$(st last_mode) $(st last_reason)"
+
+# A down for another reason keeps its reason. Only the mode field carries the note.
+fresh
+rpc tn_nodeMode '{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}'
+printf 'code 503\n' > "$T/health"
+run_hb
+check_has "tn unavailable, health 503: the down reason is unchanged" "<4>down: health 503: node reports the network unreachable | 1 kuma@kuma.example.org ok 200, 2 webhook@hooks.example.net ok 200" "$OUT"
+check "tn unavailable, health 503: the webhook mode field says so" \
+    "POST https://hooks.example.net/hook/SECRETweb2||{\"status\":\"down\",\"reason\":\"health 503: node reports the network unreachable\",\"node\":\"node-1\",\"network\":\"testnet\",\"mode\":\"unknown (consensus check unavailable)\"" \
+    "${PUSH2%%,\"block\":*}"
 
 # Observer clears the window, so a later CvvInactive starts a fresh one.
 fresh

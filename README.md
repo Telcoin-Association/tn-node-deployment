@@ -593,13 +593,13 @@ The checks run in this order, and the first that finds the node down gives the r
 | Node mode (`tn_nodeMode`) | `CvvInactive for Ns: committee member not voting` | The larger of 900 s and the stall threshold (`--inactive-after`) |
 | Health endpoint (`/health/network`, only when the node serves one) | `health 503: node reports the network unreachable` | At once |
 
-When the RPC does not answer, the checks after it are skipped. An up heartbeat reports the mode, block and epoch (`CvvActive block 1234567 epoch 42`); in the first 120 seconds after a start it reports `service telcoin restarting (activating, 30s)` or `starting: rpc not answering yet`.
+When the RPC does not answer, the checks after it are skipped. An up heartbeat reports the mode, block and epoch (`CvvActive block 1234567 epoch 42`); in the first 120 seconds after a start it reports `service telcoin restarting (activating, 30s)` or `starting: rpc not answering yet`. When the RPC answers but the tn namespace does not (`tn_nodeMode` or `tn_latestConsensusHeader` missing or unreadable), an up reason ends with ` (consensus check unavailable)`. A down reason does not change.
 
 | Provider | URL to give | Each run sends |
 |---|---|---|
 | `kuma` | The push URL from the Kuma monitor's page. The query part (`?status=up&msg=OK&ping=`) is dropped, and the path must be `/api/push/<token>` | A GET with `status=up` or `status=down`, `msg=<reason>`, and `ping=<ms>` when the RPC answered |
 | `healthchecks` | The check's ping URL. A trailing `/fail`, `/start` or `/log` is dropped; a query string or a fragment (`?` or `#`) is refused | A POST to the URL when up and to `<url>/fail` when down, with the body `up: <reason>` or `down: <reason>` |
-| `webhook` | Any URL that takes a JSON POST, used as given | A POST of `{"status":"up","reason":"CvvActive block 1234567 epoch 42","node":"node-1","network":"testnet","mode":"CvvActive","block":1234567,"epoch":42,"ts":1762257600,"changed":false}`: exactly these keys in this order; `block` and `epoch` are `null` and `mode` is `unknown` when the node does not report them, `node` is the label (`--label`, by default the host name) and `changed` is `true` when the status differs from the previous run's (and on the first run) |
+| `webhook` | Any URL that takes a JSON POST, used as given | A POST of `{"status":"up","reason":"CvvActive block 1234567 epoch 42","node":"node-1","network":"testnet","mode":"CvvActive","block":1234567,"epoch":42,"ts":1762257600,"changed":false}`: exactly these keys in this order; `block` and `epoch` are `null` and `mode` is `unknown` when the node does not report them, `mode` reads `<mode> (consensus check unavailable)` when the RPC answers but the tn namespace does not (the state file keeps the plain mode), `node` is the label (`--label`, by default the host name) and `changed` is `true` when the status differs from the previous run's (and on the first run) |
 
 A URL starts with `https://`; `http://` is taken for `127.0.0.1`, `[::1]` and `localhost`, and elsewhere only with `--allow-http`. It holds no quote, backslash or space, is at most 512 characters, and redirects are not followed. A push counts as accepted on a 2xx answer (from Kuma, one without `"ok":false`). Nothing else leaves the host: no key, no execution address, no log line. The URLs hold the monitors' tokens and are kept as secrets: in `/etc/telcoin/alerts/targets` (root 0600), handed to the runner as a systemd credential (`LoadCredential=targets:/etc/telcoin/alerts/targets`) and to curl through `-K` from a process substitution, never on a command line the scripts run (only your own `--target` puts one there, and it warns), in the journal, the state file, `.node-meta` or a JSON event. Everywhere else a target is shown as `kind@host` (`kuma@kuma.example.org`).
 
@@ -739,26 +739,26 @@ sudo bash ~/telcoin-node-scripts/prepare-stake.sh --json
 
 It checks, in this order, and prints each step:
 
-1. The network RPC serves the node's chain. The chain comes from `NETWORK` in `.node-meta` (testnet when none is recorded), and the default RPC is that network's public RPC: testnet `https://rpc.adiri.tel`, mainnet `https://rpc.telcoin.network`, devnet `https://rpc.devnet.telcoin.network`. `--network-rpc <URL>` overrides it. An RPC that serves another chain stops the run before anything else.
+1. The network RPC serves the node's chain. The chain comes from `--network <testnet|mainnet|devnet>` or `NETWORK` in `.node-meta`. With neither, the run exits 1; a `--network` that differs from the record exits 1, and a host recorded for mainnet refuses another network. The default RPC is that network's public RPC: testnet `https://rpc.adiri.tel`, mainnet `https://rpc.telcoin.network`, devnet `https://rpc.devnet.telcoin.network`. `--network-rpc <URL>` overrides it. An RPC that serves another chain stops the run before anything else. The local node's `eth_chainId` must be the same chain: another chain exits 2, and a local RPC that does not answer is a warning.
 2. The validator address, read from `node-info.yaml` and shown EIP-55 checksummed. It warns when `.node-meta` records a different address.
 3. The governance whitelist: the address holds the ConsensusNFT (`balanceOf`).
 4. The validator status (`getValidator`). A staked address gets the `activate()` step only; any later status is reported and the run ends with "nothing to do".
 5. The stake amount the registry asks for now, `stakeConfig(getCurrentStakeVersion())`, in TEL and wei.
 6. The address's TEL balance against the stake plus gas.
 7. The `stake()` calldata, exported by the node's own keytool.
-8. A simulation of `stake()` from the address (`eth_estimateGas`). A revert is named (InvalidProofOfPossession, DuplicateBLSPubkey, InvalidStakeAmount, InvalidStatus, a paused registry and more) together with what to do about it.
+8. A simulation of `stake()` from the address (`eth_estimateGas`). A revert is named (InvalidProofOfPossession, DuplicateBLSPubkey, InvalidStakeAmount, InvalidStatus, a paused registry and more) together with what to do about it. A simulation that did not run (an RPC error, a timeout or a malformed answer) ends the run with "Not ready: the simulation did not run" and exit 3. `--skip-simulation` skips the simulation with a warning and prints the commands.
 9. How far the local node trails the network. More than 50 blocks behind is a warning.
 
 Then it prints the `cast send` commands for `stake()` and `activate()` with the network RPC, signing with `--ledger`, and the epoch arithmetic: `activate()` mined in epoch E makes the validator active at E+1, with its earliest committee seat at E+3. A note after the commands names the other key sources: `--trezor` for a Trezor, `--account <name>` for an encrypted keystore created once with `cast wallet import <name> --interactive`, or `--interactive` to paste the key when cast asks. It also says never to use `--private-key`, which would put the key on cast's command line, where any user of that machine can read it with `ps`.
 
-`--json` sends the human output to stderr and prints one JSON object on stdout at the end, holding every value the run read.
+`--json` sends the human output to stderr and prints one JSON object on stdout at the end, holding every value the run read, `local_chain_id` included. `simulation` is `skipped` after `--skip-simulation`.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Ready to stake, staked and ready to activate, nothing to do, or rotated ("Rotated: node-info.yaml now names 0x...") |
-| 1 | Usage or environment: a bad flag, not root, no `node-info.yaml`, no way to run keytool, no passphrase, a restart that failed |
-| 2 | The network RPC could not be reached, serves another chain, or the on-chain state could not be read; or keytool ran but could not export the `stake()` calldata ("keytool could not export the stake() calldata ...", with keytool's own error) |
-| 3 | Not ready or refused: not whitelisted, short of TEL, the simulation reverts, a rotation that cannot be done now, or a rotation declined at the confirmation ("Cancelled: nothing changed.") |
+| 1 | Usage or environment: a bad flag, not root, no `node-info.yaml`, no way to run keytool, no passphrase, a restart that failed; no `--network` and no `NETWORK` in `.node-meta`, a `--network` that differs from the record, or another network on a host recorded for mainnet |
+| 2 | The network RPC could not be reached or serves another chain, the local node serves another chain, or the on-chain state could not be read; or keytool ran but could not export the `stake()` calldata ("keytool could not export the stake() calldata ...", with keytool's own error) |
+| 3 | Not ready or refused: not whitelisted, short of TEL, the simulation reverts or did not run ("Not ready: the simulation did not run"), a rotation that cannot be done now, or a rotation declined at the confirmation ("Cancelled: nothing changed.") |
 | 4 | The rotation failed and `node-info.yaml` was put back |
 | 130, 143, 129 | Interrupted by Ctrl-C, SIGTERM or SIGHUP (`state` is `interrupted` in `--json`) |
 
@@ -800,6 +800,9 @@ sudo bash ~/telcoin-node-scripts/check-node.sh --network-rpc https://rpc.example
 # Skip the network RPC query (fully local / air-gapped diagnostics)
 sudo bash ~/telcoin-node-scripts/check-node.sh --no-network
 
+# The report on stderr and one JSON object on stdout at the end
+sudo bash ~/telcoin-node-scripts/check-node.sh --json
+
 # Custom local RPC endpoint or service name
 sudo bash ~/telcoin-node-scripts/check-node.sh --rpc http://127.0.0.1:8545 --service telcoin
 
@@ -809,13 +812,17 @@ sudo bash ~/telcoin-node-scripts/check-node.sh --audit
 
 Run it with `sudo`. `/etc/telcoin/.node-meta` is root-only (mode 600), and without root the script can't read the recorded network, execution address, data directory, RPC port or public RPC domain. There is no `--validator` or `--observer` switch any more: the script still accepts both, prints a note and ignores them. A value flag given without its value (`--rpc` as the last argument, say) prints a usage error.
 
+The full check exits 0 when it found no issue and 1 when it found one or more, so a cron job or a runbook can key on it. `--audit` keeps its own exit status. On mainnet, pass `--network-rpc <URL>` with a mainnet RPC, or `--no-network`: until mainnet launches, the default reference RPC `https://rpc.telcoin.network` serves chain 2017, and a reference RPC on another chain is refused and counts as an issue.
+
+`--json` sends the report to stderr and prints one JSON object on stdout at the end: `event`, `ok`, `exit`, `verdict` (`healthy`, `catching-up`, `issues`, or `aborted` when the run ends before the verdict), `health_issues`, `script_version`, `network`, `expected_chain_id`, `network_queried`, `network_rpc`, `network_chain_id`, `network_wrong_chain`, `network_probe_failed`, `service`, `service_active`, `restarts`, `local_rpc`, `local_rpc_mode`, `local_chain_id`, `consensus_block`, `consensus_tip_age`, `consensus_tip_stale`, `evm_lag`, `catching_up`, `gateway_only`, `address` and `skipped_checks` (a list). Every field is present; block numbers and lags are strings, and a value the run did not reach is `null`. `--json` does not apply to `--audit`.
+
 The health check verifies:
-- **Network** — a `Network:` header line names the network from `.node-meta` (testnet, devnet or mainnet), its chain ID and where that came from. The local chain ID must match that network's; with no network recorded, any Telcoin chain ID (2017, 731, 32285) passes with a note. When the network RPC itself serves another chain (today `https://rpc.telcoin.network` answers for testnet, 2017), the report warns that the RPC serves chain X and skips the comparison instead of blaming the node.
+- **Network**, a `Network:` header line names the network from `.node-meta` (testnet, devnet or mainnet), its chain ID and where that came from. The local chain ID must match that network's; with no network recorded, any Telcoin chain ID (2017, 731, 32285) passes with a note. When the network RPC itself serves another chain (today `https://rpc.telcoin.network` answers for testnet, 2017), the report refuses the comparison with an error that names chain X, instead of blaming the node. A comparison that did not run (another chain, or a failed probe) counts as an issue; `--no-network` is the way to a local-only check.
 - **Execution address** — compares `VALIDATOR_ADDRESS` in `.node-meta` with the address the node runs with (its `tn_info` answer, else `node-info.yaml` on disk) and warns near the top of the report when they differ, also with `--no-network` or the local RPC down. The warning says what to do: restart the node when `node-info.yaml` already holds the `.node-meta` address (as after `prepare-stake.sh --rotate-address --no-restart`); otherwise restart it if you rotated with `--no-restart`, or set `VALIDATOR_ADDRESS` in `.node-meta` to the node's address.
-- **Systemd service status** — running, with restart-loop detection (warns if the unit has restarted more than 5 times). The section also lists what the node runs (Docker image or binary), its bootstrap peers and state export when set, its P2P ports and the RPC URLs it advertises.
-- **Local RPC mode** — classified as `HEALTHY`, `SLOW` (responding but >6s), `DISABLED` (HTTP 200 but `-32601 method not found`), or `DOWN` (connection refused). Previously all four looked the same.
+- **Systemd service status**, running, with restart-loop detection (more than 5 restarts is a health issue). The section also lists what the node runs (Docker image or binary), its bootstrap peers and state export when set, its P2P ports and the RPC URLs it advertises.
+- **Local RPC mode**, classified as `HEALTHY`, `SLOW` (responding but >6s), `DISABLED` (HTTP 200 but `-32601 method not found`), or `DOWN` (connection refused). Previously all four looked the same. `DOWN` and `DISABLED` count as health issues: the execution checks cannot run.
 - **Network consensus state** — queries the network RPC (the public RPC of the network in `.node-meta`, testnet `https://rpc.adiri.tel`, unless `--network-rpc` says otherwise) for ground truth: current block, epoch, how many authors the latest commit has ("N authors in the latest commit"), and how fresh that commit is. The header's `Network RPC:` line says whose endpoint it is (`https://rpc.telcoin.network (mainnet public RPC)`, `<url> (--network-rpc, for testnet)`). When the network is unknown (no `NETWORK` in `.node-meta` and no Telcoin chain ID from the local RPC) and no `--network-rpc` is given, nothing is compared: `Network RPC:  none (network unknown; give --network-rpc URL to compare)`, then `Network query skipped (network unknown; give --network-rpc URL to compare)`, and the sections that fall back to the local view give that reason. It does not count as an issue.
-- **Local consensus state** — calls `tn_latestConsensusHeader` on the local node and applies the freshness contract: `block == 0` → ERROR (fully stalled), commit-timestamp age > 60s → WARN (stale), else OK. Also reports lag vs network in blocks.
+- **Local consensus state**, calls `tn_latestConsensusHeader` on the local node and applies the freshness contract: `block == 0` → ERROR (fully stalled), commit-timestamp age > 60s → WARN (stale, a health issue), else OK. Also reports lag vs network in blocks.
 - **Author presence** — checks whether your authority ID appears in the latest commit's consensus headers. Catches the failure mode where a validator is running (systemd green, RPC up) but silent (not authoring headers). The authority ID comes from the node's own `tn_info` answer; `--authority-id <BASE58>` is the fallback when the local node does not answer, and the report says which one it used, or why it has none (for example the local RPC is DOWN, or `tn_info` has no `authority_id`). What absence means depends on on-chain committee membership for the current epoch: an error for a member, expected for anyone else. When membership cannot be read, absence is an error only for an Active or PendingExit validator whose node does not report `Observer`, judged by the stake status of the node's own address (from `tn_info` or `node-info.yaml`, never `.node-meta` or `--address`). With the network RPC down, the check uses the latest commit the local node has seen.
 - **Epoch and committee** — the epoch ID, the time to the next boundary and its UTC time, the committee size from the chain ("Committee of epoch E: N members (on-chain)", which can be more than the authors in the latest commit), committee membership for this epoch and the next two, and for a staked validator the activation epoch and the earliest committee seat (activation + 2). It warns when a committee member reports `Observer`, and says to let the node catch up when its epoch is behind, or else to look in the node log (`journalctl -u <svc> -n 200`). It compares the node's worker count with the required count (`WorkerConfigs.numWorkers()`, 1 on testnet today); fewer workers than required is a health issue, and because workers are fixed when the keys are generated and no script adds one, the report says to email support@telcoin.org before the node is due for a committee seat. When the node runs more than one worker, each extra worker's RPC and WebSocket ports are probed.
 - **Reputation score** — your own score from `sub_dag.reputation_scores.scores_per_authority` (the singular `reputation_score` of older releases is read as a fallback) alongside the committee average. Flags scores below half-average.
@@ -1917,7 +1924,7 @@ sudo bash ~/telcoin-node-scripts/edit-config.sh
 | Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network`, not launched yet | Not launched yet | `vX.Y.Z` |
 | Devnet | 32285 (`0x7e1d`) | `https://rpc.devnet.telcoin.network` | None | none |
 
-Mainnet has not launched. Until it does, `https://rpc.telcoin.network` answers for testnet (chain 2017), so check `eth_chainId` before you trust an answer from it: mainnet will answer `0x2db` (731). The scripts use the testnet RPC for testnet nodes, and `check-node.sh` warns and skips its chain comparison when the network RPC serves a different chain. The public RPCs answer JSON-RPC over HTTPS only; for `wss://`, use a node that serves [public RPC](#public-rpc-endpoint-https--wss).
+Mainnet has not launched. Until it does, `https://rpc.telcoin.network` answers for testnet (chain 2017), so check `eth_chainId` before you trust an answer from it: mainnet will answer `0x2db` (731). The scripts use the testnet RPC for testnet nodes, and `check-node.sh` refuses its chain comparison, and counts an issue, when the network RPC serves a different chain; on mainnet give it `--network-rpc <URL>` or `--no-network`. The public RPCs answer JSON-RPC over HTTPS only; for `wss://`, use a node that serves [public RPC](#public-rpc-endpoint-https--wss).
 
 These mainnet values are still open in this script release, and mainnet installs are refused until a script release sets them:
 
@@ -2182,11 +2189,33 @@ prints the exact fix command.
 - See [Restarts and the epoch boundary](#restarts-and-the-epoch-boundary).
 - Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md#libcommon-2211).
 
-### lib/alerts.sh v2.1.1 and lib/tn-heartbeat.sh v2.1.1 -- the push names the node unit's failed result
+### lib/alerts.sh v2.1.1 and lib/tn-heartbeat.sh v2.2.1 -- the push names the node unit's failed result
 
 - The heartbeat runner reads the node unit's `Result` with its state, and the down reasons name it when it is not `success`: `service telcoin restarted after a failure (NRestarts N, result start-limit-hit)` and `service telcoin inactive (failed, result start-limit-hit)`.
 - See [OPERATOR.md section 4.14](OPERATOR.md#414-private-alerts).
-- Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md#libalerts-211-and-libtn-heartbeat-211).
+- Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md#libalerts-211-and-libtn-heartbeat-221).
+
+### check-node v2.3.0 -- the exit status follows the issues found; --json
+
+- The full check exits 1 when it found issues and 0 when it found none; before, it always exited with 0. `--audit` keeps its exit status (this repository's #95).
+- These now count as issues: a network comparison that did not run (a reference RPC on another chain, or a failed probe; not with `--no-network`), more than 5 service restarts, a local RPC that is `DOWN` or has `eth_chainId` `DISABLED`, and a consensus tip older than the stale threshold (60 s).
+- A reference RPC that serves another chain is refused with an error, not skipped with a warning. Until mainnet launches, `https://rpc.telcoin.network` serves chain 2017, so a mainnet run needs `--network-rpc <mainnet RPC>` or `--no-network`.
+- New `--json`: the report goes to stderr and one JSON object goes to stdout at the end, with `verdict` (`healthy`, `catching-up`, `issues` or `aborted`), `exit`, `health_issues` and the values the checks read. It does not apply to `--audit`.
+- Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
+
+### prepare-stake v2.1.0 -- the network is named, the local chain is checked, and a simulation that did not run is not ready
+
+- New `--network <testnet|mainnet|devnet>`. With no flag and no `NETWORK` in `.node-meta` the run exits 1; before, it took testnet. A flag that differs from the record exits 1, and a host recorded for mainnet refuses another network. `--rotate-address` reads the registry of the recorded network (this repository's #95).
+- The local node's `eth_chainId` is compared with the network's chain id: another chain exits 2, and a local RPC that does not answer is a warning.
+- A `stake()` simulation that did not run (an RPC error, a timeout or a malformed answer) ends with "Not ready: the simulation did not run" and exit 3; before, it warned and ended with exit 0 and "Ready to stake". New `--skip-simulation` skips the simulation with a warning and prints the commands.
+- `--json` adds `local_chain_id`, and `simulation` can be `skipped`.
+- Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
+
+### lib/tn-heartbeat.sh v2.2.0 -- an up heartbeat says when the consensus check could not run
+
+- When the RPC answers but the tn namespace does not (`tn_nodeMode` or `tn_latestConsensusHeader` missing or unreadable), an up reason ends with ` (consensus check unavailable)` and the webhook's `mode` field reads `<mode> (consensus check unavailable)`. Down reasons do not change, and the state file keeps the plain mode (this repository's #95).
+- update-scripts says when the heartbeat runner changed; refresh it as [Private alerts](#private-alerts-every-network) says.
+- Full release note: [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md).
 
 ### lib/common.sh v2.2.10 -- tn-p2p-allow-sync v0.1.3
 
