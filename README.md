@@ -2428,6 +2428,19 @@ mainnet) are unchanged. Full release note:
 Ubuntu 26.04 LTS is the recommended OS; 24.04 stays supported. `--help` says so for mainnet,
 which still needs systemd 255 or later.
 
+### setup-gateway v2.4.0 -- a worker gateway with no query endpoint
+`setup-gateway.sh` 2.4.0, with `lib/gateway.sh` 2.4.0, gains `--no-redirect-queries`, on every
+network, for a gateway host that cannot reach a query endpoint. `--enable` takes it or
+`--redirect-queries <url>`, never both, and refuses with neither. The gateway then sends every call
+to the worker, reads included, refuses `tn_`, `debug_`, `trace_` and `admin_` methods with `403`
+(`-32011`), and gives every call `503` (`-32000`) while the worker is not ready. The summary the
+enable prints before it asks warns `No query is redirected (--no-redirect-queries): ...` (with
+`--yes` too, and as a `warn` event with `--json`), and every `--refresh` that goes through warns
+again. `gateway.meta` keeps `REDIRECT_QUERIES=` with an empty value, the unit passes no
+`--redirect-queries`, and `--status --json` gives `"redirect_queries":null`. With
+`--redirect-queries` nothing changes: an installed gateway keeps its unit, and `--refresh` does
+not restart it.
+
 ### setup-gateway v2.3.0 -- the worker gateway's submission reservation is on
 `setup-gateway.sh` 2.3.0, with `lib/gateway.sh` 2.3.0, gains `--rate-limit-submissions N`: the
 submissions a second the gateway keeps for single `eth_sendRawTransaction` calls out of its global

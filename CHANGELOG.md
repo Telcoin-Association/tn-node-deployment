@@ -38,6 +38,26 @@ it off): the 6-hour epoch gives 480 s (was 300), a 12-hour epoch 780 and a 7-day
 `TN_EPOCH_MARGIN` you set gets none. The source apply paths back up the launch files before the
 epoch wait and the stop.
 
+### Worker gateway with no query endpoint, December 2026 -- setup-gateway 2.4.0, lib/gateway 2.4.0
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). `setup-gateway.sh --enable` needed
+`--redirect-queries <url>`. The new `--no-redirect-queries` (no value, every network) enables a
+gateway with no query endpoint, for a gateway host that cannot reach one, such as the gateway of a
+validator that sits behind a firewall and takes bridge transactions. The gateway then forwards
+every call to the worker, reads included; it refuses methods that start with `tn_`, `debug_`,
+`trace_` or `admin_` with `403` (`-32011`), and while the worker is not ready every call gets
+`503` (`-32000`), not only submissions. The enable takes the flag or the URL: with both, or with
+neither, it refuses. The summary it prints before it asks, with `--yes` too and as a `warn` event
+with `--json`, warns `No query is redirected (--no-redirect-queries): ...`, and so does every
+`--refresh` that goes through. `gateway.meta` keeps the `REDIRECT_QUERIES=` line with an empty
+value (no new key; `GATEWAY_META_VERSION` stays 1), the unit passes no `--redirect-queries` and no
+`--denied-method-prefixes` (the gateway's default applies), `--status` says
+`for every call (no query redirect)` and `--status --json` gives `"redirect_queries":null`. The
+new `gw_routing_text` gives the summary's routing line and the warning, and `gateway_require_lib`
+lists it. To go back, run `--enable` again with `--redirect-queries <url>` and the full set of
+options. With `--redirect-queries` the argument line is byte for byte what it was, so an installed
+gateway keeps its unit and `--refresh` does not restart it.
+
 ### Finalize checks what keygen left and waits for the node, November 2026 -- setup-node 2.1.8, install-ui 2.1.1, telcoin-ui 2.1.4
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). A `--json --phase=finalize` checks what
