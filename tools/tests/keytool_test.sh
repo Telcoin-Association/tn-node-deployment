@@ -152,8 +152,8 @@ check "wait: public RPC down, epoch read from the local RPC next" "$(printf '%s\
 check_has "wait: that answer is used (outside the margin)" "yes" "$(grep -q 'outside the' "$T/say" && echo yes)"
 check "wait: no blind wait when the local RPC answers" "0" "$NAPPED"
 NET=mainnet; STAKED=2; EPOCH_OK=""; NAPPED=0; run_wait
-check "wait: neither answers on mainnet: waits margin + settle" "390" "$NAPPED"
-check_has "wait: the blind wait warns" "yes" "$(grep -q '^warn .*Waiting 390s' "$T/say" && echo yes)"
+check "wait: neither answers on mainnet: waits margin + settle" "570" "$NAPPED"
+check_has "wait: the blind wait warns" "yes" "$(grep -q '^warn .*Waiting 570s' "$T/say" && echo yes)"
 NET=mainnet; STAKED=2; EPOCH_OK=""; NAPPED=0
 TN_EPOCH_WAIT_MAX=100 run_wait
 check "wait: the blind wait is capped by TN_EPOCH_WAIT_MAX" "100" "$NAPPED"
@@ -161,11 +161,11 @@ NET=mainnet; STAKED=2; EPOCH_OK=""; NAPPED=0
 TN_SKIP_EPOCH_WAIT=1 run_wait
 check "wait: TN_SKIP_EPOCH_WAIT=1 skips the blind wait" "0" "$NAPPED"
 NET=testnet; STAKED=0; EPOCH_OK=""; NAPPED=0; run_wait
-check "wait: staked testnet node, neither answers: waits" "390" "$NAPPED"
+check "wait: staked testnet node, neither answers: waits" "570" "$NAPPED"
 tn_detect_network() { return 1; }
 NET=""; STAKED=2; EPOCH_OK=""; NAPPED=0; run_wait
 check "wait: unknown network: epoch read from the local RPC" "$LOCAL" "$(cat "$T/epoch-url")"
-check "wait: unknown network, local down: waits margin + settle" "390" "$NAPPED"
+check "wait: unknown network, local down: waits margin + settle" "570" "$NAPPED"
 tn_node_mode() { printf 'CvvActive'; return 0; }
 NET=mainnet; STAKED=0; EPOCH_OK=""; NAPPED=0; run_wait
 check "wait: mode read, epoch unreadable: continues without a blind wait" "0" "$NAPPED"

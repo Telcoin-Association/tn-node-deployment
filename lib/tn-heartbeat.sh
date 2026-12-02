@@ -69,7 +69,7 @@
 
 # Version (tracked by update-scripts.sh). Plain, not readonly, so a second
 # source of this file cannot trip on a readonly redefinition.
-HEARTBEAT_VERSION="2.2.0"
+HEARTBEAT_VERSION="2.2.1"
 
 # The keys the state file may hold, in the order the runner writes them.
 HB_STATE_KEYS=(version last_run mono last_status status_since last_reason last_mode
@@ -466,6 +466,7 @@ _hb_svc_field() {
         ActiveState) s_active="$2" ;;
         SubState) s_sub="$2" ;;
         NRestarts) s_nrestarts="$2" ;;
+        Result) s_result="$2" ;;
         ActiveEnterTimestampMonotonic) s_aet="$2" ;;
         StateChangeTimestampMonotonic) s_sct="$2" ;;
     esac
@@ -480,13 +481,13 @@ _hb_svc_field() {
 # (the RPC checks decide) when neither gives an answer.
 _hb_check_service() {
     local out="" rc=0 line s_load="" s_active="" s_sub="" s_nrestarts="" s_aet="" s_sct=""
-    local since="" age sf
+    local s_result="" since="" age sf res_txt=""
     sf="${TN_HB_SERVICE_STATE:-/run/telcoin/heartbeat-service}"
     if [[ -f "$sf" && ! -L "$sf" && -r "$sf" ]]; then
         { out="$(< "$sf")"; } 2>/dev/null || out=""
     fi
     if [[ -z "$out" ]]; then
-        out="$(systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p NRestarts \
+        out="$(systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p NRestarts -p Result \
             -p ActiveEnterTimestampMonotonic -p StateChangeTimestampMonotonic "${svc_base}.service" \
             2>/dev/null)" || rc=$?
     fi
@@ -510,14 +511,20 @@ _hb_check_service() {
         inactive_since=""
         svc_since="$since"
     fi
+    # Result names why the last run ended (start-limit-hit, exit-code, signal,
+    # timeout), which is what an operator paged by OnFailure= needs first. The
+    # down reasons carry it when it is set and is not success.
+    if [[ -n "$s_result" && "$s_result" != "success" ]]; then
+        res_txt=", result ${s_result}"
+    fi
     if [[ "$s_nrestarts" =~ ^[0-9]{1,10}$ ]]; then
         if [[ -n "$svc_restarts" ]] && (( 10#$s_nrestarts > 10#$svc_restarts )); then
-            _hb_down "service ${svc_base} restarted after a failure (NRestarts $((10#$s_nrestarts)))"
+            _hb_down "service ${svc_base} restarted after a failure (NRestarts $((10#$s_nrestarts))${res_txt})"
         fi
         svc_restarts=$((10#$s_nrestarts))
     fi
     if [[ "$s_active" == "failed" || "$s_active" == "inactive" || "$s_sub" == auto-restart* ]]; then
-        _hb_down "service ${svc_base} inactive (${s_sub:-dead})"
+        _hb_down "service ${svc_base} inactive (${s_sub:-dead}${res_txt})"
     elif [[ "$s_active" == "activating" || "$s_active" == "deactivating" ]]; then
         # How long the unit has been in its current state. ActiveEnterTimestamp
         # still names the previous activation while a restart is under way, so

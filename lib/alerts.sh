@@ -47,7 +47,7 @@
 
 # Version (tracked by update-scripts.sh). Plain, not readonly, so re-sourcing
 # common.sh cannot trip on a readonly redefinition.
-ALERTS_VERSION="2.1.0"
+ALERTS_VERSION="2.1.1"
 
 __ALERTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
@@ -526,7 +526,7 @@ alerts_unit_text() {
         '[Service]' \
         'Type=oneshot' \
         "ExecStart=${runner}" \
-        "ExecStartPre=-+/bin/sh -c 'umask 022; install -d -o root -g root -m 0755 /run/telcoin && rm -f ${ALERTS_SVC_STATE} ${ALERTS_SVC_STATE}.tmp && systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p NRestarts -p ActiveEnterTimestampMonotonic -p StateChangeTimestampMonotonic \"\${ALERTS_SERVICE}.service\" > ${ALERTS_SVC_STATE}.tmp && mv -f ${ALERTS_SVC_STATE}.tmp ${ALERTS_SVC_STATE}'" \
+        "ExecStartPre=-+/bin/sh -c 'umask 022; install -d -o root -g root -m 0755 /run/telcoin && rm -f ${ALERTS_SVC_STATE} ${ALERTS_SVC_STATE}.tmp && systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p NRestarts -p Result -p ActiveEnterTimestampMonotonic -p StateChangeTimestampMonotonic \"\${ALERTS_SERVICE}.service\" > ${ALERTS_SVC_STATE}.tmp && mv -f ${ALERTS_SVC_STATE}.tmp ${ALERTS_SVC_STATE}'" \
         'DynamicUser=yes' \
         "EnvironmentFile=${ALERTS_ETC_DIR}/alerts.env" \
         "LoadCredential=targets:${ALERTS_ETC_DIR}/targets" \

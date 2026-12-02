@@ -113,7 +113,7 @@ unset _tn_old
 # point of the two-phase design. Restore the intended semantics.
 set +e
 
-readonly SCRIPT_VERSION="2.1.3"
+readonly SCRIPT_VERSION="2.2.0"
 # GAR_TAGS_URL is provided by lib/common.sh (sourced above). Re-declaring it
 # readonly here threw "GAR_TAGS_URL: readonly variable" to stderr, which the UI
 # surfaced as "update checks aren't available on this host".
@@ -167,6 +167,18 @@ UPDATE_HEALTH_OK=false
 UPDATE_MODE_BEFORE=""
 UPDATE_PARTICIPATION=""
 UPDATE_VOTING=false
+# Set by wait_for_service_stopped when it stops the node's unit and cleared by
+# start_service: true while the node is down because this run stopped it and
+# has not started it again, so update_on_exit puts the previous files back and
+# starts it.
+UPDATE_STOPPED_NODE=false
+# Set at the end of a successful launch_backup_all: true when this run holds
+# copies of the unit, the start script and node.env that update_on_exit can put
+# back.
+LAUNCH_BACKED=false
+# The file the last successful backup_unit_file was given (the unit or the
+# start script), so update_on_exit can put it back with restore_unit_file.
+UNIT_BK_TARGET=""
 
 SERVICE_NAME=""
 RPC_URL=""
@@ -598,6 +610,14 @@ wait_for_service_stopped() {
     local unit="$1"
     local timeout="${2:-30}"
     local waited=0
+    # From here until start_service a terminal hang-up (an SSH drop) must not
+    # end the run part-way; a TERM or INT still ends it, and update_on_exit then
+    # puts the previous files back and starts the node. Both are set before the
+    # stop, because the stop itself can block for the unit's stop timeout.
+    if [[ -n "$SERVICE_NAME" && "$unit" == "$SERVICE_NAME" ]]; then
+        UPDATE_STOPPED_NODE=true
+        trap '' HUP
+    fi
     # 9>&-: a stop can block for the unit's stop timeout (see update_lock).
     systemctl stop "$unit" 9>&- 2>/dev/null || true
     while systemctl is-active --quiet "$unit" 2>/dev/null; do
@@ -619,8 +639,14 @@ wait_for_service_stopped() {
 # and the node stays down even with a good binary. reset-failed (a no-op when
 # nothing is wrong) prevents that.
 start_service() {
+    local rc=0
     systemctl reset-failed "$SERVICE_NAME" 2>/dev/null || true
-    systemctl start "$SERVICE_NAME"
+    systemctl start "$SERVICE_NAME" || rc=$?
+    # The node is no longer down on this run's account (wait_for_service_stopped):
+    # update_on_exit leaves it alone, and a hang-up ends the run as before.
+    UPDATE_STOPPED_NODE=false
+    trap - HUP
+    return "$rc"
 }
 
 # Backups (unit or start script, and the installed binary) go to the root-only
@@ -647,6 +673,7 @@ backup_unit_file() {
     UNIT_BK_SHA256=""
     UNIT_BK_MODE=""
     UNIT_BK_GROUP=""
+    UNIT_BK_TARGET=""
     SWAP_UNIT_BK=""
     SWAP_ENV_ADDED=""
     st="$(stat -c '%a %G' -- "$file" 2>/dev/null)" || st=""
@@ -663,6 +690,7 @@ backup_unit_file() {
     UNIT_BK_SHA256="${out##* }"
     UNIT_BK_MODE="${st%% *}"
     UNIT_BK_GROUP="${st##* }"
+    UNIT_BK_TARGET="$file"
     print_info "Launch config backup: ${UNIT_BK_PATH}" >&2
     return 0
 }
@@ -750,6 +778,7 @@ launch_backup_all() {
     env="$(swap_env_path)"
     LAUNCH_UNIT_FILE="" LAUNCH_BK_UNIT="" LAUNCH_BK_UNIT_SHA256="" LAUNCH_BK_START="" LAUNCH_BK_START_SHA256=""
     LAUNCH_BK_ENV="" LAUNCH_BK_ENV_SHA256="" LAUNCH_ENV_ABSENT=""
+    LAUNCH_BACKED=false
     if ! out="$(tn_backup_file "$unit")"; then
         print_warn "Could not back up ${unit}" >&2
         return 1
@@ -787,6 +816,7 @@ launch_backup_all() {
         rm -f -- $made
         return 1
     fi
+    LAUNCH_BACKED=true
     print_info "Launch file backups: ${made}" >&2
     return 0
 }
@@ -972,17 +1002,51 @@ observer_strip_needed() {
 # describe` of the checkout is no use here: a prepare moves the checkout while
 # the old binary keeps running. The marker is read only when it is a regular
 # root-owned file (not a symlink) and its first line is a plain ref word;
-# anything else reads as no marker.
+# anything else reads as no marker. The marker is
+# ${DEFAULT_INSTALL_DIR}/telcoin-network.version, under TN_ROOT_PREFIX in tests.
 installed_source_ref() {
-    local f="${DEFAULT_INSTALL_DIR}/telcoin-network.version" ref re
+    local f="${TN_ROOT_PREFIX:-}${DEFAULT_INSTALL_DIR}/telcoin-network.version" ref re
     re='^[A-Za-z0-9._/+=@~^-]+$'
-    [[ -f "$f" && ! -L "$f" ]] || return 0
-    [[ "$(stat -c '%u' -- "$f" 2>/dev/null)" == "0" ]] || return 0
+    root_owned_regular_file "$f" || return 0
     ref="$(head -n 1 -- "$f" 2>/dev/null)" || ref=""
     if [[ "$ref" =~ $re ]]; then
         printf '%s\n' "$ref"
     fi
     return 0
+}
+
+# root_owned_regular_file FILE -- rc 0 when FILE is a regular file, not a
+# symlink, owned by root. Only such a file is trusted to tell what is installed.
+root_owned_regular_file() {
+    local f="${1:-}"
+    [[ -n "$f" && -f "$f" && ! -L "$f" ]] || return 1
+    [[ "$(stat -c '%u' -- "$f" 2>/dev/null)" == "0" ]]
+}
+
+# installed_binary_version -- the release the installed binary reports, as
+# vX.Y.Z, rc 0. The marker is absent on installs that never recorded one, and
+# the binary knows its own release. ${DEFAULT_INSTALL_DIR}/telcoin-network
+# (under TN_ROOT_PREFIX in tests) runs with --version only when it is a regular
+# root-owned file (root_owned_regular_file), under `timeout 20` where timeout
+# exists so a hung binary cannot hold the update. The x.y.z of its "Version:"
+# field is taken, else the first x.y.z in the output. Prints nothing and returns
+# 1 when the binary is absent or not root-owned, fails, or reports no x.y.z.
+installed_binary_version() {
+    local bin="${TN_ROOT_PREFIX:-}${DEFAULT_INSTALL_DIR}/telcoin-network" out="" ver="" re
+    re='([0-9]+[.][0-9]+[.][0-9]+)'
+    root_owned_regular_file "$bin" || return 1
+    # 9>&-: the binary must not hold the update lock (see update_lock).
+    if command -v timeout >/dev/null 2>&1; then
+        out="$(timeout 20 "$bin" --version </dev/null 9>&- 2>&1)" || out=""
+    else
+        out="$("$bin" --version </dev/null 9>&- 2>&1)" || out=""
+    fi
+    ver="$(printf '%s\n' "$out" | awk '{ for (i = 1; i < NF; i++) if ($i == "Version:") { print $(i + 1); exit } }')" || ver=""
+    if [[ "$ver" =~ $re ]] || [[ "$out" =~ $re ]]; then
+        printf 'v%s\n' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    return 1
 }
 
 # storage_migration_floor [NETWORK] -- print NETWORK's storage migration floors
@@ -1677,7 +1741,7 @@ prepare_docker_update() {
     }
     docker_floor_check "$arg" "$net" || return 1
     docker_resolve_target "$arg" "$net" || return 1
-    update_downgrade_check "$(docker_current_tag "$current")" "$DOCKER_TARGET_TAG" || return 1
+    update_downgrade_check "$(docker_current_tag "$current")" "$DOCKER_TARGET_TAG" docker || return 1
     print_info "Current image: ${current}"
     print_info "Target image:  ${DOCKER_TARGET_IMAGE}${DOCKER_TARGET_TAG:+ (${DOCKER_TARGET_TAG})}"
     echo ""
@@ -1709,6 +1773,41 @@ docker_record_meta() {
     return 0
 }
 
+# apply_recheck KIND NEW_REF PHASE [NEW_IMAGE] -- the prepare's floor and
+# downgrade checks again, at apply, before anything is backed up or stopped. The
+# floor can move between prepare and apply (a scripts update) and the running
+# release can change (another apply), so the pending state is not trusted at
+# apply time. KIND binary: update_floor_check on NEW_REF, then
+# update_downgrade_check against the version marker (else the installed
+# binary). KIND docker: docker_floor_check on NEW_REF (on NEW_IMAGE, a digest,
+# when NEW_REF is empty), then update_downgrade_check against the running
+# image's release tag. rc 1 on a refusal, reported; nothing was changed. In
+# --json mode each refusal ends with exactly one done event with "phase" PHASE:
+# update_downgrade_check sends its own, and a floor refusal (whose
+# update_floor_check sends only the error event) gets one here.
+apply_recheck() {
+    local kind="${1:-binary}" new_ref="${2:-}" phase="${3:-apply}" new_image="${4:-}" net floor_ok=true
+    if [[ "$kind" == "docker" ]]; then
+        net="$(image_network)" || net=""
+        docker_floor_check "${new_ref:-$new_image}" "$net" || floor_ok=false
+    else
+        net="$(detect_network 2>/dev/null)" || net=""
+        update_floor_check "$new_ref" "$net" || floor_ok=false
+    fi
+    if [[ "$floor_ok" != "true" ]]; then
+        if [[ "$JSON_MODE" == "true" ]]; then
+            json_emit "{\"event\":\"done\",\"ok\":false,\"phase\":\"$(json_escape "$phase")\",\"msg\":\"$(json_escape "$JSON_LAST_ERROR")\"}"
+        fi
+        return 1
+    fi
+    if [[ "$kind" == "docker" ]]; then
+        update_downgrade_check "$(docker_current_tag "$(detect_current_docker_image)")" "$new_ref" docker "$phase" || return 1
+    else
+        update_downgrade_check "$(installed_source_ref)" "$new_ref" binary "$phase" || return 1
+    fi
+    return 0
+}
+
 apply_docker_update() {
     # Read pending state
     local state old_image new_image pulled_image_id old_ref new_ref
@@ -1730,6 +1829,9 @@ apply_docker_update() {
     print_info "From: ${old_image}"
     print_info "To:   ${new_image}"
     echo ""
+    # The floor and downgrade checks run again before any backup or stop: the
+    # pending state is not trusted at apply time (apply_recheck).
+    apply_recheck docker "$new_ref" apply "$new_image" || return 1
     # The release tags recorded at prepare (a digest carries no version), else
     # name:tag only, so a registry host:port is never read as a version. The
     # launch file names OLD_IMAGE (the swap refuses otherwise), so it is the
@@ -1847,26 +1949,57 @@ update_fail() {
     fi
 }
 
-# update_downgrade_check RUNNING TARGET -- rc 0 unless TARGET is older than
-# RUNNING by tn_release_tag_newer (a release candidate is older than its final and
-# newer than the rc before it; a value with an x.y.z that is not a release tag
-# form compares as that final). Either without an x.y.z: rc 0, nothing to compare;
-# a RUNNING without one, when TARGET has one, is said in a warning. A downgrade is refused
-# (rc 1): an error event and a done event carrying "downgrade":true and
-# "storage_downgrade" (true when RUNNING is at or above one of the node's storage
-# migration floors, storage_migration_floor, and TARGET below it: the older
-# release cannot open the migrated data dir; never on a network without a floor,
-# mainnet and devnet today) in --json mode, [ERROR] lines otherwise.
-# --allow-downgrade, which only an interactive run on
-# testnet takes, lets it through with a warning.
+# update_downgrade_check RUNNING TARGET [KIND] [PHASE] -- rc 0 unless TARGET is
+# older than RUNNING by tn_release_tag_newer (a release candidate is older than
+# its final and newer than the rc before it; a value with an x.y.z that is not a
+# release tag form compares as that final). A TARGET without an x.y.z: rc 0,
+# nothing to compare. A RUNNING without one: for KIND binary (the default) the
+# installed binary's --version (installed_binary_version) gives the running
+# release; KIND docker never runs that binary. A running release that is still
+# unknown is refused on mainnet (rc 1, "downgrade":false in --json mode, else a
+# line that says how to record it), because nothing shows that TARGET is not
+# older; other networks go ahead with a warning. A downgrade is refused (rc 1):
+# an error event and a done event with "phase" PHASE (default prepare) carrying
+# "downgrade":true and "storage_downgrade" (true when RUNNING is at or above one
+# of the node's storage migration floors, storage_migration_floor, and TARGET
+# below it: the older release cannot open the migrated data dir; never on a
+# network without a floor, mainnet and devnet today) in --json mode, [ERROR]
+# lines otherwise. --allow-downgrade, which only an interactive run on testnet
+# takes, lets a downgrade through with a warning; it does not lift the mainnet
+# refusal of an unknown running release.
 update_downgrade_check() {
-    local run="${1:-}" new="${2:-}" re rv nv rt nt storage=false msg net floor="" f
+    local run="${1:-}" new="${2:-}" kind="${3:-binary}" phase="${4:-prepare}" re rv nv rt nt storage=false msg net floor="" f bv="" way
     re='([0-9]+[.][0-9]+[.][0-9]+)'
     if [[ ! "$run" =~ $re ]]; then
-        if [[ "$new" =~ $re ]]; then
-            update_wait_say warn "The running release is not recorded (no version marker or release tag), so whether ${new} is older cannot be checked."
+        [[ "$new" =~ $re ]] || return 0
+        if [[ "$kind" == "binary" ]]; then
+            bv="$(installed_binary_version)" || bv=""
         fi
-        return 0
+        if [[ -z "$bv" ]]; then
+            net="$(detect_network 2>/dev/null)" || net=""
+            if [[ "$net" != "mainnet" ]]; then
+                update_wait_say warn "The running release is not recorded (no version marker or release tag), so whether ${new} is older cannot be checked."
+                return 0
+            fi
+            if [[ "$kind" == "docker" ]]; then
+                msg="The running release is not recorded (no release tag for the running image), so whether ${new} is older cannot be checked; on mainnet that is refused. Nothing was changed."
+                way="Record the running release first: in $(node_meta_path 2>/dev/null || echo "$(tn_resolve_config_dir)/.node-meta"), set RELEASE_TAG to its release tag and DOCKER_IMAGE_DIGEST to the running image's digest, or run the image by a <repository>:<release tag> reference, then run this again."
+            else
+                msg="The running release is not recorded and could not be read from the installed binary, so whether ${new} is older cannot be checked; on mainnet that is refused. Nothing was changed."
+                way="Record the running release first: write one line vX.Y.Z to ${DEFAULT_INSTALL_DIR}/telcoin-network.version (root, 0644), then run this again."
+            fi
+            if [[ "$JSON_MODE" == "true" ]]; then
+                json_event error "$msg"
+                json_emit "{\"event\":\"done\",\"ok\":false,\"phase\":\"$(json_escape "$phase")\",\"downgrade\":false,\"storage_downgrade\":false,\"msg\":\"$(json_escape "$msg")\"}"
+            else
+                print_error "$msg"
+                print_info "$way"
+            fi
+            return 1
+        fi
+        update_wait_say log "No version marker is recorded; the installed binary reports ${bv}."
+        run="$bv"
+        [[ "$run" =~ $re ]] || return 0
     fi
     rv="${BASH_REMATCH[1]}"
     [[ "$new" =~ $re ]] || return 0
@@ -1901,7 +2034,7 @@ update_downgrade_check() {
     msg="${msg} Nothing was changed."
     if [[ "$JSON_MODE" == "true" ]]; then
         json_event error "$msg"
-        json_emit "{\"event\":\"done\",\"ok\":false,\"phase\":\"prepare\",\"downgrade\":true,\"storage_downgrade\":${storage},\"msg\":\"$(json_escape "$msg")\"}"
+        json_emit "{\"event\":\"done\",\"ok\":false,\"phase\":\"$(json_escape "$phase")\",\"downgrade\":true,\"storage_downgrade\":${storage},\"msg\":\"$(json_escape "$msg")\"}"
     else
         print_error "$msg"
         print_info "On testnet, an interactive run with --allow-downgrade goes ahead anyway."
@@ -2105,9 +2238,10 @@ prepare_release_update() {
 
 # record_installed_ref TAG -- after a verified apply of a source or release update:
 # the version marker beside the binary (the UI reports the running release from it)
-# and RELEASE_TAG in .node-meta name TAG. A failed write warns.
+# and RELEASE_TAG in .node-meta name TAG. A failed write warns. The marker is
+# under TN_ROOT_PREFIX in tests, where installed_source_ref reads it.
 record_installed_ref() {
-    if ! tn_write_root_file "${DEFAULT_INSTALL_DIR}/telcoin-network.version" 0644 <<< "$1"; then
+    if ! tn_write_root_file "${TN_ROOT_PREFIX:-}${DEFAULT_INSTALL_DIR}/telcoin-network.version" 0644 <<< "$1"; then
         update_wait_say warn "Could not record ${1} in ${DEFAULT_INSTALL_DIR}/telcoin-network.version."
     fi
     meta_set RELEASE_TAG "$1" >/dev/null 2>&1 || update_wait_say warn "Could not record RELEASE_TAG=${1} in .node-meta."
@@ -2172,6 +2306,9 @@ apply_source_update() {
     print_info "From: ${old_ref}"
     print_info "To:   ${new_ref}  (${new_version})"
     echo ""
+    # The floor and downgrade checks run again before any backup or stop: the
+    # pending state is not trusted at apply time (apply_recheck).
+    apply_recheck binary "$new_ref" apply || return 1
 
     # The binary on disk must still be the one prepared; a changed file is never
     # installed (there is no "proceed anyway").
@@ -2215,6 +2352,18 @@ apply_source_update() {
     local pre_install_hash
     pre_install_hash=$(sha256sum "$installed" | awk '{print $1}')
 
+    # The unit, the start script and node.env are backed up before anything
+    # rewrites them, and the rollback below restores them with the old binary.
+    # The copies are taken while the node still runs, so the stopped window
+    # holds only the install, the re-render and the start. No backup, no
+    # rewrite: the node starts with the files it ran with.
+    local wrapper launch_backed=false undo
+    if launch_backup_all; then
+        launch_backed=true
+    else
+        print_warn "Could not back up the unit, start script and node.env -- they stay as they are (no rewrite in the current form, no --observer strip)."
+    fi
+
     update_epoch_wait || return 1
     print_step "Stopping ${SERVICE_NAME}..."
     wait_for_service_stopped "$SERVICE_NAME"
@@ -2254,19 +2403,11 @@ apply_source_update() {
         print_ok "Binary swapped: ${pre_install_hash:0:12}... -> ${post_install_hash:0:12}..."
     fi
 
-    # The unit, the start script and node.env are backed up before anything
-    # rewrites them, and the rollback below restores them with the old binary.
-    # No backup, no rewrite: the node starts with the files it ran with.
-    # Then the retired --observer flag is dropped from the launch file when the
-    # new release rejects it. The decision reads the ref only (a tag carries the
+    # With the launch files backed up before the stop (above), the retired
+    # --observer flag is dropped from the launch file when the new release
+    # rejects it. The decision reads the ref only (a tag carries the
     # release version); the built binary's --version reports the crate version,
     # not the release, so it must not take part.
-    local wrapper launch_backed=false undo
-    if launch_backup_all; then
-        launch_backed=true
-    else
-        print_warn "Could not back up the unit, start script and node.env -- they stay as they are (no rewrite in the current form, no --observer strip)."
-    fi
     wrapper="$(tn_node_launch_target 2>/dev/null || true)"
     wrapper="${wrapper##* }"
     if [[ "$launch_backed" == "true" ]] && observer_strip_needed "$wrapper" "$new_ref"; then
@@ -2607,13 +2748,77 @@ json_event() {
 #   {"event":"done","ok":false,"phase":...,"msg":...}
 # when the run is ending without having sent its final answer, so every --json
 # run ends with exactly one done whichever way it stopped. The message is the
-# last error event's, or a pointer to stderr when there was none.
+# last error event's, or a pointer to stderr when there was none. When the node
+# is down because this run stopped it and did not start it again, it first puts
+# the previous files back and starts the node.
 update_on_exit() {
     local rc=$?
-    local msg phase
+    local msg phase bin out notes files restore_ok launch_ok started
     phase=""
     if declare -F tn_remove_inflight_tmp >/dev/null 2>&1; then
         tn_remove_inflight_tmp
+    fi
+    # The node is down because this run stopped it (wait_for_service_stopped)
+    # and the run is ending before start_service: a TERM, an INT or an error in
+    # between. Put the previous binary and launch files back and start the
+    # node, while the update lock is still held. After a one-way update marked
+    # its first start (storage_migration_mark_started) nothing is put back: the
+    # new release's files are complete and the start was the next step. The
+    # restore and the start come before any output, because the terminal or the
+    # UI's pipe can be gone and a write could end the trap; the helpers'
+    # messages are kept and printed after the start. The pending state stays,
+    # and rc (the run's exit code) does not change.
+    if [[ "$UPDATE_STOPPED_NODE" == "true" && -n "${SERVICE_NAME:-}" ]] \
+        && [[ -f "${TN_ROOT_PREFIX:-}/etc/systemd/system/${SERVICE_NAME}.service" ]] \
+        && ! systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+        bin="${DEFAULT_INSTALL_DIR}/telcoin-network"
+        notes=""
+        restore_ok=true
+        launch_ok=true
+        started=false
+        files="the previous files"
+        if [[ "$STORAGE_MIGRATION_STARTED" == "true" ]]; then
+            files="the new release's files (this one-way update had reached its first start)"
+        else
+            if [[ -n "$BIN_BK_PATH" ]]; then
+                out="$(restore_installed_binary "$bin" 2>&1)" || restore_ok=false
+                [[ -z "$out" ]] || notes="${notes}${out}"$'\n'
+            fi
+            if [[ "$restore_ok" == "true" ]]; then
+                out=""
+                if [[ "$LAUNCH_BACKED" == "true" ]]; then
+                    out="$(launch_restore_all 2>&1)" || launch_ok=false
+                elif [[ -n "$UNIT_BK_PATH" && -n "$UNIT_BK_TARGET" ]]; then
+                    out="$(restore_unit_file "$UNIT_BK_TARGET" 2>&1)" || launch_ok=false
+                fi
+                [[ -z "$out" ]] || notes="${notes}${out}"$'\n'
+                systemctl daemon-reload 9>&- >/dev/null 2>&1 || true
+            fi
+        fi
+        if [[ "$restore_ok" == "true" ]] && start_service >/dev/null 2>&1; then
+            started=true
+        fi
+        # Output starts here. Every write may fail on a dead terminal.
+        [[ -z "$notes" ]] || printf '%s' "$notes" 2>/dev/null || true
+        if [[ "$restore_ok" != "true" ]]; then
+            msg="${SERVICE_NAME} was stopped by this run and the previous binary could not be put back, so it stays stopped. Recover manually: $(binary_restore_hint "$bin") && sudo systemctl start ${SERVICE_NAME}"
+            if [[ "$JSON_MODE" == "true" ]]; then
+                json_event error "$msg" 2>/dev/null || true
+            else
+                print_error "$msg" || true
+            fi
+        fi
+        if [[ "$launch_ok" != "true" ]]; then
+            print_warn "Not every launch file of the previous release could be put back (see above), so ${SERVICE_NAME} may run with a launch file this run wrote." 2>/dev/null || true
+        fi
+        if [[ "$started" == "true" ]]; then
+            msg="${SERVICE_NAME} was stopped by this run, which ended before starting it again (rc ${rc}); it is started again on ${files}. The pending update is kept: run sudo ./update-node.sh again to apply it."
+            if [[ "$JSON_MODE" == "true" ]]; then
+                json_event error "$msg" 2>/dev/null || true
+            else
+                print_warn "$msg" 2>/dev/null || true
+            fi
+        fi
     fi
     if [[ -n "$UPDATE_LOCK_CLEANUP" ]]; then
         eval "$UPDATE_LOCK_CLEANUP" 2>/dev/null || true
@@ -2634,11 +2839,11 @@ update_on_exit() {
         fi
         json_emit "{\"event\":\"done\",\"ok\":false${phase},\"msg\":\"$(json_escape "$msg")\"}" 2>/dev/null || true
     fi
-    # A run that fails (a signal or an error between the stop and the start, say)
-    # and leaves the node's service installed but not running says so plainly,
-    # with how to start it. It does not start the node itself: the update may have
-    # stopped part-way. In --json mode this is an error event (the UI shows it
-    # before the done it holds back).
+    # A run that fails and leaves the node's service installed but not running
+    # says so plainly, with how to start it: the first block could not put the
+    # previous binary back or start the node, or this run did not stop it. In
+    # --json mode this is an error event (the UI shows it before the done it
+    # holds back).
     if [[ "$rc" -ne 0 && -n "${SERVICE_NAME:-}" ]] \
         && [[ -f "${TN_ROOT_PREFIX:-}/etc/systemd/system/${SERVICE_NAME}.service" ]] \
         && ! systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
@@ -3058,7 +3263,7 @@ json_prepare_docker() {
         json_event error "image refused: ${arg} is not a ${net} release tag or this network's image by digest; nothing pulled"; return 1
     fi
     cur_tag="$(docker_current_tag "$current")"
-    update_downgrade_check "$cur_tag" "$DOCKER_TARGET_TAG" || return 1
+    update_downgrade_check "$cur_tag" "$DOCKER_TARGET_TAG" docker || return 1
     if ! docker_pull_target "$DOCKER_TARGET_IMAGE" "$current" "$DOCKER_TARGET_TAG" "$net"; then
         json_event error "the image ${DOCKER_TARGET_IMAGE} was not prepared (see the warning above)"; return 1
     fi
@@ -3110,6 +3315,9 @@ json_apply_source() {
     if [[ -z "$built" || ! -f "$built" ]]; then
         json_event error "prepared binary not found at ${built:-?}"; return 1
     fi
+    # The floor and downgrade checks run again before any backup or stop: the
+    # pending state is not trusted at apply time (apply_recheck).
+    apply_recheck binary "$new_ref" apply || return 1
     # A prepared binary that changed since the prepare is never installed.
     if [[ -z "$expected_hash" || "$(sha256sum "$built" | awk '{print $1}')" != "$expected_hash" ]]; then
         json_event error "the prepared binary ${built} changed since the prepare; nothing was installed -- discard the pending update and prepare it again"; return 1
@@ -3127,6 +3335,16 @@ json_apply_source() {
 
     # Root-only backup; the rollback checks its sha256 before putting it back.
     backup_installed_binary "$installed" || { json_event error "could not back up current binary"; return 1; }
+
+    # Back up the unit, start script and node.env now: the copies are taken
+    # while the node still runs, so the stopped window holds only the install,
+    # the re-render and the start. The rollback below restores all three.
+    local wrapper launch_backed=false undo
+    if launch_backup_all; then
+        launch_backed=true
+    else
+        json_event warn "could not back up the unit, start script and node.env -- they stay as they are (no rewrite in the current form, no --observer strip)"
+    fi
 
     update_epoch_wait || { json_event error "the committee quorum check refused the stop; nothing was changed on the running node"; return 1; }
     json_event step "Stopping ${SERVICE_NAME}"
@@ -3150,15 +3368,9 @@ json_apply_source() {
         return 1
     fi
 
-    # Back up the unit, start script and node.env, then drop the retired
+    # With the launch files backed up before the stop (above), drop the retired
     # --observer flag and rewrite them in the current form (see
-    # apply_source_update); the rollback below restores all three.
-    local wrapper launch_backed=false undo
-    if launch_backup_all; then
-        launch_backed=true
-    else
-        json_event warn "could not back up the unit, start script and node.env -- they stay as they are (no rewrite in the current form, no --observer strip)"
-    fi
+    # apply_source_update).
     wrapper="$(tn_node_launch_target 2>/dev/null || true)"
     wrapper="${wrapper##* }"
     if [[ "$launch_backed" == "true" ]] && observer_strip_needed "$wrapper" "$new_ref"; then
@@ -3246,6 +3458,9 @@ json_apply_docker() {
     if [[ -z "$old_image" || -z "$new_image" ]]; then
         json_event error "pending state is incomplete -- cannot apply"; return 1
     fi
+    # The floor and downgrade checks run again before any backup or stop: the
+    # pending state is not trusted at apply time (apply_recheck).
+    apply_recheck docker "$new_ref" apply "$new_image" || return 1
     # The image reference lives in the start wrapper on current installs and in
     # the systemd unit only on legacy ones -- resolve whichever this node uses.
     local launch_file

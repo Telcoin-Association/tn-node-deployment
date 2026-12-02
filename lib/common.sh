@@ -129,7 +129,7 @@ readonly DEFAULT_WORKER_PORT="49594"
 readonly DEFAULT_RPC_PORT="8545"
 # network-gated: the comment names the testnet fleet; 9101 is the default on every network
 readonly DEFAULT_METRICS_PORT="9101"   # node loopback Prometheus endpoint (matches the adiri fleet)
-readonly COMMON_VERSION="2.2.10"
+readonly COMMON_VERSION="2.2.11"
 
 # The operator runbook, for any message that should point operators at it.
 readonly TN_OPERATOR_GUIDE_URL="https://github.com/Telcoin-Association/tn-node-deployment/blob/main/OPERATOR.md"
@@ -4662,6 +4662,12 @@ _tn_start_script_checked() {
 # log-reader group, which lets the node through the root:telcoin-log log dir
 # into its setgid node log dir; UMask=0027 then leaves the files it writes
 # there group-readable for the log shipper.
+# On a start-limit hit (five failed starts in 60 s) or any other failed stop,
+# OnFailure= starts telcoin-heartbeat.service, the private alerts add-on's
+# runner, which pushes the node's state and the unit's Result to the operator's
+# monitors at once. When the add-on is not enabled that unit does not exist;
+# systemd logs one "Failed to enqueue OnFailure= job" line per failure and
+# nothing else happens.
 _tn_node_unit_text() {
     local method="${1:-}" cred="" out err rw dbin
     _tn_gen_settings "$method" || return 1
@@ -4685,6 +4691,7 @@ After=network-online.target docker.service
 Wants=network-online.target docker.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
+OnFailure=telcoin-heartbeat.service
 
 [Service]
 Type=simple
@@ -4720,6 +4727,7 @@ After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
+OnFailure=telcoin-heartbeat.service
 
 [Service]
 Type=simple
@@ -5680,16 +5688,21 @@ _tn_wait_say() {
 # Environment: TN_SKIP_EPOCH_WAIT=1 skips the wait; TN_EPOCH_MARGIN is how close
 # the boundary must be before waiting; TN_EPOCH_SETTLE is the pause after the
 # epoch changes. Left unset, both follow the epoch length once an epoch read
-# gives it (_tn_epoch_timing): margin epochDuration/72 clamped to 300-900 s,
-# settle epochDuration/240 clamped to 90-300 s, which is 300 and 90 for a 6 h
-# epoch and 900 and 300 for a 7-day one; a whole number of seconds set in the
-# environment is used as given. When no epoch read gives the length (the blind
-# wait) they follow the network's epoch constant the same way
-# (tn_network_epoch_duration: 21600 s on mainnet and testnet, so 300 and 90),
-# and are 300 and 90 on a network without one. TN_EPOCH_WAIT_MAX (1800) caps
-# the whole wait as set, settle included, and 0 turns the wait off; once the
-# epoch length is known, a cap shorter than margin + settle + two polls is kept
-# and warned about, since the wait may then end before the epoch has settled.
+# gives it (_tn_epoch_timing): margin epochDuration/72 clamped to 300-900 s plus
+# the stop-and-start allowance, settle epochDuration/240 clamped to 90-300 s,
+# which is 480 and 90 for a 6 h epoch and 1080 and 300 for a 7-day one; a whole
+# number of seconds set in the environment is used as given.
+# TN_EPOCH_STOP_ALLOWANCE (180, 0 off) is that allowance: the margin must also
+# cover the stop itself (TimeoutStopSec up to 120 s), the post-stop backup and
+# re-render, and the data dir open, so a derived or default margin gets it and a
+# TN_EPOCH_MARGIN from the environment does not (_tn_epoch_stop_allowance).
+# When no epoch read gives the length (the blind wait) they follow the network's
+# epoch constant the same way (tn_network_epoch_duration: 21600 s on mainnet and
+# testnet, so 480 and 90), and are 480 and 90 on a network without one.
+# TN_EPOCH_WAIT_MAX (1800) caps the whole wait as set, settle included, and 0
+# turns the wait off; once the epoch length is known, a cap shorter than
+# margin + settle + two polls is kept and warned about, since the wait may then
+# end before the epoch has settled.
 # TN_EPOCH_POLL (15, clamped to 5-20) is the poll and heartbeat interval. Each
 # epoch read while waiting may take at most 30 - poll seconds, so two heartbeats
 # are never more than 30 s apart.
@@ -5707,7 +5720,7 @@ _tn_wait_say() {
 #   2. Time to the boundary unreadable: warn and return; but for a node whose
 #      mode was unreadable (step 1), warn and wait TN_EPOCH_MARGIN +
 #      TN_EPOCH_SETTLE seconds (unless set, derived from the network's epoch
-#      constant: 300 + 90 on mainnet and testnet), at most TN_EPOCH_WAIT_MAX
+#      constant: 480 + 90 on mainnet and testnet), at most TN_EPOCH_WAIT_MAX
 #      as set (_tn_wait_blind). Otherwise margin and settle follow the epoch length
 #      read with the boundary, and the cap is checked against them. More than
 #      the margin away: log and return. Passed more than the margin ago
@@ -5790,13 +5803,29 @@ _tn_wait_blind() {
     return 0
 }
 
+# _tn_epoch_stop_allowance -- the seconds a derived or default restart margin
+# adds for the restart itself: TN_EPOCH_STOP_ALLOWANCE when it is a whole number
+# of seconds, else 180. The margin must also cover the stop itself
+# (TimeoutStopSec up to 120 s), the post-stop backup and re-render, and the data
+# dir open, so the derived or default margin gets this allowance; a
+# TN_EPOCH_MARGIN from the environment is used as given and gets none.
+_tn_epoch_stop_allowance() {
+    if [[ "${TN_EPOCH_STOP_ALLOWANCE:-}" =~ ^[0-9]{1,9}$ ]]; then
+        printf '%s\n' "$(( 10#$TN_EPOCH_STOP_ALLOWANCE ))"
+        return 0
+    fi
+    printf '%s\n' 180
+}
+
 # _tn_epoch_timing DUR -- the margin and settle of tn_wait_restart_window for an
 # epoch of DUR seconds (0 when the length is not known), printed as
 #   <margin> <margin-source> <settle> <settle-source>
 # A TN_EPOCH_MARGIN or TN_EPOCH_SETTLE that is a whole number of seconds is used
 # as given, never clamped (source "env"). Otherwise margin is DUR/72 clamped to
 # 300-900 and settle DUR/240 clamped to 90-300 (source "derived"); with DUR 0 the
-# fixed 300 and 90 apply (source "default").
+# fixed 300 and 90 apply (source "default"). A derived or default margin then
+# gets the stop-and-start allowance on top (_tn_epoch_stop_allowance, 180 s by
+# default), so a 6 h epoch gives 480.
 _tn_epoch_timing() {
     local dur="${1:-0}" margin settle msrc ssrc
     [[ "$dur" =~ ^[0-9]{1,18}$ ]] || dur=0
@@ -5817,6 +5846,10 @@ _tn_epoch_timing() {
         margin=$(( 10#$TN_EPOCH_MARGIN ))
         msrc="env"
     fi
+    # A derived or default margin also covers the stop and start themselves.
+    if [[ "$msrc" != "env" ]]; then
+        margin=$(( margin + $(_tn_epoch_stop_allowance) ))
+    fi
     if [[ "${TN_EPOCH_SETTLE:-}" =~ ^[0-9]{1,9}$ ]]; then
         settle=$(( 10#$TN_EPOCH_SETTLE ))
         ssrc="env"
@@ -5825,16 +5858,36 @@ _tn_epoch_timing() {
 }
 
 # _tn_epoch_timing_text MARGIN MSRC SETTLE SSRC DUR -- one sentence for the wait's
-# messages saying which margin and settle are in effect and where they came from.
+# messages saying which margin and settle are in effect and where they came from,
+# then the allowance sentence of _tn_epoch_allowance_text.
 _tn_epoch_timing_text() {
     local margin="$1" msrc="$2" settle="$3" ssrc="$4" dur="$5"
     if [[ "$msrc" == "derived" && "$ssrc" == "derived" ]]; then
         printf 'Margin %ss and settle %ss, derived from a %s s epoch.' "$margin" "$settle" "$dur"
+        _tn_epoch_allowance_text "$msrc"
         return 0
     fi
     printf 'Margin %s; settle %s.' \
         "$(_tn_epoch_source_text "$margin" "$msrc" TN_EPOCH_MARGIN "$dur")" \
         "$(_tn_epoch_source_text "$settle" "$ssrc" TN_EPOCH_SETTLE "$dur")"
+    _tn_epoch_allowance_text "$msrc"
+}
+
+# _tn_epoch_allowance_text MSRC -- " The margin includes the <N>s stop-and-start
+# allowance (TN_EPOCH_STOP_ALLOWANCE).", with its leading space, when the margin
+# source MSRC is not env and the allowance is above 0; else nothing, so the
+# timing texts with TN_EPOCH_STOP_ALLOWANCE=0 read as they did before it. Always
+# rc 0.
+_tn_epoch_allowance_text() {
+    local allow
+    if [[ "${1:-}" == "env" ]]; then
+        return 0
+    fi
+    allow="$(_tn_epoch_stop_allowance)"
+    if (( allow > 0 )); then
+        printf ' The margin includes the %ss stop-and-start allowance (TN_EPOCH_STOP_ALLOWANCE).' "$allow"
+    fi
+    return 0
 }
 
 # _tn_epoch_source_text VALUE SOURCE NAME DUR -- "300s from TN_EPOCH_MARGIN",
@@ -5851,9 +5904,11 @@ _tn_epoch_source_text() {
 # naming the margin and settle in effect and where each came from: the network's
 # epoch constant DUR (tn_network_epoch_duration, source "derived"),
 # TN_EPOCH_MARGIN or TN_EPOCH_SETTLE ("env"), or the fixed default when the
-# network has no constant ("default"). "Margin 300s and settle 90s (network
+# network has no constant ("default"). "Margin 480s and settle 90s (network
 # default: epoch 21600 s)." or "Margin 120s (TN_EPOCH_MARGIN) and settle 90s
-# (network default: epoch 21600 s)."
+# (network default: epoch 21600 s).", then the allowance sentence of
+# _tn_epoch_allowance_text. The blind wait prints only this text, so the
+# allowance is named once.
 _tn_blind_timing_text() {
     local margin="$1" msrc="$2" settle="$3" ssrc="$4" dur="$5" m="default" s="default"
     case "$msrc" in
@@ -5871,6 +5926,7 @@ _tn_blind_timing_text() {
     else
         printf 'Margin %ss (%s) and settle %ss (%s).' "$margin" "$m" "$settle" "$s"
     fi
+    _tn_epoch_allowance_text "$msrc"
 }
 
 tn_wait_restart_window() {
