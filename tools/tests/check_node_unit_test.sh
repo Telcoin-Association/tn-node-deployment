@@ -14,6 +14,10 @@ CN="$TN_TEST_REPO/check-node.sh"
 {
     sed -n '/^have_fns() {/,/^}/p' "$CN"
     sed -n '/^detect_data_dir() {/,/^}/p' "$CN"
+    sed -n '/^cn_json_str() {/,/^}/p' "$CN"
+    sed -n '/^cn_jf() {/,/^}/p' "$CN"
+    sed -n '/^cn_json_object() {/,/^}/p' "$CN"
+    sed -n '/^cn_verdict() {/,/^}/p' "$CN"
     awk '/^# HARDENING CHECKS/ { f = 1 } /^# REPORT HEADER/ { f = 0 } f' "$CN"
 } > "$T/fns.sh"
 TN_ROOT_PREFIX="$T/fx"
@@ -230,4 +234,49 @@ check "scripts, real date: expires 2999-12-31" "yes" \
 TODAY=""
 check "the report runs the scripts block" 1 "$(grep -c '^report_scripts_release$' "$CN")"
 check_lacks "the scripts block warns and never counts a health issue" "HEALTH_ISSUES" "$(sed -n '/^report_scripts_release() {/,/^}/p' "$CN")"
+
+# cn_verdict and cn_json_object (#95): the exit status follows HEALTH_ISSUES,
+# the catching-up verdict still names the issues, and the JSON object carries
+# the verdict, the exit status and the refused network comparison.
+verdict() {  # verdict -> OUT with the printed lines and exit=N
+    OUT="$(cn_verdict 2>&1; printf '\nexit=%s' "$CN_EXIT")"
+}
+has() {  # has NEEDLE TEXT -> yes when the text holds the needle anywhere
+    printf '%s\n' "$2" | grep -qF -- "$1" && echo yes || echo no
+}
+CATCHING_UP=false; EVM_LAG=""; CN_GATEWAY_ONLY=false; LOCAL_RPC_MODE=HEALTHY
+HEALTH_ISSUES=0; verdict
+check "verdict: no issue says all checks passed" yes "$(has "All checks passed" "$OUT")"
+check "verdict: no issue exits 0" yes "$(has "exit=0" "$OUT")"
+HEALTH_ISSUES=2; verdict
+check "verdict: two issues are counted" yes "$(has "2 issue(s) found" "$OUT")"
+check "verdict: issues exit 1" yes "$(has "exit=1" "$OUT")"
+check "verdict: issues never say all checks passed" no "$(has "All checks passed" "$OUT")"
+CATCHING_UP=true; HEALTH_ISSUES=1; verdict
+check "verdict: catching up prints the catch-up line" yes "$(has "CATCHING UP" "$OUT")"
+check "verdict: catching up still counts the issue" yes "$(has "1 issue(s) found" "$OUT")"
+check "verdict: catching up with an issue exits 1" yes "$(has "exit=1" "$OUT")"
+HEALTH_ISSUES=0; verdict
+check "verdict: catching up with no issue exits 0" yes "$(has "exit=0" "$OUT")"
+CATCHING_UP=false
+HEALTH_ISSUES=2; NETWORK_WRONG_CHAIN=true; NET_CHAIN_DEC=2017; EXPECTED_CHAIN_ID=731
+CN_SKIPPED_CHECKS=" bls cleartext, unit floor"; LOCAL_CHAIN_ID=0x2db
+cn_verdict >/dev/null 2>&1
+J="$(cn_json_object)"
+check "json: verdict issues" yes "$(has '"verdict":"issues"' "$J")"
+check "json: exit 1" yes "$(has '"exit":1' "$J")"
+check "json: ok false" yes "$(has '"ok":false' "$J")"
+check "json: wrong chain" yes "$(has '"network_wrong_chain":true' "$J")"
+check "json: network chain id" yes "$(has '"network_chain_id":2017' "$J")"
+check "json: local chain id decoded" yes "$(has '"local_chain_id":731' "$J")"
+check "json: skipped checks array" yes "$(has '"skipped_checks":["bls cleartext","unit floor"]' "$J")"
+check "json: unset value is null" yes "$(has '"evm_lag":null' "$J")"
+if command -v python3 >/dev/null 2>&1; then
+    check "json: parses" "ok" "$(printf '%s' "$J" | python3 -c 'import json,sys; json.load(sys.stdin); print("ok")' 2>/dev/null || echo bad)"
+else
+    skip "json: parses (no python3 on this host)"
+fi
+check "the wrong-chain path refuses with an error" 1 "$(sed -n '/^check_network_chain() {/,/^}/p' "$CN" | grep -c 'print_error')"
+check "the skipped-comparison block counts an issue" 1 "$(sed -n '/^if \[\[ "\$NETWORK_PROBE_FAILED" == "true" || "\$NETWORK_WRONG_CHAIN" == "true" \]\]; then$/,/^fi$/p' "$CN" | grep -c '++HEALTH_ISSUES')"
+check "the full check exits with CN_EXIT" 1 "$(grep -c '^exit "\$CN_EXIT"$' "$CN")"
 finish

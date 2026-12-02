@@ -9,7 +9,7 @@ When you need every option of a script, follow the links into the [README](READM
 
 <!-- release: remove this block when the release that CHANGELOG/scripts-v2.3.0.md describes is cut -->
 > **Not in a script release yet.**
-> `firewall-setup.sh` 2.2.1, `setup-node.sh` 2.1.7, `edit-config.sh` 2.2.4, `check-node.sh` 2.2.2 and `install-caddy.sh` 2.2.2 are on `main` only, and this runbook already describes them: sections 2.6, 2.7, 2.9, 2.10 and 2.12, the worker gateway's advertisement and the public RPC rules for mainnet in sections 4.15, 5 and 6.1, and their rows in sections 4.3, 7 and 9.
+> `firewall-setup.sh` 2.2.1, `setup-node.sh` 2.1.7, `edit-config.sh` 2.2.4, `check-node.sh` 2.3.0, `install-caddy.sh` 2.2.2, `prepare-stake.sh` 2.1.0 and `lib/tn-heartbeat.sh` 2.2.0 are on `main` only, and this runbook already describes them: sections 2.6, 2.7, 2.9, 2.10 and 2.12, the health check in section 3, private alerts in section 4.14, `prepare-stake.sh` in section 6.2, the worker gateway's advertisement and the public RPC rules for mainnet in sections 4.15, 5 and 6.1, and their rows in sections 4.3, 7 and 9.
 > [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md) lists the changes.
 > On `scripts-v2.2.0`, which `update-scripts.sh` and the installer install today:
 >
@@ -18,6 +18,7 @@ When you need every option of a script, follow the links into the [README](READM
 > - Setup and `edit-config.sh` write any bootstrap peers map as `committee_peers`, and only `edit-config.sh` checks the shape of a trusted nodes file, so check both maps by hand (section 2.9).
 > - The mainnet keygen of section 2.12 is refused like every other mainnet run.
 > - On a node that advertises a worker gateway (`RPC_ADVERTISED_VIA=gateway`), `check-node.sh` probes the Caddy site of section 5, which the node does not have, and names `rpc-enable`, which refuses there; check the gateway with `setup-gateway.sh --status` on its host. A setup run that writes the service over such a node rewrites `PUBLIC_RPC_DOMAIN`, `PUBLIC_RPC_URL` and `PUBLIC_WS_URL` from its own flags, so run `rpc-advertise` again after it.
+> - `check-node.sh` exits 0 whatever it finds and skips the network comparison with a warning when the reference RPC serves another chain. `prepare-stake.sh` takes testnet when `.node-meta` records no `NETWORK`, and ends `Ready to stake` when its simulation did not run. An up heartbeat does not say that the consensus check could not run.
 > - The installer does not compare serials and has no `--allow-older`, and `https://install.telcoin.network/<tag>/install.sh` does not exist yet (section 2.1).
 > - `setup-gateway.sh` has neither `--no-redirect-queries` nor `--rate-limit-submissions` (section 4.15): `--enable` needs `--redirect-queries <url>`, and the gateway runs without the submission reservation.
 > - `lib/common.sh` pins `tn-p2p-allow-sync` v0.1.2, so `--p2p-committee sync` and `on` install v0.1.2; `main` pins v0.1.3.
@@ -243,10 +244,12 @@ curl -s -X POST -H 'content-type: application/json' \
 ```
 
 `"result":"0x7e1"` is the testnet, `0x2db` mainnet and `0x7e1d` devnet.
-The scripts run this check themselves: when an RPC serves another chain than the node's, `check-node.sh` warns and skips its network comparison, and `prepare-stake.sh` stops.
+The scripts run this check themselves: when an RPC serves another chain than the node's, `check-node.sh` refuses its network comparison and counts an issue, and `prepare-stake.sh` stops.
+`prepare-stake.sh` also stops when the local node serves another chain than its network's.
 
 Setup records the node's network in `/etc/telcoin/.node-meta` as `NETWORK=testnet`, `mainnet` or `devnet`.
 `check-node.sh`, `prepare-stake.sh` and the chain-config refresh in `edit-config.sh` take the network from that line; `check-node.sh` and `prepare-stake.sh` also take the public RPC from it.
+`prepare-stake.sh --network <testnet|mainnet|devnet>` must match that line, and with neither the flag nor the line `prepare-stake.sh` exits 1.
 
 ## 2. Install
 
@@ -1036,20 +1039,22 @@ sudo bash ~/telcoin-node-scripts/check-node.sh
 ```
 
 It compares your node with the public RPC of the network in `.node-meta` (`https://rpc.adiri.tel` on testnet, section 1.5; `--network-rpc <URL>` picks another) and ends with one verdict.
+On mainnet, pass `--network-rpc <URL>` with a mainnet RPC, or `--no-network`: until mainnet launches `https://rpc.telcoin.network` serves chain 2017, and a reference RPC on another chain is refused and counts as an issue.
 When `.node-meta` has no `NETWORK` and the local RPC reports no Telcoin chain ID, there is nothing to compare with: the header reads `Network RPC:  none (network unknown; give --network-rpc URL to compare)`, the network sections are skipped with that reason, and it does not count as an issue.
 The `Network RPC:` line says whose endpoint it is, such as `https://rpc.telcoin.network (mainnet public RPC)` or `<url> (--network-rpc, for testnet)`.
 The verdicts:
 
 - `CATCHING UP: <N> execution blocks behind` while the node is more than 50 blocks behind the network (the script's `EVM_SYNC_THRESHOLD`).
 - `All checks passed -- node is healthy and caught up (EVM lag <N>)` once it has caught up.
-- `<N> issue(s) found -- review warnings/errors above` when something else is wrong.
+- `<N> issue(s) found -- review warnings/errors above` when something else is wrong. A network comparison that did not run (unless `--no-network`), more than 5 restarts, a local RPC that is `DOWN` or `DISABLED`, and a consensus tip older than 60 seconds each count as an issue.
 
 Run it twice a few minutes apart.
 The second run also reports how far the local block advanced since the first, which tells you whether the gap is closing.
 The report header has a `Network:` line with the network, its chain ID and where that came from, and the first section lists what the node runs: the Docker image or binary, the bootstrap peers and state export when set, the P2P ports and the RPC URLs it advertises.
 When the node binary supports `tn_nodeMode`, the report also prints a `Consensus role:` line.
-The script always exits 0, so anything that consumes it should read the verdict line, not the exit code.
-The one exception is `check-node.sh --audit`, which prints only the host hardening report (section 1.2) and exits 1 when any line warns.
+The script exits 0 when it found no issue (healthy, or catching up with no issue) and 1 when it found one or more.
+With `--json` the report goes to stderr and one JSON object goes to stdout at the end: `event`, `ok`, `exit`, `verdict` (`healthy`, `catching-up`, `issues`, or `aborted` when the run ends before the verdict), `health_issues`, `script_version`, `network`, `expected_chain_id`, `network_queried`, `network_rpc`, `network_chain_id`, `network_wrong_chain`, `network_probe_failed`, `service`, `service_active`, `restarts`, `local_rpc`, `local_rpc_mode`, `local_chain_id`, `consensus_block`, `consensus_tip_age`, `consensus_tip_stale`, `evm_lag`, `catching_up`, `gateway_only`, `address` and `skipped_checks` (a list). Every field is present; block numbers and lags are strings, and a value the run did not reach is `null`.
+`check-node.sh --audit` prints only the host hardening report (section 1.2) and exits 1 when any line warns; `--json` does not apply to it.
 The regular run checks more of the hardening on an installed node: the root-owned layout and modes (section 2.4; on mainnet the old layout is an error), the update lock, the unit's sandbox settings, a stray cleartext `bls.key`, and that neither the unit nor the start script puts the passphrase in the environment.
 Its last block, `Checking the script release...`, reads the installed release record of the scripts (`~/telcoin-node-scripts/MANIFEST`): the tag, serial and release date, and the expiry date (section 4.1). An expired release, or no record at all, is a warning with the command to run; it never counts as an issue, and the block makes no network call.
 It also runs on macOS, where it skips the memory check with a note.
@@ -1801,6 +1806,7 @@ The runner checks the node from the host, in this order, and the first check tha
 `telcoin` in these reasons is the node's service name, and `127.0.0.1:8545` the address of its RPC.
 When the RPC does not answer, the checks below it are skipped.
 The consensus check is skipped on a node release without `tn_latestConsensusHeader`, and the health check on a node that serves no health endpoint (section 4.6); a health answer other than 200 or 503 only adds `(health <code>)` to an up reason, and one that times out `(health timeout)`.
+When the RPC answers but the tn namespace does not (`tn_nodeMode` or `tn_latestConsensusHeader` missing or unreadable), an up reason ends with `(consensus check unavailable)` and a webhook's `mode` field reads `<mode> (consensus check unavailable)`; a down reason does not change, and the state file keeps the plain mode.
 A node that is up reports its mode, block and epoch, such as `CvvActive block 1234567 epoch 42` (a part the node does not report is left out, and `rpc answering` stands in when none is known).
 In the first 120 seconds after the unit starts, a run reports up with `service telcoin restarting (activating, 30s)` or `starting: rpc not answering yet`.
 
@@ -2577,18 +2583,18 @@ sudo bash ~/telcoin-node-scripts/prepare-stake.sh
 
 It prints each check as it runs it:
 
-1. Network RPC. The RPC must serve this node's chain: testnet (2017) unless `NETWORK` in `.node-meta` names another network. The default is that network's public RPC (section 1.5); `--network-rpc <URL>` picks another.
+1. Network RPC. The RPC must serve this node's chain, the network of `--network <testnet|mainnet|devnet>` or of `NETWORK` in `.node-meta`. With neither, the run exits 1; a `--network` that differs from the record exits 1, and a host recorded for mainnet refuses another network. The default is that network's public RPC (section 1.5); `--network-rpc <URL>` picks another. The local node's `eth_chainId` must be the same chain (exit 2 otherwise); a local RPC that does not answer is a warning.
 2. Validator address. The `execution_address` in `node-info.yaml`, shown with its EIP-55 checksum. It warns when `.node-meta` records a different `VALIDATOR_ADDRESS`.
 3. Whitelist. Whether the address holds a ConsensusNFT. Without one the run stops: send the address to the Association for governance approval, and run the script again once the NFT is minted.
 4. Validator status. An address that has not staked goes on. A staked one (status 1) skips to the `activate()` step. Any later status is reported, and the run ends with "Nothing to do".
 5. Stake amount. What the registry asks for now, from `stakeConfig(getCurrentStakeVersion())`, in TEL and wei.
 6. Balance. The address's TEL against the stake plus a gas allowance (the gas price times a million gas). If it is short, the script says how much to send and still prints the commands.
 7. Stake calldata. Exported by the node's own keytool. No passphrase is needed.
-8. Simulation. `stake()` is simulated from the address with `eth_estimateGas`. A predicted revert is named with what to do (section 6.5), and no commands are printed.
+8. Simulation. `stake()` is simulated from the address with `eth_estimateGas`. A predicted revert is named with what to do (section 6.5), and no commands are printed. A simulation that did not run (an RPC error, a timeout or a malformed answer) ends the run with `Not ready: the simulation did not run` and exit 3; `--skip-simulation` skips the simulation with a warning and prints the commands.
 9. Local node sync. A warning when the node trails the network by more than 50 blocks.
 
 Then it prints the commands for sections 6.3 and 6.4 and the epoch arithmetic from section 6.8.
-With `--json` the human output goes to stderr and one JSON object with every value the run read goes to stdout at the end.
+With `--json` the human output goes to stderr and one JSON object with every value the run read, `local_chain_id` included, goes to stdout at the end; `simulation` is `skipped` after `--skip-simulation`.
 
 The run ends with one line and an exit code:
 
@@ -2597,9 +2603,9 @@ The run ends with one line and an exit code:
 | 0 | `Ready to stake: run the commands above.` | Send the stake (6.3). |
 | 0 | `Staked: activate() is next.` | Activate once the node has caught up (6.4). |
 | 0 | `Nothing to do: ...`, because activation is under way, the validator is active, exiting or exited, or the address is retired | Watch the status (6.7). |
-| 1 | A usage or setup problem, such as `Run this as root: sudo bash prepare-stake.sh <args>` | Do what the message says. |
-| 2 | The network RPC cannot be reached, serves another chain, or the on-chain state cannot be read | Check the server's internet access, or pass `--network-rpc <URL>` with an RPC for the node's chain. |
-| 3 | `Not ready: ...`, `Refused: ...` or `Cancelled: nothing changed.` | Fix what the lines above it name, then run it again. |
+| 1 | A usage or setup problem, such as `Run this as root: sudo bash prepare-stake.sh <args>`, or no network: no `--network` and no `NETWORK` in `.node-meta`, or a `--network` that differs from it | Do what the message says. Pass `--network <testnet\|mainnet\|devnet>` when `.node-meta` records no network. |
+| 2 | The network RPC cannot be reached or serves another chain, the local node serves another chain, or the on-chain state cannot be read | Check the server's internet access, or pass `--network-rpc <URL>` with an RPC for the node's chain. |
+| 3 | `Not ready: ...`, `Refused: ...` or `Cancelled: nothing changed.` | Fix what the lines above it name, then run it again. For `Not ready: the simulation did not run`, run it again once the network RPC answers, or pass `--skip-simulation`. |
 | 4 | `... node-info.yaml is back as it was (from <backup>).` | A rotation failed and was undone (6.6). |
 | 130, 143, 129 | `Interrupted by SIG<X> ...` after Ctrl-C (SIGINT), SIGTERM or SIGHUP | Outside a rotation nothing changed; run it again. For a rotation, see 6.6. |
 
@@ -2956,13 +2962,13 @@ On every network, a finalize given `--rpc-domain <d>` over a record the gateway 
 | `update-node.sh` | `--json --check`, `--json --prepare --ref <release tag>`, `--json --apply --yes [--no-epoch-wait] [--allow-quorum-risk]`, `--json --discard`. `--ref` takes a release tag only. A failed apply rolls back; its `done` line carries `"ok":false` and a boolean `rolled_back` (`true` when the rollback succeeded), and `"voting":false` when a node that voted before does not vote again. A refused downgrade's `done` carries `"downgrade":true` and `storage_downgrade`. `--json --check` adds `tag_moved` and `tag_unknown` (a Docker digest whose release tag is not known; Docker compares digests). A one-way apply (section 4.2) never rolls back: its failed `done` carries `"rolled_back":false` and `"storage_migration":true`, and `--json --check` adds the same boolean, `true` when updating to `latest_ref` is one-way. A `--json --discard` after such an apply had started the new release keeps the launch files; it sends a `warn` event with the steps to go back, and its `done` carries `"storage_migration":true`. |
 | `firewall-setup.sh` | `--reset`, `--json --status`, `--json --enable [--ssh-from <list\|file>] [--p2p-from <list\|file>] [--ssh-anywhere] [--p2p-anywhere] [--gateway-from <list\|file\|none>]`, `--json --port <49590/udp\|49594/udp\|43174/tcp> <on\|off>`. `--json --enable` on mainnet needs `--ssh-from` or `--ssh-anywhere`. Its `done` carries `rc` (0 done, 1 refused with nothing changed, 2 a step failed and the old rules are back, 3 the restore failed too) and `active`. `--json --status` adds `p2p_ports`, one object per P2P port with `port`, `proto`, `label` and `allowed` (`null` while `ufw` is off), `p2p_new_flow_limit` (`reason` `committee` while committee mode is on) and, last, `p2p_committee`: `enabled`, `persistent`, `timer` and `reason`, then with committee mode on the tool's `loaded`, `epoch`, `allowed_v4`, `allowed_v6`, `static`, `floor`, `keys`, `dns_skipped`, `last_good`, `age_secs`, `stale`, `stale_since`, `stale_reason` and `counters`; otherwise `reason` is `off`, `unreadable`, `tool-missing` or `tool-error` (README, [P2P committee allowlist](README.md#p2p-committee-allowlist)). `--p2p-committee on\|off\|auto\|sync\|status` (section 2.10) has no `--json` form and goes alone; `on` exits 0 on, 1 refused, 2 failed and turned off again, 3 that undo did not finish; `sync` 0 fresh, 1 refused, 2 failed, 3 stale or busy, 4 synced with the old floor while a floor shrink waits for `--accept-floor-shrink`, 5 refused because an `off` did not finish; `off` 0, 1 refused, 3 partly done; `auto` 0 the mode matches the registry and the timer is installed, 1 refused, the status not readable or the timer not installed, 2 and 3 as `on` and `off`. |
 | `edit-config.sh` | `--set <field>=<value>`, with or without `--json`, for the fields in section 4.3; `--migrate-credential`, `--reseal` (with `--allow-no-tpm`, `--bind-pcrs <list>\|none`); `--no-epoch-wait`, `--allow-quorum-risk`, `--allow-public-metrics` (not with `--json`). |
-| `prepare-stake.sh` | `--json`, `--network-rpc <URL>`, and `--rotate-address <0xNEW> --yes [--no-restart]`. With `--json` it prints one JSON object at the end; the exit codes are in section 6.2. |
+| `prepare-stake.sh` | `--json`, `--network <testnet\|mainnet\|devnet>`, `--network-rpc <URL>`, `--skip-simulation`, and `--rotate-address <0xNEW> --yes [--no-restart]`. With `--json` it prints one JSON object at the end; the exit codes are in section 6.2. |
 | `remove-node.sh` | `--json --remove observer\|validator --scope service\|data\|keys --yes [--remove-ui]`. The `--remove` value is a UI slot name, not a role; either one removes the node. `service` removes the unit; `data` the chain data as well, everything in the data directory except `node-keys/`; `keys` the keys, the passphrase, the config, the data directory and the account too. |
 | `migrate-node-naming.sh` | `--yes`, `--allow-quorum-risk`. |
 | `setup-observability.sh` | `--json`, with the ingest token on standard input (`--token-stdin`); `--token <value>` still works but warns. |
 | `setup-alerts.sh` | `--json` with exactly one of `--status`, `--enable`, `--test`, `--refresh`, `--disable` (two or none are refused); without `--json` each action prints plain text, and with no action the menu opens. `--enable` takes its targets from one of `--targets-stdin` (one `<provider> <url>` per line), `TN_ALERT_TARGETS` (the same lines) or `--target <provider>=<url>` (repeatable; warns), plus `--interval`, `--stall-after`, `--inactive-after`, `--label` and `--allow-http`; `--refresh` takes `--interval`, `--stall-after`, `--inactive-after` and `--label` too, and on a node whose alerts are on either action replaces the values it is given (section 4.14). Every `done` with `ok:true` carries `applied` and `network`. `applied` holds `alerts:enabled`, `alerts:targets-changed`, `alerts:refreshed`, `alerts:tested` or `alerts:disabled`; `alerts:targets-changed` then `alerts:refreshed` when one run changed the targets and the settings; and nothing for a status or for a refresh with the alerts off, which adds no `interval` either. An enable or a test adds `node_status`, `node_reason` and `targets` (one object per target with `n`, `provider`, `host`, `result` and `code`, plus `why` for a failed push), and an enable or a refresh adds `interval`. `--status` takes no lock and needs no root; it carries `enabled` (`true`, `pending` or `false`, or `null` when it cannot read `.node-meta`, as without root), `timer` (`active`, `inactive` or `absent`), `last_run`, `last_status` and `last_reason` (`null` without root), `runner_version`, `issues` and `targets`. Exit status: 0 done; 1 nothing changed, `.node-meta` included: a refusal, an enable whose test heartbeat no target accepted, or a test that no target accepted or that recorded no run; 2 a library gap; 3 a step failed after something changed, such as a disable that left the targets file. An unknown argument is refused. |
 | `setup-gateway.sh` | `--enable`, `--status`, `--refresh` or `--remove`, exactly one, with or without `--json` (events on standard output and one `done` line). `--enable` and `--remove` need `--yes` outside a terminal; `--json` never asks. Exit 0 done, 1 refused or put back, 2 libraries older than the script, 3 a step failed after something changed (section 4.15). |
-| `check-node.sh` | `--audit` (section 1.2). |
+| `check-node.sh` | `--audit` (section 1.2), and `--json`: the report on stderr and one JSON object on stdout at the end (not with `--audit`). |
 
 The status and DNS-check phases and `update-node.sh --json --check` print a single JSON object instead of an event stream.
 `TN_ASSUME_YES=true` answers yes to the scripts' yes/no prompts, destructive ones included, such as `remove-node.sh`'s `Remove chain data?` (which keeps `node-keys/`); deleting the keys still needs the typed `DELETE`.
@@ -3112,6 +3118,8 @@ Start with `sudo bash ~/telcoin-node-scripts/check-node.sh` and `journalctl -u t
 | `prepare-stake.sh` ends `Not ready: 0x... is not whitelisted.` | The address holds no ConsensusNFT yet. | Send the address to the Association (support@telcoin.org) and run the script again once governance has minted the NFT. |
 | `prepare-stake.sh` ends `Not ready: 0x... is short of TEL.` | The balance is below the stake plus gas. | Send at least the amount the line above it names, then run it again. |
 | `prepare-stake.sh` stops with `<rpc> serves chain <X> (...), not chain <Y> (...)` | The network RPC serves another chain than the node's. | Pass `--network-rpc <URL>` with an RPC for the node's chain (section 1.5). |
+| `prepare-stake.sh` ends `Not ready: the simulation did not run` | The `stake()` simulation got an RPC error, a timeout or a malformed answer. | Run it again once the network RPC answers, or pass `--skip-simulation` to print the commands without it. |
+| `check-node.sh` reports `<rpc> serves chain <X> (...), not chain <Y> (...) -- the network comparison is refused` | The reference RPC serves another chain, as `https://rpc.telcoin.network` does until mainnet launches. | Pass `--network-rpc <URL>` with an RPC for the node's chain, or `--no-network` for a local-only check. |
 | `stake` reverts, or `prepare-stake.sh` ends `Not ready: stake() would revert with <Error>` | The registry would refuse the stake. | Look the error up in section 6.5. |
 | `No BLS key passphrase. Set TN_BLS_PASSPHRASE ...` | `--rotate-address` found no passphrase source. | Use one of the sources in section 6.6. |
 | `Refused: 0x... has staked (...)` | The address has staked, so its BLS key stays registered to it. | Stake from that address; it cannot change now. |
