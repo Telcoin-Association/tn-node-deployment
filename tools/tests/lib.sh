@@ -271,6 +271,14 @@ tn_test_pre_common() {
 }
 tn_test_post_common() {
     set +e
+    # pipefail off too. Tests pipe a cat-based helper, or a printf of a long
+    # string, into grep -q, head or an awk that exits on its first match.
+    # When the reader exits before the producer's last write, the producer
+    # dies with SIGPIPE (status 141) and pipefail reports the pipeline as
+    # failed, so a check that passed reads as "no". BusyBox cat (the
+    # bash:3.2 image) probes EOF with a second write, so it happens there on
+    # most loaded runs. A test pipeline's status is its reader's.
+    set +o pipefail
     if [[ -n "$_TN_TEST_SU_SET" ]]; then SERVICE_USER="$_TN_TEST_SU"; fi
     if [[ -n "$_TN_TEST_SG_SET" ]]; then SERVICE_GROUP="$_TN_TEST_SG"; fi
     SERVICE_USER="${SERVICE_USER:-telcoin}"
