@@ -7,6 +7,16 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### Early-exit pipelines no longer fail under pipefail, December 2026 -- check-node 2.3.1, lib/common 2.2.13
+`check-node.sh` and `lib/common.sh` no longer pipe a `printf`, an `echo` or `docker image inspect`
+into `grep -q` or into an `awk` that exits on its first match. Both scripts run with
+`set -o pipefail`, so such a pipeline failed when the reader exited before the producer's last
+write (SIGPIPE, status 141). `check-node.sh` could then report a sandbox directive missing from a
+unit that has it, and `tn_docker_local_digest` and `tn_docker_holds_digest` could miss a digest the
+image holds. The reader now gets a here-string of the captured output. The fixture suite showed the
+race under the BusyBox `bash:3.2` image and under parallel load; the checks themselves are
+unchanged.
+
 ### Mainnet switched on with the pins of telcoin-network v1.0.0, December 2026 -- lib/common 2.2.12, lib/gateway 2.4.1, Node Manager UI 2.1.5
 Part of `scripts-v2.3.0`; see
 [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). `lib/common.sh` pins the mainnet chain
