@@ -2167,6 +2167,11 @@ prints the exact fix command.
 > independently, so entries are titled `<script> vX.Y.Z`. Earlier entries used
 > a flat "all scripts bumped to vX.Y.Z" convention.
 
+### check-node.sh v2.3.1 and lib/common.sh v2.2.13 -- early-exit pipelines no longer fail under pipefail
+
+- `check-node.sh` and `lib/common.sh` no longer pipe a `printf`, an `echo` or `docker image inspect` into `grep -q` or into an `awk` that exits on its first match. Under `set -o pipefail` such a pipeline failed when the reader exited before the producer's last write (SIGPIPE, status 141): `check-node.sh` could report a sandbox directive missing from a unit that has it, and `tn_docker_local_digest` and `tn_docker_holds_digest` could miss a digest the image holds. The reader now gets a here-string of the captured output. The checks themselves are unchanged.
+- `tools/tests/lib.sh` turns pipefail off for the fixture tests, whose pipelines have the same shape, so the status of a test pipeline is its reader's. The BusyBox `bash:3.2` image showed the race on most loaded runs.
+
 ### lib/common.sh v2.2.12, lib/gateway.sh v2.4.1 and telcoin-ui v2.1.5 -- mainnet is on, pinned to telcoin-network v1.0.0
 
 - `lib/common.sh` pins the mainnet chain configs of telcoin-network `v1.0.0`, the first mainnet release: `MAINNET_CHAIN_CONFIGS_TAG` is `v1.0.0`, `MAINNET_GENESIS_SHA256`, `MAINNET_COMMITTEE_SHA256` and `MAINNET_PARAMETERS_SHA256` hold one sha256 each, of `chain-configs/mainnet/genesis.yaml`, `committee.yaml` and `parameters.yaml` at that tag, and `MAINNET_BOOTSTRAP_SERVERS_SHA256` that of `chain-configs/mainnet/bootstrap_servers.yaml`. `MIN_SOURCE_VERSION_MAINNET` is `1.0.0`, so a mainnet release older than `v1.0.0` is refused.
@@ -4488,8 +4493,10 @@ CI gates in `.github/workflows/ci.yml` run on every pull request and push to `ma
   ```
 
   A line marked `# bash32-ok`, with the reason after the marker, is never reported.
-- **Fixture tests** — `tools/tests/run.sh` runs the script tests under bash 5 on Linux and
-  under `/bin/bash` 3.2 on macOS. New tests go under `tools/tests/`.
+- **Fixture tests** — `tools/tests/run.sh` runs the script tests in parallel under bash 5 on
+  Linux and under bash 3.2 in the `bash:3.2` image; the macOS `/bin/bash` 3.2 run covers
+  the BSD userland on pushes to `main` and nightly. A documentation-only change skips the
+  suite (`tools/ci-scope.sh`). New tests go under `tools/tests/`.
 - **Hardening lints** — `tools/tests/passphrase_print_test.sh` fails on any line that could
   print the BLS passphrase, and `tools/check-perl-interp.sh` on any perl call that interpolates
   a shell value into its code.
