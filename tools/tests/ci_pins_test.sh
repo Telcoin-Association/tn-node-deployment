@@ -170,7 +170,7 @@ ci.yml|bash -n (Linux)
 ci.yml|bash -n and bash-3.2 lint (macOS bash 3.2)
 ci.yml|shellcheck
 ci.yml|fixture tests (Linux bash 5)
-ci.yml|fixture tests (macOS bash 3.2)
+ci.yml|fixture tests (Linux bash 3.2)
 ci.yml|hardening lints
 ci.yml|release manifest
 ci.yml|Node Manager UI tests
@@ -198,8 +198,20 @@ for t in helper_test.sh install_ui_test.sh open_ui_test.sh; do
     check "parse-macos runs ui/tests/$t under /bin/bash" "yes" "$(has "/bin/bash ui/tests/$t" "$mac_job")"
 done
 check "fixture-tests runs the suite" "yes" "$(has 'bash tools/tests/run.sh' "$(job_body "$GH/workflows/ci.yml" fixture-tests)")"
-check "fixture-tests-macos runs the suite under /bin/bash" "yes" \
-    "$(has '/bin/bash tools/tests/run.sh' "$(job_body "$GH/workflows/ci.yml" fixture-tests-macos)")"
+b32_job="$(job_body "$GH/workflows/ci.yml" fixture-tests-bash32)"
+check "fixture-tests-bash32 runs the suite in the bash:3.2 image" "yes" "$(has 'bash tools/tests/run.sh' "$b32_job")"
+check "fixture-tests-bash32 pins the image by digest" "yes" "$(has 'bash:3.2@sha256:' "$b32_job")"
+mac_fixture_job="$(job_body "$GH/workflows/ci.yml" fixture-tests-macos)"
+check "fixture-tests-macos runs the suite under /bin/bash" "yes" "$(has '/bin/bash tools/tests/run.sh' "$mac_fixture_job")"
+check "fixture-tests-macos stays off pull requests (not a required check)" "yes" \
+    "$(has "if: github.event_name != 'pull_request'" "$mac_fixture_job")"
+check "shellcheck scopes its files with tools/ci-scope.sh" "yes" \
+    "$(has 'bash tools/ci-scope.sh --base "$BASE_SHA" scripts |' "$(job_body "$GH/workflows/ci.yml" shellcheck)")"
+for j in shellcheck fixture-tests fixture-tests-bash32; do
+    check "$j fetches the full history for the base commit" "yes" "$(has 'fetch-depth: 0' "$(job_body "$GH/workflows/ci.yml" "$j")")"
+done
+check "ci.yml cancels superseded pull request runs only" "yes" \
+    "$(has "cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "$(cat "$GH/workflows/ci.yml")")"
 sum_job="$(job_body "$GH/workflows/ci.yml" checksums)"
 check "checksums regenerates the sidecars" "yes" "$(has 'bash tools/gen-checksums.sh' "$sum_job")"
 check "checksums checks the release keys against tn-release-signing" "yes" "$(has 'bash tools/check-release-keys.sh' "$sum_job")"
@@ -207,9 +219,8 @@ check "checksums checks out the submodule the keys come from" "yes" "$(has 'subm
 
 # A skipped required check counts as passed, and continue-on-error turns a
 # failure into a pass, so neither may sit on a required job or on a step of
-# one. The one exception is the advisory shellcheck run at warning severity.
-check "required jobs: no if:, no continue-on-error but the advisory shellcheck run" \
-    'shellcheck: step "shellcheck (warnings -- advisory)": continue-on-error: true' \
+# one. (The shellcheck job keeps its warnings advisory inside one run step.)
+check "required jobs: no if: and no continue-on-error" "" \
     "$(printf '%s' "$req_jobs" | while IFS='|' read -r wf id; do
         job_body "$GH/workflows/$wf" "$id" | job_gates "$id"
     done)"

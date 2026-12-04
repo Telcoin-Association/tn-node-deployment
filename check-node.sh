@@ -694,7 +694,7 @@ probe_local_rpc() {
         "")          echo "DOWN" ;;          # curl failed entirely
         000)         echo "DOWN" ;;          # connection refused / timeout
         200)
-            if echo "$resp" | grep -q '"result"'; then
+            if grep -q '"result"' <<< "$resp"; then
                 # Parse the chain ID hex out of "result":"0x...". Empty string
                 # if anything goes wrong -- the caller treats absent chain ID
                 # as "skip the sanity check".
@@ -702,7 +702,7 @@ probe_local_rpc() {
                 chain_id=$(echo "$resp" | grep -oE '"result"[[:space:]]*:[[:space:]]*"[^"]*"' | \
                     sed -E 's/.*"([^"]*)"$/\1/')
                 echo "HEALTHY ${chain_id}"
-            elif echo "$resp" | grep -q '"-32601"'; then
+            elif grep -q '"-32601"' <<< "$resp"; then
                 echo "DISABLED"
             else
                 echo "DISABLED"
@@ -2319,7 +2319,7 @@ check_unit_environ() {
         envs="$(grep -E '^Environment=' "$unit" 2>/dev/null || true)"
         files="$(sed -n 's/^EnvironmentFile=-\{0,1\}//p' "$unit" 2>/dev/null)"
     fi
-    if printf '%s\n' "$envs" | grep -q 'TN_BLS_PASSPHRASE='; then
+    if grep -q 'TN_BLS_PASSPHRASE=' <<< "$envs"; then
         print_error "The unit ${SERVICE_NAME}.service sets TN_BLS_PASSPHRASE in its environment: the passphrase is readable with systemctl show."
         print_info "  Run update-node.sh or edit-config.sh to move it to a systemd credential."
         bad=1
@@ -2378,10 +2378,10 @@ check_unit_sandbox() {
     for d in NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes PrivateDevices=yes \
         ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes RestrictSUIDSGID=yes \
         LockPersonality=yes RestrictNamespaces=yes LimitCORE=0 CapabilityBoundingSet=; do
-        printf '%s\n' "$text" | grep -qxF -- "$d" || missing="${missing} ${d}"
+        grep -qxF -- "$d" <<< "$text" || missing="${missing} ${d}"
     done
     # 0027 since the node's JSON logs are group-readable; an older render has 0077.
-    printf '%s\n' "$text" | grep -qxE -- 'UMask=00[27]7' || missing="${missing} UMask=0027"
+    grep -qxE -- 'UMask=00[27]7' <<< "$text" || missing="${missing} UMask=0027"
     if [[ -n "$missing" ]]; then
         print_warn "The unit ${SERVICE_NAME}.service lacks sandbox settings:${missing} (update-node.sh rewrites it)."
     else

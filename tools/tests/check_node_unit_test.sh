@@ -404,7 +404,7 @@ check "json: unset value is null" yes "$(has '"evm_lag":null' "$J")"
 if command -v python3 >/dev/null 2>&1; then
     check "json: parses" "ok" "$(printf '%s' "$J" | python3 -c 'import json,sys; json.load(sys.stdin); print("ok")' 2>/dev/null || echo bad)"
 else
-    skip "json: parses (no python3 on this host)"
+    skip "json: parses" "no python3 on this host"
 fi
 check "the wrong-chain path refuses with an error" 1 "$(sed -n '/^check_network_chain() {/,/^}/p' "$CN" | grep -c 'print_error')"
 check "the skipped-comparison block counts an issue" 1 "$(sed -n '/^if \[\[ "\$NETWORK_PROBE_FAILED" == "true" || "\$NETWORK_WRONG_CHAIN" == "true" \]\]; then$/,/^fi$/p' "$CN" | grep -c '++HEALTH_ISSUES')"
