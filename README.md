@@ -199,7 +199,7 @@ sudo bash ~/telcoin-node-scripts/check-node.sh
 sudo bash ~/telcoin-node-scripts/check-node.sh --address 0xYOUR_ADDRESS
 ```
 
-> On AWS, Google Cloud or Azure, the Terraform deployment in [`terraform/`](terraform/README.md) is the preferred way to stand up a validator with its worker gateway: it builds the validator host and the worker-gateway host in one private network, installs the scripts on both, sets the gateway up unattended and prints the key generation, firewall and setup commands you run on the validator. It never sees the BLS passphrase. Its hosts need `scripts-v2.3.0` or newer from the installer. See [terraform/README.md](terraform/README.md) and [OPERATOR.md section 2.13](OPERATOR.md#213-deploy-with-terraform).
+> On AWS, Google Cloud or Azure, the OpenTofu deployment in [`opentofu/`](opentofu/README.md) is the preferred way to stand up a validator with its worker gateway: it builds the validator host and the worker-gateway host in one private network, installs the scripts on both, sets the gateway up unattended and prints the key generation, firewall and setup commands you run on the validator. It never sees the BLS passphrase. Its hosts need `scripts-v2.3.0` or newer from the installer. See [opentofu/README.md](opentofu/README.md) and [OPERATOR.md section 2.13](OPERATOR.md#213-deploy-with-opentofu).
 
 ### Day-to-day operations
 
@@ -2192,16 +2192,24 @@ prints the exact fix command.
 > ([CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md)).
 > `scripts-v2.3.0` ends at `lib/common.sh v2.2.12` below.
 
-### terraform/ -- a validator and its worker gateway on AWS, Google Cloud or Azure (new)
-`terraform/` holds root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network ([terraform/README.md](terraform/README.md), [OPERATOR.md section 2.13](OPERATOR.md#213-deploy-with-terraform)).
-The validator's first boot only mounts the data disk and installs the scripts; the operator runs key generation by hand from the printed `next_steps`, so the BLS passphrase never enters Terraform.
+### opentofu/ -- a validator and its worker gateway on AWS, Google Cloud or Azure (new)
+`opentofu/` holds root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network ([opentofu/README.md](opentofu/README.md), [OPERATOR.md section 2.13](OPERATOR.md#213-deploy-with-opentofu)).
+The tool is OpenTofu (`tofu`), and a Terragrunt layer in `opentofu/terragrunt/` generates the client-side state encryption.
+Terraform >= 1.9 still runs the roots, but you lose three things:
+
+- (a) Client-side state encryption, which only the Terragrunt layer generates, and only for OpenTofu.
+- (b) The committed lock files, which pin OpenTofu registry hashes: Terraform has to regenerate them with `terraform init -upgrade` and loses that pinning.
+- (c) Support: CI and the tests run with OpenTofu only.
+
+New in this release: opt-in backup of the node keys (`node_keys_backup`) and daily and monthly snapshots of the data disk (`data_disk_snapshots`) on all three clouds, `p2p_forwarding` on Google Cloud, and Ubuntu 26.04 as the default image.
+The validator's first boot only mounts the data disk and installs the scripts; the operator runs key generation by hand from the printed `next_steps`, so the BLS passphrase never enters OpenTofu.
 First boot keeps a data disk that holds ext4 and refuses one with another filesystem.
 A disk on which `blkid -p` finds nothing is formatted only once first boot has shown it readable and empty (`wipefs -n` finds nothing, and its first and last MiB, and on a larger disk its MiB at 128 MiB, read back as zeros); otherwise first boot stops at its `data-disk` step with the disk untouched.
 On AWS and Google Cloud the printed steps start with `sudo -iu ubuntu`, which makes the operator `ubuntu`, the user who owns the scripts, in a bash shell, first in every new session; the key-generation step ends a shell that is not bash before it asks for the passphrase at the prompt `Key passphrase (not shown):`.
-[Back up the keys](terraform/README.md#back-up-the-keys) has a copy recipe for each cloud, because the `scp` of [OPERATOR.md section 2.5](OPERATOR.md#25-back-up-the-keys-now) does not reach these hosts by default.
+[Back up the keys](opentofu/README.md#back-up-the-keys) has a copy recipe for each cloud, because the `scp` of [OPERATOR.md section 2.5](OPERATOR.md#25-back-up-the-keys-now) does not reach these hosts by default.
 A second apply, once `rpc_domain` is set, creates the gateway host, which sets the gateway up unattended.
 Both hosts need `scripts-v2.3.0` or newer from the installer, and their first boot stops at its `scripts-release` step on an older release.
-`terraform/` is not shipped to hosts: `update-scripts.sh` does not track it, and it has no `.sha256` sidecars.
+`opentofu/` is not shipped to hosts: `update-scripts.sh` does not track it, and it has no `.sha256` sidecars.
 
 ### check-node v2.4.0 -- a gateway host's public edge, a mainnet validator behind a worker gateway, and a staked mainnet validator's admission
 On a host where Caddy fronts a worker gateway, a new section `Checking the worker gateway's public edge (Caddy)...` checks `/ready` (an issue on a host with no node), the name's DNS, `GET https://<name>/health` through Caddy over a verified certificate (a warning when it expires within 14 days) and `ufw` allowing 80/tcp and 443/tcp from anywhere, and says that the cloud's own firewall rules cannot be seen from the host.

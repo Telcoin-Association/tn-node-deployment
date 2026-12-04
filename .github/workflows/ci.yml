@@ -377,11 +377,12 @@ jobs:
       - name: cfn-guard rule tests
         run: cfn-guard test --dir aws/rules
 
-  # The Terraform tree (terraform/): fmt, validate and terraform test with mocked
-  # providers per root, then tflint and checkov, each from the image
-  # tools/check-terraform.sh pins by digest. No cloud credentials. Not a required check.
-  terraform:
-    name: terraform static checks
+  # The OpenTofu tree (opentofu/): tofu fmt, validate and test with mocked
+  # providers per root, terragrunt hcl fmt over opentofu/terragrunt/, then tflint
+  # and checkov, each from the image tools/check-opentofu.sh pins by digest. No
+  # cloud credentials. Not a required check.
+  opentofu:
+    name: opentofu static checks
     # Pull requests and branch pushes only: the job fetches providers and
     # rulesets from public registries, and an outage there must not mark a
     # release tag's run as failed.
@@ -395,7 +396,7 @@ jobs:
           persist-credentials: false
       # tflint --init downloads the pinned rulesets from GitHub releases; the
       # job's read-only token keeps that download clear of the anonymous rate limit.
-      - name: Static checks of terraform/
+      - name: Static checks of opentofu/
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bash tools/check-terraform.sh
+        run: bash tools/check-opentofu.sh

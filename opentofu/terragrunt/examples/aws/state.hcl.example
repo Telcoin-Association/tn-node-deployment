@@ -1,0 +1,19 @@
+# Optional remote state on S3. Without a state.hcl in a parent folder, the
+# state stays a local terraform.tfstate next to this directory's cache.
+#
+# To use it, copy this file to state.hcl in a folder above your validator
+# directories (for example opentofu/terragrunt/state.hcl), then edit it. The
+# bucket must exist already, with versioning on; Terragrunt creates nothing.
+# Terragrunt adds a `key` per validator directory (<directory>/tofu.tfstate)
+# unless config sets one. The state holds nothing secret, but keep the bucket
+# private anyway. Every value here is an example.
+#
+# locals {
+#   backend = "s3"
+#   config = {
+#     bucket       = "example-organization-tofu-state"
+#     region       = "eu-central-1"
+#     encrypt      = true
+#     use_lockfile = true # S3 native locking; needs OpenTofu 1.10 or later
+#   }
+# }

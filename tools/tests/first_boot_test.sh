@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# tools/tests/first_boot_test.sh -- terraform/first-boot/, the scripts cloud-init
+# tools/tests/first_boot_test.sh -- opentofu/first-boot/, the scripts cloud-init
 # runs on the first boot of a validator host and a worker-gateway host:
 #
 #   validator  a blank disk is formatted once, an ext4 disk is not, a foreign
@@ -50,7 +50,7 @@ umask 022
 # shellcheck source=tools/tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 T="$TN_TEST_TMP"
-FB="${TN_TEST_REPO}/terraform/first-boot"
+FB="${TN_TEST_REPO}/opentofu/first-boot"
 export FBT_DIR="$T"
 FBT_DD="$(command -v dd)"
 export FBT_DD
@@ -416,7 +416,7 @@ run_kept() {
 # mounted nothing, and left the disk byte for byte as it was.
 untouched() {
     local why log
-    why="The data disk was left untouched: $2. If it is a disk you kept, do not format it: terraform/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard ${DEV})."
+    why="The data disk was left untouched: $2. If it is a disk you kept, do not format it: opentofu/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard ${DEV})."
     log="$(sed -e 's/^[^ ]* //' "$R/var/log/telcoin-first-boot.log")"
     failed_at "$1" validator data-disk
     check "$1: no mkfs, no mount, no installer" "0 0 0" "$(count "$CALLS" mkfs) $(count "$CALLS" "mount ") $(count "$CALLS" sudo)"
@@ -787,7 +787,7 @@ run_fb gateway
 refused "no env file" gateway
 
 # --- the plan's table -----------------------------------------------------------
-# The values of terraform/modules/host-plan/tests/first_boot_rules.tftest.hcl, in
+# The values of opentofu/modules/host-plan/tests/first_boot_rules.tftest.hcl, in
 # its order, as env values (TN_FB_SSH_FROM ends with the plan's vpc_cidr): the
 # plan takes what first boot takes, so a host it builds does not stop at its env
 # file. Change a row in both tables or in neither. taken: the env step passes

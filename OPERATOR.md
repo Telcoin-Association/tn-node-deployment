@@ -10,7 +10,7 @@ When you need every option of a script, follow the links into the [README](READM
 <!-- release: remove this block when the release that CHANGELOG/scripts-v2.4.0.md describes is cut -->
 > **Not in a script release yet.**
 > `setup-backup.sh` 1.0.0, `lib/backup.sh` 1.0.0, `lib/tn-key-backup.sh` 1.0.0 and `update-scripts.sh` 2.2.3 are on `main` only.
-> `check-node.sh` 2.4.0, `firewall-setup.sh` 2.4.0, `lib/gateway.sh` 2.5.0 and the Terraform deployment are on `main` only too, and this runbook already describes them: sections 2.5, 2.9, 2.10 and 2.13, the worker gateway's read RPC check and the gateway and validator checks of `check-node.sh` in section 4.15, and their rows in sections 7 and 9.
+> `check-node.sh` 2.4.0, `firewall-setup.sh` 2.4.0, `lib/gateway.sh` 2.5.0 and the OpenTofu deployment are on `main` only too, and this runbook already describes them: sections 2.5, 2.9, 2.10 and 2.13, the worker gateway's read RPC check and the gateway and validator checks of `check-node.sh` in section 4.15, and their rows in sections 7 and 9.
 > [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md) lists the changes.
 > On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today, there is no `setup-backup.sh`: back up the keys by hand as sections 2.5 and 4.12 describe.
 > Once you have it, [docs/key-backup.md](docs/key-backup.md) sets up automatic encrypted backups.
@@ -374,7 +374,7 @@ scp user@SERVER_IP:telcoin-keys.tgz .
 ssh user@SERVER_IP 'shred -u ~/telcoin-keys.tgz'
 ```
 
-On a host deployed with Terraform (section 2.13), this `scp` does not reach the host by default: [Back up the keys](terraform/README.md#back-up-the-keys) in the Terraform walkthrough has the copy for each cloud.
+On a host deployed with OpenTofu (section 2.13), this `scp` does not reach the host by default: [Back up the keys](opentofu/README.md#back-up-the-keys) in the OpenTofu walkthrough has the copy for each cloud.
 Treat the archive as a secret.
 Then go back to setup and press Enter.
 Section 4.12 covers what else holds the key (snapshots, the credential), how to restore it on a new host, and what to do when the passphrase is lost.
@@ -1030,12 +1030,19 @@ A mainnet BLS key must never sign on another network, so once keygen has recorde
 A `--json` finalize or keygen stops right after the root check, before anything on the host changes; an interactive install stops once you have chosen the network, after the first preflight steps (the update lock, the needrestart and apt guards that keep package upgrades from restarting the node, the data directory, and `curl` or `git` if they were missing), but before it writes the node's keys, configuration or service.
 Set up a testnet node on another host.
 
-### 2.13 Deploy with Terraform
+### 2.13 Deploy with OpenTofu
 
-On AWS, Google Cloud and Azure, the Terraform roots under `terraform/` are the preferred way to stand up a validator with its worker gateway: one validator host and one worker-gateway host in one private network, with the firewall rules of section 4.15's standalone layout.
-[terraform/README.md](terraform/README.md) is the walkthrough, and [terraform/REHEARSAL.md](terraform/REHEARSAL.md) holds a testnet rehearsal checklist for each cloud.
+On AWS, Google Cloud and Azure, the OpenTofu roots under `opentofu/` are the preferred way to stand up a validator with its worker gateway: one validator host and one worker-gateway host in one private network, with the firewall rules of section 4.15's standalone layout.
+[opentofu/README.md](opentofu/README.md) is the walkthrough, and [opentofu/REHEARSAL.md](opentofu/REHEARSAL.md) holds a testnet rehearsal checklist for each cloud.
+The roots run with OpenTofu (`tofu`), and a Terragrunt layer in `opentofu/terragrunt/` generates the client-side state encryption.
 
-Terraform never sees the BLS passphrase.
+Terraform >= 1.9 still runs the roots, but you lose three things:
+
+- (a) Client-side state encryption, which only the Terragrunt layer generates, and only for OpenTofu.
+- (b) The committed lock files, which pin OpenTofu registry hashes: Terraform has to regenerate them with `terraform init -upgrade` and loses that pinning.
+- (c) Support: CI and the tests run with OpenTofu only.
+
+OpenTofu never sees the BLS passphrase.
 The validator's first boot mounts the data disk and installs the scripts, and stops there; you run key generation yourself in a shell on the host (section 2.12 on mainnet), from the commands the deployment prints.
 Once you give it the RPC name, a second apply creates the gateway host, which sets the gateway up unattended (section 4.15).
 Both hosts install the scripts release the installer serves, and the deployment needs `scripts-v2.3.0` or newer: until the installer serves it, the first boot of both hosts stops at its `scripts-release` step and names the command that runs it again.
@@ -1048,7 +1055,7 @@ Run it first in every new session on such a host, also before the commands of se
 Paste one numbered step at a time.
 The key-generation step first ends a shell that is not bash, with `Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.` (on Azure, `run bash` in place of `run sudo -iu ubuntu`), before anything asks for the passphrase.
 In bash it asks at the prompt `Key passphrase (not shown):`, the only place to type the passphrase: if nothing happens after you paste the step, press Enter first, because a passphrase typed before that Enter is not hidden and lands on the command line.
-Section 2.5's `scp` does not reach these hosts by default; [Back up the keys](terraform/README.md#back-up-the-keys) in the Terraform walkthrough has the copy for each cloud.
+Section 2.5's `scp` does not reach these hosts by default; [Back up the keys](opentofu/README.md#back-up-the-keys) in the OpenTofu walkthrough has the copy for each cloud.
 None of this has been confirmed in a cloud yet: which user and shell each session gives, that `ssm-user` and an OS Login user can run `sudo -iu ubuntu` without a password, what Session Manager does with the rest of a paste after the guard has ended the shell, and the copy recipes.
 
 ## 3. Confirm the node is syncing, then synced
@@ -2187,7 +2194,7 @@ Two hosts: the validator, at private IPv4 `10.0.0.12`, and the gateway host, at 
 They need a private network that routes between them.
 `--upstream` must be a private IPv4 address (10/8, 172.16/12, 192.168/16, 100.64/10 or 169.254/16).
 Do the steps in this order: the validator refuses to listen until its firewall admits the gateway host.
-The Terraform deployment of section 2.13 builds this layout: the gateway host's first boot runs steps 3 and 4, with Docker from Docker's apt repository, and the commands it prints for the validator hold steps 1, 2 and 5.
+The OpenTofu deployment of section 2.13 builds this layout: the gateway host's first boot runs steps 3 and 4, with Docker from Docker's apt repository, and the commands it prints for the validator hold steps 1, 2 and 5.
 
 On the validator:
 
