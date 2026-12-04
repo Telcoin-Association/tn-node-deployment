@@ -78,6 +78,27 @@ names menu 13), a map its operator passed with `--trusted-nodes` is read back on
 copy, so its entries come first, and a genesis validator there is told how to take
 `committee_peers.yaml`.
 
+### Automatic encrypted key backups, December 2026 -- setup-backup 1.0.0, lib/backup 1.0.0, lib/tn-key-backup 1.0.0, update-scripts 2.2.3
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `setup-backup.sh` backs up a
+validator's or observer's `node-keys/` and `node-info.yaml`, or a worker gateway's directory and
+Caddy data, when they change and once a day. It encrypts them on the host with age to public
+recipients the operator chooses, with no default recipients, and uploads only the ciphertext with
+rclone and the host's own identity to S3, Google Cloud Storage, Azure Blob Storage or any rclone
+remote, skipping every read, list and head request. age v1.4.0 and rclone v1.76.0 are pinned by
+sha256 in `lib/backup.sh`. `setup-backup.sh detect` reports the cloud and the identity; the
+destination is always given. The guide is [docs/key-backup.md](docs/key-backup.md).
+
+### Early-exit pipelines no longer fail under pipefail, December 2026 -- check-node 2.3.1, lib/common 2.2.13
+`check-node.sh` and `lib/common.sh` no longer pipe a `printf`, an `echo` or `docker image inspect`
+into `grep -q` or into an `awk` that exits on its first match. Both scripts run with
+`set -o pipefail`, so such a pipeline failed when the reader exited before the producer's last
+write (SIGPIPE, status 141). `check-node.sh` could then report a sandbox directive missing from a
+unit that has it, and `tn_docker_local_digest` and `tn_docker_holds_digest` could miss a digest the
+image holds. The reader now gets a here-string of the captured output. The fixture suite showed the
+race under the BusyBox `bash:3.2` image and under parallel load; the checks themselves are
+unchanged.
+
 ### Mainnet switched on with the pins of telcoin-network v1.0.0, December 2026 -- lib/common 2.2.12, lib/gateway 2.4.1, Node Manager UI 2.1.5
 Part of `scripts-v2.3.0`; see
 [CHANGELOG/scripts-v2.3.0.md](CHANGELOG/scripts-v2.3.0.md). `lib/common.sh` pins the mainnet chain

@@ -1,0 +1,392 @@
+<!-- DRAFT: customer-facing text; needs human review before merge. -->
+# Encrypted key backups
+
+`setup-backup.sh` makes a host back up its own keys to storage you own. The host encrypts the keys itself, to public keys you choose, and uploads only the encrypted archive. After you turn it on once, it runs by itself.
+
+- **Only you can decrypt an archive.** You list the public keys (the recipients). There is no default recipient. The Telcoin Association is not a recipient and cannot decrypt your archives.
+- **The host can only add files.** It uploads with its own identity (an AWS instance role, a Google Cloud service account, an Azure managed identity) or, outside those clouds, a key you store on the host. That identity needs no read, list or delete permission. Give it write access to its own folder and nothing more.
+- **The BLS passphrase is never in an archive.** Keep it where you keep it today, away from the archives (OPERATOR.md sections 2.5 and 4.12).
+
+## Do I need to do anything?
+
+Yes, once per host:
+
+1. Make the recipients (section 3).
+2. Create the storage and give the host an identity that can write to it (section 4). `bash setup-backup.sh detect` on the host tells you where the host runs, which identity it has, a destination template and the part of this guide with the permissions.
+3. Run `sudo bash setup-backup.sh enable ...` on the host (section 5).
+
+After that it is automatic. `setup-node.sh`, `setup-gateway.sh` and the deployment template in this repository (`aws/node.yaml`) do not set up key backups yet, so a new host has no key backup until you run `enable` on it.
+
+When `update-scripts.sh` updates `lib/backup.sh` or `lib/tn-key-backup.sh`, run `enable` again with the same options so the host runs the new version.
+
+## 1. What is backed up, and what is not
+
+| Role | In the archive | The run refuses when |
+|---|---|---|
+| `validator`, `observer` | `<data dir>/node-keys/` and `<data dir>/node-info.yaml` | `node-keys/bls.key` exists (a cleartext BLS key), `node-keys/bls.kw` is missing, or `node-keys/` holds anything that is not a regular file or directory |
+| `gateway` | `/etc/telcoin/gateway/` and, with the Caddy front, Caddy's data dir `/var/lib/caddy/.local/share/caddy` (TLS keys and the ACME account key) | `/etc/telcoin/gateway/gateway.meta` is missing |
+
+Not in any archive:
+
+- **The BLS passphrase.** The validator's BLS key is stored wrapped (`node-keys/bls.kw`); the passphrase unwraps it. The backup unit cannot read the passphrase files, and the passphrase is removed from its environment. Keep the passphrase offline, apart from the archives and apart from the recipients' private keys: an archive alone, or an archive and one recipient key, is then still not a working validator key.
+- The chain data, the node's configuration and the scripts. A new host gets those from setup.
+- Disk snapshots and machine images. They are copies of the keys too; OPERATOR.md section 4.12 covers them.
+
+A host backs up one role. A refused run uploads nothing.
+
+Each upload is two files: `<node>-<role>-<UTC time>-<random>.tar.gz.age` and its `.sha256`.
+
+## 2. How it runs
+
+`enable` installs a runner and three systemd units:
+
+- `telcoin-key-backup.path` starts a backup when a watched file changes: `node-keys/` and `node-info.yaml` (or the gateway directory), the recipients and the backup settings.
+- `telcoin-key-backup.timer` starts one every day, at a random time in the hour after midnight, and at the next boot when the host was off then.
+- `telcoin-key-backup.service` is the backup itself. It runs as root, because the keys are readable only by the node's account, with a read-only view of the system and no capability but reading files.
+
+Each run:
+
+1. checks the settings, the recipients and the role's files;
+2. compares a hash of the files, the recipients and the destination with the last upload, and stops (`unchanged`) when nothing changed;
+3. packs the files with `tar` and encrypts them with `age` to every recipient, on the host, in a private temporary directory;
+4. checks the archive's age header (exactly one X25519 stanza per recipient) and writes its `.sha256`;
+5. uploads both files with `rclone copyto` and the flags that skip every read, list and head request.
+
+age and rclone are pinned: `enable` downloads age v1.4.0 and rclone v1.76.0 from their GitHub releases and installs them only when each archive's sha256 matches the value in `lib/backup.sh`.
+
+The runs never ask a cloud metadata service anything themselves; only rclone does, to sign in with the host's identity. `detect` and `enable` ask the metadata service where the host runs, and never choose a destination for you.
+
+## 3. Make the recipients
+
+A recipient is an age X25519 public key (`age1...`). Use at least two (the default minimum is 2), held by different people, and keep at least one offline.
+
+On a computer that is not the node, for each key holder:
+
+```bash
+age-keygen -o key-holder-1.key      # prints "Public key: age1..."
+age-keygen -y key-holder-1.key      # prints the public key again later
+```
+
+Keep each private key file (`key-holder-1.key`) offline: on an encrypted USB stick in a safe, or printed on paper in a safe. Never send a private key to anyone, the Telcoin Association included; nobody needs it but the person who decrypts. Only the public keys go to the node:
+
+```text
+# recipients.txt: one public key per line; lines starting with # are comments
+# key holder 1
+age1...
+# key holder 2
+age1...
+```
+
+Comments go on their own line. Plugin recipients (`age1<name>1...`), post-quantum recipients (`age1pq1...`) and ssh keys are refused: the node would need the plugin, or would not be using a native X25519 key.
+
+Before you rely on the backups, have each key holder decrypt one archive (section 7).
+
+## 4. Choose and set up the storage
+
+Run this on the host (it needs no root and changes nothing):
+
+```bash
+bash setup-backup.sh detect
+```
+
+```text
+Environment:  aws (the EC2 instance metadata service answered)
+Identity:     instance role <role-name>
+Destination:  :s3,env_auth,provider=AWS,region=<region>:<bucket>/<node-name>
+Permissions:  docs/key-backup.md, "AWS"
+```
+
+`detect` asks only the link-local metadata address (`169.254.169.254`), with a 1 second connect and 2 second total timeout per request:
+
+- AWS: an IMDSv2 token, then the instance role's name. It never asks for the role's credentials, and the token is never shown.
+- Google Cloud: the VM's service account and its access scopes.
+- Azure: whether the Azure Instance Metadata Service answers. Azure has no documented way to see a managed identity without requesting an access token, so `detect` does not check the identity there: check the VM's Identity page.
+- None of them: a server room or another cloud.
+
+It exits 1 when it sees a problem (no instance role, no service account, access scopes that cannot write to Cloud Storage) and prints it on a `Problem:` line.
+
+Whatever the storage, turn on retention (Object Lock, a retention policy or immutability), so that an archive cannot be deleted or replaced before its retention ends, by the host or by anyone else. Set the retention longer than the time you might need to notice a lost key, for example a year.
+
+The destination is an rclone path. Each file goes to `<destination>/<file>`. With `env_auth`, rclone signs in with the host's own identity, so no credential is stored on the host. Never put a credential in `--destination`; `enable` refuses one.
+
+The permission lists below follow the providers' current documentation; they have not yet been tested end to end against live accounts (section 12). Check them on one host before you roll them out.
+
+### AWS
+
+Destination: `:s3,env_auth,provider=AWS,region=<region>:<bucket>/<node-name>`
+
+1. Create an S3 bucket with Object Lock turned on (this also turns on versioning) and Block Public Access on. Choose its encryption: SSE-S3, or SSE-KMS with a KMS key.
+2. Set a default retention on the bucket (Object Lock, mode `GOVERNANCE` or `COMPLIANCE`, for example 365 days). In `COMPLIANCE` mode nobody, the account's root user included, can delete a retained archive before its retention ends; in `GOVERNANCE` mode a user with `s3:BypassGovernanceRetention` can. Instead of a default retention you can pass `--s3-object-lock-mode` and `--s3-object-lock-retain-days` to `enable`; the host then needs `s3:PutObjectRetention` too.
+3. Create an IAM role for EC2 with this policy, one prefix per host, and attach it to the instance as an instance profile (this works on a running instance):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "UploadOnly",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:PutObjectRetention"],
+      "Resource": "arn:aws:s3:::<bucket>/example-validator-1/*"
+    },
+    {
+      "Sid": "EncryptWithTheBucketKey",
+      "Effect": "Allow",
+      "Action": ["kms:GenerateDataKey", "kms:Decrypt"],
+      "Resource": "arn:aws:kms:<region>:<account-id>:key/<key-id>",
+      "Condition": { "StringEquals": { "kms:ViaService": "s3.<region>.amazonaws.com" } }
+    }
+  ]
+}
+```
+
+Leave out the second statement with SSE-S3, and `s3:PutObjectRetention` when you use only the bucket's default retention. AWS documents `kms:GenerateDataKey` for an encrypted upload and `kms:Decrypt` for a multipart one; without `s3:GetObject` neither lets the host read an archive. Do not add `s3:GetObject`, `s3:ListBucket`, `s3:DeleteObject` or any bucket-level action.
+
+The host must reach IMDSv2 (`HttpTokens` set to required is fine).
+
+### Google Cloud
+
+Destination: `:gcs,env_auth,bucket_policy_only=true:<bucket>/<node-name>`
+
+1. Create a bucket with uniform bucket-level access (rclone needs `bucket_policy_only=true` for it) and a retention policy, for example 365 days. Locking the retention policy makes it permanent: it can then not be shortened or removed.
+2. Create a service account for the host and give it Storage Object Creator (`roles/storage.objectCreator`: create objects, but not read, delete or replace them) on the bucket, limited to the host's prefix by an IAM condition:
+
+```bash
+gcloud storage buckets add-iam-policy-binding gs://<bucket> \
+  --member='serviceAccount:<service-account-email>' \
+  --role='roles/storage.objectCreator' \
+  --condition='expression=resource.name.startsWith("projects/_/buckets/<bucket>/objects/example-validator-1/"),title=example-validator-1-uploads-only'
+```
+
+3. Attach the service account to the VM with an access scope that allows Cloud Storage writes: `cloud-platform` (Google's recommendation, with IAM doing the limiting) or `devstorage.read_write`. The default scopes allow only Cloud Storage reads. Changing a VM's service account or scopes needs the VM stopped, so plan the downtime:
+
+```bash
+gcloud compute instances stop <vm-name> --zone=<zone>
+gcloud compute instances set-service-account <vm-name> --zone=<zone> \
+  --service-account='<service-account-email>' --scopes=cloud-platform
+gcloud compute instances start <vm-name> --zone=<zone>
+```
+
+The new service account replaces the old one, so give it the other roles the VM needs (for example, writing logs and metrics).
+
+### Azure
+
+Destination: `:azureblob,env_auth,account=<storage-account>:<container>/<node-name>`
+
+1. Create a storage account and a container, and an immutability policy: a time-based retention policy on the container, or version-level immutability (which needs blob versioning on the account). A locked policy can be extended but not shortened or removed.
+2. Turn on a system-assigned managed identity on the VM, or attach one user-assigned identity. With more than one user-assigned identity, rclone needs `use_msi` and the identity's client ID instead of `env_auth`: put that remote in `rclone.conf` (see "Server room or another cloud").
+3. No built-in blob role is write-only (Storage Blob Data Contributor can also read and delete), so create a custom role that can only create blobs:
+
+```json
+{
+  "Name": "Key backup writer",
+  "IsCustom": true,
+  "Description": "Create blobs. No read, list or delete.",
+  "Actions": [],
+  "NotActions": [],
+  "DataActions": [
+    "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write",
+    "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action"
+  ],
+  "NotDataActions": [],
+  "AssignableScopes": ["/subscriptions/<subscription-id>/resourceGroups/<resource-group>"]
+}
+```
+
+4. Assign it to the VM's identity on the host's own container:
+
+```bash
+az role definition create --role-definition @key-backup-writer.json
+az role assignment create --assignee-object-id <principal-id> --assignee-principal-type ServicePrincipal \
+  --role 'Key backup writer' \
+  --scope '/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.Storage/storageAccounts/<storage-account>/blobServices/default/containers/<container>'
+```
+
+Use one container per host, so that one host cannot write into another host's folder.
+
+### Server room or another cloud
+
+Recommended: an S3-compatible store with Object Lock (MinIO, for example, or another provider's object storage with Object Lock) and an access key that can only write.
+
+1. Create a bucket with Object Lock and a default retention. With MinIO: `mc mb --with-lock <alias>/<bucket>` and `mc retention set --default COMPLIANCE 365d <alias>/<bucket>` (check the syntax against your `mc` version).
+2. Create a user or access key with only this policy:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:PutObjectRetention"],
+      "Resource": ["arn:aws:s3:::<bucket>/example-validator-1/*"]
+    }
+  ]
+}
+```
+
+3. On the host, write the remote to `/etc/telcoin/backup/rclone.conf`, owned by root with mode 0600 (`enable` neither writes nor removes it):
+
+```ini
+[backup-store]
+type = s3
+provider = Minio
+endpoint = https://<store-host>:9000
+access_key_id = <write-only access key ID>
+secret_access_key = <its secret key>
+```
+
+```bash
+sudo install -d -m 0755 /etc/telcoin/backup
+sudo install -m 0600 -o root -g root backup-store.conf /etc/telcoin/backup/rclone.conf
+shred -u backup-store.conf
+```
+
+Then use `--destination backup-store:<bucket>/example-validator-1`.
+
+Also allowed, with a warning from `enable` and `status`: a local path or mounted share (`/mnt/backups/example-validator-1`), SFTP, SMB, FTP or WebDAV. The host can usually read and delete those files, so whoever takes over the host can also delete its backups.
+
+Any other rclone backend works through a remote in `rclone.conf`; whether its key can be limited to writing depends on the provider. rclone runs with `--no-check-dest`, `--s3-no-check-bucket`, `--s3-no-head`, `--gcs-no-check-bucket` and `--azureblob-no-check-container`, so it does not need to read, list or create the bucket.
+
+## 5. Turn backups on
+
+Run as root on the host, with the recipients file from section 3:
+
+```bash
+sudo bash setup-backup.sh enable --role validator --node-name example-validator-1 \
+  --destination ':s3,env_auth,provider=AWS,region=<region>:<bucket>/example-validator-1' \
+  --recipients-file recipients.txt --yes
+```
+
+Options:
+
+- `--role validator|observer|gateway`, `--node-name NAME`, `--destination PATH`, `--recipients-file FILE` (all required with `--yes`).
+- `--data-dir DIR`: the node's data directory (default `/var/lib/telcoin`).
+- `--min-recipients N`: refuse a recipients file with fewer keys (default 2).
+- `--s3-object-lock-mode GOVERNANCE|COMPLIANCE --s3-object-lock-retain-days DAYS`: per-archive Object Lock on S3.
+- `--yes`: no confirmation (needed without a terminal).
+
+At a terminal and without `--destination`, `enable` shows what `detect` found, with the template, and asks for the destination. With `--yes`, `--destination` is required; `enable` never picks one.
+
+When the destination signs in with the host's identity (`env_auth` on S3 with AWS, Google Cloud Storage or Azure Blob) and the host is not on that cloud or has no usable identity, `enable` prints a warning and goes on; the first backup run then fails and says why.
+
+`enable` installs age, rclone, the runner and the units, and runs the first backup. Running it again with the same options changes nothing, and it repairs a damaged install. Running it with new options (a new destination or recipients file) updates the settings and starts a new backup.
+
+## 6. Status and monitoring
+
+```bash
+bash setup-backup.sh status
+```
+
+```text
+Key backup: on
+  role:          validator
+  node:          example-validator-1
+  destination:   :s3,env_auth,provider=AWS,region=<region>:<bucket>/example-validator-1
+  recipients:    2 (minimum 2)
+  path unit:     active
+  timer:         active
+  last result:   unchanged
+  last run:      2026-01-02 03:12:09 UTC
+  last upload:   2026-01-01 18:40:51 UTC
+  last archive:  example-validator-1-validator-20260101T184051Z-0123456789ab.tar.gz.age
+  last error:    none
+```
+
+`status` exits 0 when backups are on, both units are active and the last run uploaded or found nothing changed, and 1 otherwise. To back up now: `sudo bash setup-backup.sh run` (it uploads only when something changed).
+
+For monitoring:
+
+- A failed or refused run leaves `telcoin-key-backup.service` in the failed state, which `systemctl --failed` and systemd-aware monitoring see.
+- The log: `journalctl -u telcoin-key-backup.service`.
+- `/var/lib/telcoin-key-backup/status` (world-readable `key=value` lines): `result`, `last_run`, `last_ok`, `last_upload`, `last_archive`, `last_error`. Alert when `last_ok` is more than two days old.
+- `check-node.sh` does not report key backups yet.
+
+Look at the bucket now and then too: a new pair of files after each key or recipient change, and none missing.
+
+## 7. Restore
+
+Restore only after the old host is gone and cannot start again: two hosts that run one BLS key sign conflicting votes (OPERATOR.md section 4.12).
+
+On a computer that holds a recipient's private key, not on a node:
+
+1. Download the newest archive and its `.sha256` with a reader identity (an administrator, not the host).
+2. Check and decrypt it:
+
+```bash
+sha256sum -c example-validator-1-validator-...tar.gz.age.sha256
+age -d -i key-holder-1.key -o keys.tar.gz example-validator-1-validator-...tar.gz.age
+tar -tzf keys.tar.gz            # node-keys/... and node-info.yaml
+```
+
+3. Copy `keys.tar.gz` to the new host over a private channel (`scp`). It has the same layout as the archive of OPERATOR.md section 2.5: follow section 4.12 "Restore" with `keys.tar.gz` in place of `telcoin-keys.tgz`, and supply the BLS passphrase from where you keep it.
+4. Delete the decrypted copy from every computer that held it: `shred -u keys.tar.gz`.
+
+A gateway archive holds paths from `/` (`etc/telcoin/gateway/...`, `var/lib/caddy/...`): restore it with `sudo tar -C / -xzf keys.tar.gz` before you set up the gateway again.
+
+Practise this on one archive every few months, so that each key holder knows the steps and each key still works.
+
+## 8. Change the recipients
+
+1. Make the new keys (section 3) and write the new recipients file.
+2. Run `enable` again with the same options and the new `--recipients-file`. The next backup is encrypted to the new list; `status` shows the count.
+3. Older archives stay encrypted to the old keys. Keep each old private key until every archive encrypted to it has passed its retention.
+
+When a private key is lost or exposed, replace it at once. An exposed key still opens the older archives it was a recipient of, and retention keeps those archives: that is one reason the BLS passphrase must never be stored with a recipient key.
+
+## 9. Turn backups off
+
+```bash
+sudo bash setup-backup.sh disable --yes
+```
+
+This removes the units, the runner, age, rclone, the settings and the state. It does not touch uploaded archives or your `rclone.conf`.
+
+## 10. Exit codes and troubleshooting
+
+`setup-backup.sh`:
+
+| Code | Meaning |
+|---|---|
+| 0 | done (`status`: on and healthy; `detect`: no problem seen) |
+| 1 | refused, nothing changed (`status`: off or unhealthy; `detect`: a problem, such as no identity) |
+| 2 | a step failed, or the libraries are missing; the message says what is left |
+| 3 | installed, but the first backup run failed: see `status` |
+
+The backup run (`/usr/local/libexec/telcoin/tn-key-backup run`, logged to the journal): 0 uploaded or unchanged, 1 refused (nothing uploaded), 2 failed.
+
+| What you see | What to do |
+|---|---|
+| A refusal that names the minimum | The recipients file has fewer keys than `--min-recipients`. |
+| A refusal that names `bls.key` | A cleartext BLS key is in `node-keys/`, and the backup will not upload it. See OPERATOR.md section 4.12. |
+| An access-denied or forbidden error from rclone | The identity cannot write there: check the policy, the prefix in it, and on AWS the KMS key. On Google Cloud, also check the VM's scopes (`detect`). |
+| An Object Lock or retention error on S3 | The bucket has no Object Lock, or the host lacks `s3:PutObjectRetention` while you use the `--s3-object-lock-*` options. |
+| `detect` says `none` on a cloud VM | The metadata service is off or blocked (a firewall rule, or on AWS a hop limit of 1 inside a container). |
+| `enable` warns about the identity | Fix what the warning names, then run `sudo bash setup-backup.sh run`. |
+| `last result: unchanged` for weeks | Normal: nothing changed. The daily run still checks, and `last run` moves. |
+
+## 11. What a compromised host can and cannot do
+
+Someone who controls the host already has its keys, so these backups protect against losing the host, not against its own root user.
+
+They can:
+
+- read the keys on the host, as they could without backups;
+- stop the backups, or change the recipients for future archives (watch for `status` changes and unexpected uploads);
+- upload junk archives into the host's own folder, which costs storage;
+- with a server-room destination that the host can delete from (a local path, SFTP and the like), delete its backups.
+
+They cannot:
+
+- decrypt any archive: the host holds only public keys;
+- read, list, delete or replace archives in storage set up as in section 4: the identity can only create objects, and retention keeps every archive until it expires;
+- write into another host's folder, when each host has its own prefix or container;
+- get the BLS passphrase from an archive: it is never in one.
+
+When you restore, check the archive you choose: its `.sha256`, that it decrypts, and that `node-info.yaml` names the node you expect.
+
+## 12. Not yet verified
+
+- The AWS, Google Cloud and Azure permission sets above have not been tested end to end with rclone v1.76.0 against live accounts.
+- Azure: whether rclone's upload needs any data action beyond `blobs/write` and `blobs/add/action`.
+- AWS: whether a single-part SSE-KMS upload needs `kms:Decrypt` (it is in the example because AWS lists it for multipart uploads).
+- `detect` has been tested with stand-ins for the metadata services, not yet on live AWS, Google Cloud and Azure VMs.
