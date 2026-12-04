@@ -2187,8 +2187,9 @@ prints the exact fix command.
 > a flat "all scripts bumped to vX.Y.Z" convention.
 
 <!-- release: remove this block when the release that CHANGELOG/scripts-v2.4.0.md describes is cut -->
-> **Not released yet:** the entries from here down to `setup-backup.sh v1.0.0` are on `main` only
-> and come with the next script release ([CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md)).
+> **Not released yet:** the entries from here down to `check-node.sh v2.3.1 and lib/common.sh v2.2.13` are on
+> `main` only, and come with the next script release
+> ([CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md)).
 > `scripts-v2.3.0` ends at `lib/common.sh v2.2.12` below.
 
 ### opentofu/ -- a validator and its worker gateway on AWS, Google Cloud or Azure (new)
@@ -2236,6 +2237,11 @@ See [P2P committee allowlist](#p2p-committee-allowlist) and [OPERATOR.md section
 - age v1.4.0 and rclone v1.76.0 are installed from their GitHub releases only when each archive's sha256 matches the pin in `lib/backup.sh`.
 - `setup-backup.sh detect` reports the cloud the host runs in and the identity rclone would use. It never chooses the destination.
 - `update-scripts.sh` 2.2.3 updates the three new files. [docs/key-backup.md](docs/key-backup.md) is the guide.
+
+### check-node.sh v2.3.1 and lib/common.sh v2.2.13 -- early-exit pipelines no longer fail under pipefail
+
+- `check-node.sh` and `lib/common.sh` no longer pipe a `printf`, an `echo` or `docker image inspect` into `grep -q` or into an `awk` that exits on its first match. Under `set -o pipefail` such a pipeline failed when the reader exited before the producer's last write (SIGPIPE, status 141): `check-node.sh` could report a sandbox directive missing from a unit that has it, and `tn_docker_local_digest` and `tn_docker_holds_digest` could miss a digest the image holds. The reader now gets a here-string of the captured output. The checks themselves are unchanged.
+- `tools/tests/lib.sh` turns pipefail off for the fixture tests, whose pipelines have the same shape, so the status of a test pipeline is its reader's. The BusyBox `bash:3.2` image showed the race on most loaded runs.
 
 ### lib/common.sh v2.2.12, lib/gateway.sh v2.4.1 and telcoin-ui v2.1.5 -- mainnet is on, pinned to telcoin-network v1.0.0
 
@@ -4558,8 +4564,10 @@ CI gates in `.github/workflows/ci.yml` run on every pull request and push to `ma
   ```
 
   A line marked `# bash32-ok`, with the reason after the marker, is never reported.
-- **Fixture tests** — `tools/tests/run.sh` runs the script tests under bash 5 on Linux and
-  under `/bin/bash` 3.2 on macOS. New tests go under `tools/tests/`.
+- **Fixture tests** — `tools/tests/run.sh` runs the script tests in parallel under bash 5 on
+  Linux and under bash 3.2 in the `bash:3.2` image; the macOS `/bin/bash` 3.2 run covers
+  the BSD userland on pushes to `main` and nightly. A documentation-only change skips the
+  suite (`tools/ci-scope.sh`). New tests go under `tools/tests/`.
 - **Hardening lints** — `tools/tests/passphrase_print_test.sh` fails on any line that could
   print the BLS passphrase, and `tools/check-perl-interp.sh` on any perl call that interpolates
   a shell value into its code.

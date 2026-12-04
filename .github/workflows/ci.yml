@@ -8,10 +8,21 @@ name: CI
 # Every action is pinned to a full commit SHA with its tag in a comment
 # (Dependabot proposes updates). The workflow token gets no permissions by
 # default; each job asks for read access to the contents only.
+# One run per ref: a new push to a pull request cancels the run still going
+# for its old head. Runs for main and for tags queue instead.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     branches: [main]
     tags: ['scripts-v*']
+  # The macOS fixture job runs on pushes, nightly and by hand, not on pull
+  # requests (the Linux bash 3.2 job covers those).
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
   pull_request:
 
 permissions: {}
@@ -85,13 +96,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Blocking: real errors only. -x resolves sourced lib/*.sh.
-      - name: shellcheck (errors -- blocking)
-        run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --severity=error
-      # Advisory: style nits surfaced but not blocking on day one.
-      - name: shellcheck (warnings -- advisory)
-        continue-on-error: true
-        run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --severity=warning
+          fetch-depth: 0
+      # One pass at warning severity (the severity filters the output, not
+      # the work), 4 processes of 16 files; -x resolves sourced lib/*.sh. On a
+      # pull request only the changed scripts and the scripts that source one
+      # of them; the whole tree on main, on tags and nightly (tools/ci-scope.sh
+      # prints every tracked *.sh when the base is unknown). Errors block;
+      # warnings are advisory until the tree is clean of them. xargs exits
+      # 123 when a shellcheck run reported something; any other non-zero
+      # status is a broken run and fails.
+      - name: shellcheck
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          out="$(mktemp)"
+          rc=0
+          bash tools/ci-scope.sh --base "$BASE_SHA" scripts |
+              xargs -0 -r -P 4 -n 16 shellcheck -x --severity=warning --format=gcc > "$out" || rc=$?
+          cat "$out"
+          case "$rc" in
+              0|123) ;;
+              *) echo "shellcheck: xargs exit $rc"; exit "$rc" ;;
+          esac
+          if grep -q ' error: ' "$out"; then
+              echo "shellcheck: the errors above block"
+              exit 1
+          fi
 
   fixture-tests:
     name: fixture tests (Linux bash 5)
@@ -102,11 +132,54 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      # A documentation-only change (tools/ci-scope.sh kind) needs no fixture
+      # run, so the step exits 0 at once. Not a step `if:`: a skipped required
+      # check counts as passed. run.sh runs the files in parallel
+      # (TN_TEST_JOBS, default: the processors).
       - name: tools/tests under bash 5
-        run: bash tools/tests/run.sh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$(bash tools/ci-scope.sh --base "${BASE_SHA:-$BEFORE_SHA}" kind)" = docs-only ]; then
+              echo "documentation-only change: nothing to test"
+              exit 0
+          fi
+          bash tools/tests/run.sh
+
+  fixture-tests-bash32:
+    name: fixture tests (Linux bash 3.2)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The same suite under bash 3.2 and BusyBox in the digest-pinned bash:3.2
+      # image (git and gpg are absent there; the tests that need them skip).
+      # This is the bash 3.2 gate on pull requests; the macOS job below covers
+      # the BSD userland on pushes, nightly and by hand.
+      - name: tools/tests under bash 3.2 (docker)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$(bash tools/ci-scope.sh --base "${BASE_SHA:-$BEFORE_SHA}" kind)" = docs-only ]; then
+              echo "documentation-only change: nothing to test"
+              exit 0
+          fi
+          docker run --rm -v "$PWD:/w" -w /w \
+              bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
+              bash tools/tests/run.sh
 
   fixture-tests-macos:
     name: fixture tests (macOS bash 3.2)
+    # Not on pull requests: the macOS runner takes 20 minutes for this suite
+    # and the Linux bash 3.2 job covers bash 3.2 there. Not a required check.
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     permissions:
       contents: read

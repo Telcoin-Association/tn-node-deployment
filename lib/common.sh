@@ -129,7 +129,7 @@ readonly DEFAULT_WORKER_PORT="49594"
 readonly DEFAULT_RPC_PORT="8545"
 # network-gated: the comment names the testnet fleet; 9101 is the default on every network
 readonly DEFAULT_METRICS_PORT="9101"   # node loopback Prometheus endpoint (matches the adiri fleet)
-readonly COMMON_VERSION="2.2.12"
+readonly COMMON_VERSION="2.2.13"
 
 # The operator runbook, for any message that should point operators at it.
 readonly TN_OPERATOR_GUIDE_URL="https://github.com/Telcoin-Association/tn-node-deployment/blob/main/OPERATOR.md"
@@ -2664,7 +2664,7 @@ check_rpc_alive() {
             -H "Content-Type: application/json" \
             --data '{"jsonrpc":"2.0","method":"eth_chainId","params":[],"id":1}' \
             "$rpc_url" 2>/dev/null || true)
-        if echo "$response" | grep -q '"result"'; then
+        if grep -q '"result"' <<< "$response"; then
             local chain_id
             chain_id=$(echo "$response" | grep -o '"result":"[^"]*"' | cut -d'"' -f4)
             print_ok "RPC responding. Chain ID: ${chain_id}"
@@ -2687,7 +2687,7 @@ check_peer_count() {
         -H "Content-Type: application/json" \
         --data '{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}' \
         "$rpc_url" 2>/dev/null || echo "")
-    if echo "$response" | grep -q '"result"'; then
+    if grep -q '"result"' <<< "$response"; then
         local peer_hex peer_count
         peer_hex=$(echo "$response" | grep -o '"result":"[^"]*"' | cut -d'"' -f4)
         peer_count=$(( 16#${peer_hex#0x} ))
@@ -4011,7 +4011,7 @@ tn_sync_submodules() {
     GIT_ALLOW_PROTOCOL=https git -C "$repo_dir" submodule sync --recursive >/dev/null 2>&1 || true
     GIT_ALLOW_PROTOCOL=https git -C "$repo_dir" submodule update --init --recursive --force || return 1
     st="$(git -C "$repo_dir" submodule status --recursive 2>/dev/null)" || return 1
-    if printf '%s\n' "$st" | grep -q '^[-+U]'; then
+    if grep -q '^[-+U]' <<< "$st"; then
         print_warn "A submodule of ${repo_dir} is not at the commit the checkout records." >&2
         return 1
     fi
@@ -8922,7 +8922,8 @@ tn_registry_digest() {
     _tn_registry_auth "$repo" || return 1
     hdr="$(_tn_registry_get "$repo" "manifests/${tag}" -fsSI \
         -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json')" || return 1
-    d="$(printf '%s\n' "$hdr" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2; exit }')"
+    hdr="$(tr -d '\r' <<< "$hdr")"
+    d="$(awk 'tolower($1) == "docker-content-digest:" { print $2; exit }' <<< "$hdr")"
     [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
     printf '%s\n' "$d"
 }
@@ -8932,7 +8933,7 @@ tn_registry_digest() {
 # image Docker already holds under that name (docker image inspect; nothing is
 # pulled). rc 1 when Docker holds no such digest.
 tn_docker_local_digest() {
-    local img="${1:-}" repo d
+    local img="${1:-}" repo d out
     [[ -n "$img" && "$img" != -* && ! "$img" =~ [[:space:]] ]] || return 1
     case "$img" in
         *@sha256:*)
@@ -8943,8 +8944,8 @@ tn_docker_local_digest() {
     esac
     repo="${img%:*}"
     [[ -n "$repo" && "$repo" != "$img" ]] || return 1
-    d="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$img" 2>/dev/null \
-        | awk -v r="${repo}@" 'index($0, r) == 1 { print; exit }')" || d=""
+    out="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$img" 2>/dev/null)" || out=""
+    d="$(awk -v r="${repo}@" 'index($0, r) == 1 { print; exit }' <<< "$out")"
     [[ "$d" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || return 1
     printf '%s\n' "$d"
 }
@@ -9446,7 +9447,7 @@ tn_release_version_ok() {
     if [[ "$ref" =~ $re ]]; then
         want="${BASH_REMATCH[1]}"
     fi
-    ver="$(printf '%s\n' "$text" | awk '{ for (i = 1; i < NF; i++) if ($i == "Version:") { print $(i + 1); exit } }')" || ver=""
+    ver="$(awk '{ for (i = 1; i < NF; i++) if ($i == "Version:") { print $(i + 1); exit } }' <<< "$text")" || ver=""
     if [[ -n "$want" && "$ver" != "$want" ]]; then
         print_warn "The binary reports version ${ver:-none}, not ${want} (${ref})." >&2
         return 1
@@ -9934,7 +9935,9 @@ tn_docker_release_tag_for() {
 # RepoDigests list IMAGE (<repo>@sha256:<digest>): what a pull by digest must leave.
 tn_docker_holds_digest() {
     [[ "${1:-}" == *@sha256:* ]] || return 1
-    docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null | grep -qxF -- "$1"
+    local out
+    out="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null)" || return 1
+    grep -qxF -- "$1" <<< "$out"
 }
 
 # tn_docker_image_network_ok NETWORK IMAGE [progress-fn] -- rc 0 when the node
