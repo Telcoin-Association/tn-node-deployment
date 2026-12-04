@@ -3758,8 +3758,9 @@ tn_local_worker_count() {
 # published entry that lists more keeps workers 0 to N-1, with an info line, and
 # one that lacks any of them is left out with a warning, because the node refuses
 # a trusted entry without every worker id it runs. The operator's entries are
-# never trimmed or left out for their workers (tn_trusted_nodes_shape_ok holds
-# them to 0 to N-1). PEERS, the bootstrap map when it is the pinned
+# never trimmed or left out for their workers, whether DEST is a copy of LOCAL
+# or not: tn_trusted_nodes_shape_ok, which the callers run on DEST, holds them
+# to 0 to N-1. PEERS, the bootstrap map when it is the pinned
 # committee_peers.yaml, is compared and never merged. The sources are refused as
 # the node refuses them at start: one BLS key with two network keys for one swarm
 # (the primary or a worker id), one network key under two BLS keys, or a key
@@ -3918,7 +3919,7 @@ tn_trusted_nodes_merge() {
                 if ((i = index(r, ".")) > 0) { f = substr(r, i + 1); r = substr(r, 1, i - 1) }
                 if (r !~ /^[0-9]+$/) next
                 id = r + 0
-                if (!((s, k, id) in W)) { W[s, k, id] = 1; WC[s, k]++; if (id + 1 > WM[s, k]) WM[s, k] = id + 1 }
+                if (!((s, k, id) in W)) { W[s, k, id] = 1; WO[s, k, ++WC[s, k]] = id; if (id + 1 > WM[s, k]) WM[s, k] = id + 1 }
                 sw = "w" id
             } else next
             if (f == "network_address") A[s, k, sw] = v
@@ -3976,6 +3977,16 @@ tn_trusted_nodes_merge() {
                         ML[++nl] = "    " i ":"
                         endpoint(s, k, "w" i, "      ")
                     }
+                    # an entry of LOCAL keeps its other worker ids too, in the
+                    # order written: the shape check of the callers refuses them
+                    # in DEST as it does in a byte copy of LOCAL
+                    if (s == "LOCAL")
+                        for (j = 1; j <= WC[s, k]; j++) {
+                            i = WO[s, k, j] + 0
+                            if (i < nwk) continue
+                            ML[++nl] = "    " i ":"
+                            endpoint(s, k, "w" i, "      ")
+                        }
                 }
             }
             if (!added && !lout) print "copy"

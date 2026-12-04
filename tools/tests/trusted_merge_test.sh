@@ -344,6 +344,23 @@ check "two-worker entries on a two-worker node: workers 0 and 1, the list item a
 merge "$T/dd-two" none "$TR" "$BS" none
 check "a two-worker node and the published one-worker entries: every one left out, an empty map" "0|0 0 0|0|17" \
     "$RC|$OUT|$(wc -c < "$DEST" | tr -d ' ')|$(grep -c '^warn|' <<< "$MSG")"
+# The operator's entry is not trimmed to the workers this node runs, alone or with the
+# defaults: one with a worker the node does not run (its worker count changed since
+# the map was installed) is written as the operator wrote it, so the shape check
+# refuses the merged map as it refuses the byte copy, and the node never gets a map
+# with that worker silently dropped
+{ _shape_hub "$K1" 20; _shape_worker 1; } > "$T/in/ops-w1.yaml"
+# shape1 FILE -- "rc|reason" of the shape check of FILE for a one-worker node
+shape1() { local rc=0 o; o="$(tn_trusted_nodes_shape_ok "$1" 1)" || rc=$?; printf '%s|%s' "$rc" "$o"; }
+W1_REFUSED="1|line 9: worker 1 of ${K1:0:16}... is not one this node runs: it runs 1 worker, so each entry holds worker 0 alone (the node stops at start on any other worker id)"
+merge "$T/dd-obs" "$T/in/ops-w1.yaml" none none none
+check "an operator entry with workers 0 and 1 on a one-worker node, alone: a byte copy, refused by the shape check" \
+    "0|1 0 0|yes|${W1_REFUSED}" "$RC|$OUT|$(cmp -s "$T/in/ops-w1.yaml" "$DEST" && echo yes)|$(shape1 "$DEST")"
+merge "$T/dd-obs" "$T/in/ops-w1.yaml" "$TR" none none
+check "the same entry with the defaults: counts 1 7 0, nothing said, worker 1 written as the operator wrote it" \
+    "0|1 7 0||$(cat "$T/in/ops-w1.yaml"; expect "$TR")" "$RC|$OUT|$MSG|$(cat "$DEST")"
+check "the same entry with the defaults: the merged map refused by the shape check as the byte copy is" \
+    "$W1_REFUSED" "$(shape1 "$DEST")"
 
 echo "== what is not merged"
 merge "$T/dd-obs" none "$T/dd-obs/node-info.yaml" none none
