@@ -45,6 +45,11 @@ run "off_by_default" {
     condition     = length(google_compute_instance.validator.network_interface[0].access_config) == 1 && google_compute_instance.validator.network_interface[0].access_config[0].nat_ip == "203.0.113.10"
     error_message = "Without p2p_forwarding the validator's external IP is the static address."
   }
+
+  assert {
+    condition     = strcontains(output.next_steps, "  --listener-primary /ip4/10.42.1.10/udp/49590/quic-v1\n  --listener-worker  /ip4/10.42.1.10/udp/49594/quic-v1\n") && !strcontains(output.next_steps, "/ip4/0.0.0.0/")
+    error_message = "Without p2p_forwarding the printed listeners are the validator's private address, which takes the static IP's traffic after 1:1 NAT."
+  }
 }
 
 run "forwarding_on" {
@@ -90,12 +95,20 @@ run "forwarding_on" {
     error_message = "Outbound traffic needs one Cloud Router with Cloud NAT."
   }
 
-  # Its first-boot input does not change either: p2p_forwarding is not an
-  # input of host-plan, which renders it. OpenTofu cannot compare this run
-  # with off_by_default without applying the root.
+  # Its first-boot input does not change either: host-plan takes the mode
+  # only for the listeners of next_steps, and its tests show the validator's
+  # user data the same either way. OpenTofu cannot compare this run with
+  # off_by_default without applying the root.
   assert {
     condition     = output.validator_public_ip == "203.0.113.10"
     error_message = "The static address stays the validator's public IP."
+  }
+
+  # Packets reach the VM addressed to the static IP, so the node listens on
+  # every address; it still advertises the static IP.
+  assert {
+    condition     = strcontains(output.next_steps, "  --external-primary /ip4/203.0.113.10/udp/49590/quic-v1\n  --external-worker  /ip4/203.0.113.10/udp/49594/quic-v1\n  --listener-primary /ip4/0.0.0.0/udp/49590/quic-v1\n  --listener-worker  /ip4/0.0.0.0/udp/49594/quic-v1\n") && !strcontains(output.next_steps, "/ip4/10.42.1.10/")
+    error_message = "With p2p_forwarding the printed listeners are 0.0.0.0, and the externals the static IP."
   }
 }
 

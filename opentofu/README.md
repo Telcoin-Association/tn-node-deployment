@@ -296,6 +296,8 @@ With `p2p_forwarding = true` the Google Cloud root builds for that:
 - Outbound traffic from the hosts goes through Cloud NAT, so first boot, the installer and the node still reach the internet.
   Outbound P2P therefore leaves from the NAT address, not from the validator's static IP.
 - Each VM must accept packets addressed to its forwarded IP, which is not an address of its network interface; Google's guest environment on the Ubuntu images normally adds the local route for it.
+- A socket bound to the validator's private address does not take packets addressed to its static IP, so the key generation step of `next_steps` prints `--listener-primary /ip4/0.0.0.0/udp/49590/quic-v1` and `--listener-worker /ip4/0.0.0.0/udp/49594/quic-v1`, with a comment that says why, in place of the private address.
+  The external addresses stay `validator_public_ip`, and the worker gateway still reaches the node's RPC and health port at the private address.
 - Access is unchanged: IAP and OS Login (see [Admin access](#admin-access)).
 
 Without it, each VM carries its static IP itself.

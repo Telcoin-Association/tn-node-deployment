@@ -131,6 +131,8 @@ locals {
     dir               = local.scripts_dir
     vpub              = var.validator_public_ip
     vpriv             = var.validator_private_ip
+    listen_any        = var.p2p_arrives_at_public_ip
+    listen            = var.p2p_arrives_at_public_ip ? "0.0.0.0" : var.validator_private_ip
     gpub              = var.gateway_public_ip
     gpriv             = var.gateway_private_ip
     ssh_from          = local.ssh_from

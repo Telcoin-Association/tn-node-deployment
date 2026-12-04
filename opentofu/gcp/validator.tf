@@ -9,6 +9,7 @@ module "host_plan" {
   login_user                     = local.login_user
   validator_public_ip            = google_compute_address.validator_public.address
   validator_private_ip           = google_compute_address.validator_internal.address
+  p2p_arrives_at_public_ip       = var.p2p_forwarding
   gateway_public_ip              = var.gateway_enabled ? google_compute_address.gateway_public[0].address : ""
   gateway_private_ip             = var.gateway_enabled ? google_compute_address.gateway_internal[0].address : ""
   vpc_cidr                       = var.vpc_cidr

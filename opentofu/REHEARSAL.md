@@ -149,6 +149,7 @@ Rehearse this once, in a project (or folder) with the organization policy `const
 - [ ] Confirm the validator VM has no external IP after the apply: `gcloud compute instances describe <name_prefix>-validator --zone <zone> --format='value(networkInterfaces[0].accessConfigs)'` prints nothing.
 - [ ] Confirm outbound goes through Cloud NAT: first boot reaches the installer and the Docker and apt repositories, and `TELCOIN-FIRST-BOOT validator: ok` reaches the serial console.
 - [ ] Confirm IAP and OS Login still open a shell with `session_command.validator`.
+- [ ] `tofu output -raw next_steps` prints `--listener-primary /ip4/0.0.0.0/udp/49590/quic-v1` and `--listener-worker /ip4/0.0.0.0/udp/49594/quic-v1`, and `--external-primary` and `--external-worker` on `validator_public_ip`. After finalize, `sudo ss -ulpn` on the host shows the node bound to `0.0.0.0:49590` and `0.0.0.0:49594`.
 - [ ] Confirm the P2P ports answer through the forwarding rules once the node runs: from a machine outside the project, `nc -u -z -v <validator_public_ip> 49590` and `49594` (UDP gives only a weak signal, so also check on the host that peers connect, with `check-node.sh`).
 - [ ] Confirm the host's own firewall lets UDP 49590 and 49594 through when a forwarded packet arrives with `validator_public_ip` as its destination: `sudo ufw status` after the firewall step lists 49590/udp and 49594/udp, and `sudo tcpdump -ni any udp port 49590` on the host shows peers' packets.
 

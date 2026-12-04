@@ -80,13 +80,20 @@ variable "validator_public_ip" {
 }
 
 variable "validator_private_ip" {
-  description = "The validator's fixed private IPv4, which the node listens on and the worker gateway connects to."
+  description = "The validator's fixed private IPv4, which the node listens on (unless p2p_arrives_at_public_ip) and the worker gateway connects to."
   type        = string
 
   validation {
     condition     = can(regex(local.re.ipv4, var.validator_private_ip)) && can(regex(local.re.private, var.validator_private_ip))
     error_message = "validator_private_ip must be a private IPv4 address (10/8, 172.16/12, 192.168/16 or 100.64/10): a worker gateway's upstream is never a public address."
   }
+}
+
+variable "p2p_arrives_at_public_ip" {
+  description = "True when P2P packets reach the validator addressed to validator_public_ip, an address its network interface does not carry (Google Cloud's p2p_forwarding: forwarding rules to a target instance, without address translation). A socket bound to the private address does not take them, so the printed steps bind both P2P listeners to 0.0.0.0. False, the default, binds them to validator_private_ip, which takes the traffic after 1:1 NAT. Only next_steps depends on it."
+  type        = bool
+  default     = false
+  nullable    = false
 }
 
 variable "gateway_public_ip" {

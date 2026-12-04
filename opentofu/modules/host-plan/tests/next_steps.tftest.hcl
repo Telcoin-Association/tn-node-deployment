@@ -507,3 +507,53 @@ run "release_tag_ignored_on_mainnet" {
     error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 finalize, 5 firewall, 6 gateway upstream, 7 advertise and check."
   }
 }
+
+# Google Cloud's p2p_forwarding: P2P packets reach the validator addressed to
+# its static IP, which its network interface does not carry, so a listener on
+# the private address never gets them. OpenTofu cannot read run.<name> in an
+# assertion, so the default rendering is passed in as test-only variables; it
+# comes from an apply, since a plan run's outputs reach the next run unknown.
+run "listeners_default" {
+  command = apply
+
+  variables {
+    rpc_domain = "rpc.example.org"
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "  --external-primary /ip4/203.0.113.10/udp/49590/quic-v1\n  --external-worker  /ip4/203.0.113.10/udp/49594/quic-v1\n  --listener-primary /ip4/10.42.1.10/udp/49590/quic-v1\n  --listener-worker  /ip4/10.42.1.10/udp/49594/quic-v1\n") && !strcontains(output.next_steps, "0.0.0.0")
+    error_message = "By default both listeners are the validator's private address."
+  }
+}
+
+run "listeners_any_address" {
+  command = plan
+
+  variables {
+    rpc_domain               = "rpc.example.org"
+    p2p_arrives_at_public_ip = true
+    default_next_steps       = run.listeners_default.next_steps
+    default_user_data        = run.listeners_default.validator_user_data
+    default_gateway_env      = run.listeners_default.gateway_env
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "  --external-primary /ip4/203.0.113.10/udp/49590/quic-v1\n  --external-worker  /ip4/203.0.113.10/udp/49594/quic-v1\n  --listener-primary /ip4/0.0.0.0/udp/49590/quic-v1\n  --listener-worker  /ip4/0.0.0.0/udp/49594/quic-v1\n") && !strcontains(output.next_steps, "/ip4/10.42.1.10/")
+    error_message = "When P2P packets arrive addressed to the public address, both listeners are 0.0.0.0 and the externals stay the static IP."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "(OPERATOR.md 7.1).\n#    Both listeners are 0.0.0.0: P2P packets reach this host addressed to\n#    203.0.113.10, which its network interface does not carry.\n#    Type the passphrase only at the prompts")
+    error_message = "The key generation step says why the listeners are 0.0.0.0, before the lines on the passphrase prompts."
+  }
+
+  assert {
+    condition     = replace(replace(output.next_steps, "ip4/0.0.0.0/udp", "ip4/10.42.1.10/udp"), "#    Both listeners are 0.0.0.0: P2P packets reach this host addressed to\n#    203.0.113.10, which its network interface does not carry.\n", "") == var.default_next_steps
+    error_message = "Only the two listeners and the note on them differ from the default steps."
+  }
+
+  assert {
+    condition     = output.validator_user_data == var.default_user_data && output.gateway_env == var.default_gateway_env && strcontains(output.gateway_env, "TN_FB_UPSTREAM='10.42.1.10'\n")
+    error_message = "The first-boot input stays the same, and the worker gateway still reaches the node's RPC and health port at the private address."
+  }
+}
