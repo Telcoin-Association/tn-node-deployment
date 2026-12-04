@@ -421,7 +421,7 @@ Rules for any code that touches them:
 
 ## P2P committee allowlist
 
-`firewall-setup.sh --p2p-committee on|off|auto|sync|status` puts the nftables table `inet tn_p2p_allow` in front of `ufw` on a validator: listed sources go on to `ufw`'s P2P rules, every other source to the P2P ports is dropped.
+`firewall-setup.sh --p2p-committee on|off|auto|tick|sync|status` puts the nftables table `inet tn_p2p_allow` in front of `ufw` on a validator: listed sources go on to `ufw`'s P2P rules, every other source to the P2P ports is dropped.
 The list comes from the node's `tn_admissionSnapshot`, the bootstrap floor and `P2P_ALLOW_FROM`, and the Rust tool `tn-p2p-allow-sync` (its own repository, a signed release pinned in `lib/common.sh`) builds and loads it.
 The tool's `docs/contract.md` is the cross-repository contract: every input, output, exit code and reason token the two sides exchange.
 Rules for any code that touches it:
@@ -450,7 +450,19 @@ Rules for any code that touches it:
   check-node's `check_p2p_committee` reads the same state from the timer unit file and reports it as one failure naming `off`, before its other committee checks, whose fixes name `sync`.
   `remove-node.sh` (`_rm_p2p_allow`) holds it the same way on fd 8; on a busy lock, one it cannot open, or no `flock`, it leaves the table and the state dir for a later run and warns.
   Both open the lock only when it is missing or a regular file, never through a symlink: a FIFO there would block the open, and a failed `exec 8>>` prints a raw shell error and ends a POSIX-mode shell.
-- `auto` (`fw_committee_auto`) and `tick` (`fw_committee_tick`) share `fw_auto_reconcile`, which decides from `node_stake_status` on `VALIDATOR_ADDRESS` alone (2, 3, 4 on; every other status and `none` off; unreadable changes nothing, exit 1), never from `tn_nodeMode`, and runs the real `fw_committee_on` or `fw_committee_off` with `FW_AUTO_INFLIGHT=true`, which is what keeps `fw_committee_off` from removing the auto timer and the engine copy; an operator's `off` removes them (`fw_auto_units_remove`), so keep that order. Only `auto` installs: the engine copy `/usr/local/libexec/telcoin/tn-p2p-committee-engine` (`fw_auto_engine_install`: `install -o root` of `fw_auto_engine_files`, this script, `lib/*.sh`, `lib/*.env` and `lib/release-keys/*.asc`, regular files only, built in a temp tree beside the copy and moved over it; byte-identical means unchanged; a new file sourced by `firewall-setup.sh` must match that glob), the runner `/usr/local/libexec/telcoin/tn-p2p-committee-auto` (`fw_auto_runner_text`, which knows no checkout and checks one rule over the copy: real directories owned by uid 0 with no group or world write bit up to `/`, and no symlink, other owner or write bit under it) and the units, after `fw_auto_runner_check` (the runner's `--check`) passed. The timer runs the runner, which runs the copy's `firewall-setup.sh --p2p-committee tick`; a tick refuses to run `on` while the installed tool's version is not the pin (`fw_auto_tool_mismatch`, record `tool-mismatch`, exit 1), because `fw_allow_bin_ensure` would reinstall the pin of a stale copy. The checkout is never run as root, so never `chown` it. Each run is recorded in `/var/lib/telcoin-p2p-committee/last` (`fw_auto_record`), one line `<utc> <status word> <on|off|none|tool-mismatch> <rc>` that `fw_auto_report` reads with `read -r`, so a status word never holds a space; `fw_auto_engine_report` says whether the copy matches the checkout (`fw_auto_engine_matches`). Tests stub `node_stake_status`, `tn_root_dir_ok`, `fw_auto_engine_put` (`install -m`) and `fw_auto_runner_check`.
+- `auto` (`fw_committee_auto`) and `tick` (`fw_committee_tick`) share `fw_auto_reconcile`, which decides from `node_stake_status` on `VALIDATOR_ADDRESS` alone (2, 3, 4 on; every other status and `none` off; unreadable changes nothing, exit 1), never from `tn_nodeMode`, and runs the real `fw_committee_on` or `fw_committee_off` with `FW_AUTO_INFLIGHT=true`, which is what keeps `fw_committee_off` from removing the auto timer and the engine copy; an operator's `off` removes them (`fw_auto_units_remove`), so keep that order. Only `auto` installs: the engine copy `/usr/local/libexec/telcoin/tn-p2p-committee-engine` (`fw_auto_engine_install`: `install -o root` of `fw_auto_engine_files`, this script, `lib/*.sh`, `lib/*.env` and `lib/release-keys/*.asc`, regular files only, built in a temp tree beside the copy and moved over it; byte-identical means unchanged; a new file sourced by `firewall-setup.sh` must match that glob), the runner `/usr/local/libexec/telcoin/tn-p2p-committee-auto` (`fw_auto_runner_text`, which knows no checkout and checks one rule over the copy: real directories owned by uid 0 with no group or world write bit up to `/`, and no symlink, other owner or write bit under it) and the units, after `fw_auto_runner_check` (the runner's `--check`) passed. The timer runs the runner, which runs the copy's `firewall-setup.sh --p2p-committee tick`; a tick refuses to run `on` while the installed tool's version is not the pin (`fw_auto_tool_mismatch`, record `tool-mismatch`, exit 1), because `fw_allow_bin_ensure` would reinstall the pin of a stale copy. The timer never runs the checkout, only the copy, so never `chown` the checkout for it. Each run is recorded in `/var/lib/telcoin-p2p-committee/last` (`fw_auto_record`), one line `<utc> <status word> <on|off|none|tool-mismatch> <rc>` that `fw_auto_report` reads with `read -r`, so a status word never holds a space; `fw_auto_engine_report` says whether the copy matches the checkout (`fw_auto_engine_matches`).
+  `auto` also records the checkout it runs from, its `SCRIPT_DIR`, in `/var/lib/telcoin-p2p-committee/checkout` (`fw_auto_checkout_record`: root 0644 through `tn_write_root_file`, after the engine copy, only when the record differs, never from the engine copy); a failed write is a warning that removes an older record and leaves the exit code alone.
+  `fw_auto_checkout_ok` is the one rule for that path: absolute, only the ASCII letters, digits and `. _ / @ + -` its bracket lists one by one (a range such as `A-Z` also takes non-ASCII letters in a glibc UTF-8 locale), at most 1024 characters, no empty, `.` or `..` component, and not the engine copy or a path under it; a path it refuses is not recorded, an older record is removed, and `auto` says so.
+  The engine copy reads the record at source time into `FW_CMD_DIR` (`fw_auto_checkout_read`: a regular file, not a symlink, of exactly one line, in a directory that passes `tn_root_dir_ok`, the test `tn_write_root_file` makes; read with `read -r` and never sourced, evaluated or split), and falls back to `~/telcoin-node-scripts`.
+  After the units and the baseline refresh, `fw_committee_auto` holds the installed tool to the pin (`fw_auto_tool_mismatch`): another version is one error naming both versions and the rerun, and turns rc 0 into 1, never another rc, because every tick that wants `on` would refuse that tool.
+  An operator's `off` runs `fw_auto_units_remove` before its nothing-to-do check, so it removes the auto pieces with the mode off already too; that branch refreshes the host baseline only when the runner or the engine copy went (`FW_AUTO_COVERED_REMOVED`; the units and the record directory are outside the baseline), and the path with the mode on refreshes it anyway.
+  `tools/tests/host_baseline_test.sh` pins the 12 bare `fw_baseline_refresh` lines of `firewall-setup.sh`, so a new one moves that count.
+  Tests stub `node_stake_status`, `tn_root_dir_ok`, `fw_auto_engine_put` (`install -m`) and `fw_auto_runner_check`.
+  The driver of `p2p_committee_mode_test.sh` also stubs `tn_root_dir_ok` while it sources the script, through a `RETURN` trap set before the `source`, because the engine copy reads its checkout record at source time, after `lib/common.sh` has defined the real one and before the driver's other stubs.
+- Every command `firewall-setup.sh` prints for the operator (`sudo bash <dir>/firewall-setup.sh ...`, `sudo bash <dir>/edit-config.sh ...` and the like) builds its directory from `FW_CMD_DIR`, never from `SCRIPT_DIR`.
+  A timer run executes the root-owned engine copy, where `SCRIPT_DIR` is the copy, which the operator never runs and which holds no `edit-config.sh`; `FW_CMD_DIR` is `SCRIPT_DIR` in a checkout, and in the copy the recorded checkout or `~/telcoin-node-scripts`.
+  `FW_CMD_DIR` is for display only: nothing is run, sourced or read from it, and `SCRIPT_DIR` stays for sourcing and for reading the checkout's files.
+  The `commands:` rows of `p2p_committee_mode_test.sh` read the script's text and fail when a line holds `bash ${SCRIPT_DIR}/`, when `${FW_CMD_DIR}/` does not appear the number of times they pin (a new command moves that count), or when the unfinished `off`'s `printf` is not fed `$FW_CMD_DIR`.
 - The tool runs its `--nft` default, `/usr/sbin/nft` (`FW_ALLOW_NFT`), because neither the units nor the verbs pass `--nft`.
   `on` and `fw_allow_units_write` require that path executable (`fw_allow_nft_ok`) and name it in the refusal, and the boot unit writes it literally; the scripts' own nft calls still use the `nft` on `PATH`.
 - `validate_ipv6` is the grammar of Rust's `Ipv6Addr::from_str`, which the tool parses `P2P_ALLOW_FROM` with, so a source list the scripts store is one the tool reads; `validate_health_src` still refuses a dotted IPv4 tail, because `fw_allow_src_dropped` knows an IPv4-mapped host only in hex.
@@ -811,6 +823,72 @@ from a Session Manager shell, so the BLS passphrase never enters AWS. Rules:
 - The `cfn lint` CI job (not a required check) installs cfn-lint by hash from
   `aws/requirements-ci.txt` and cfn-guard by sha256; the cfn-guard version and sha256 appear in
   `ci.yml` and in `publish-aws-templates.yml`, so move them together.
+
+## OpenTofu deployment
+
+`opentofu/` builds a validator host and a worker-gateway host in one private network on AWS,
+Google Cloud or Azure (OPERATOR.md section 2.13; `opentofu/README.md` is the operator's page and
+`opentofu/REHEARSAL.md` the rehearsal checklists). The tool is OpenTofu (`tofu`) and the state
+layer is Terragrunt; the modules are written OpenTofu-first but stay valid for Terraform >= 1.9
+(see the compatibility rule below). Each root (`opentofu/aws`, `opentofu/gcp`,
+`opentofu/azure`) calls `opentofu/modules/host-plan`, which creates nothing: it renders each
+host's env file and cloud-config and the `next_steps` and `tao_handoff` outputs. cloud-init runs
+`opentofu/first-boot/first-boot-validator.sh` or `first-boot-gateway.sh`, with
+`first-boot-lib.sh`, once as root. Rules:
+
+- `opentofu/` and `tools/` are not shipped to hosts: never a row of `SCRIPTS`, `UI_BUNDLE` or
+  `TESTNET_ADDONS_BUNDLE`, no `.sha256` sidecars. The first-boot scripts reach a host only in its
+  user data, from the operator's checkout.
+- A host installs the node scripts the published installer serves, so first boot refuses a
+  release older than `min_scripts_release` (`TN_FB_MIN_RELEASE`, against `release=` in the
+  installed `MANIFEST`) at its `scripts-release` step. A flag that first boot or `next_steps`
+  passes to a node script raises that default to the first release that has it.
+- Nothing in OpenTofu is secret: no input, state or output holds a passphrase or key, and no
+  output is sensitive. The validator's first boot never runs `setup-node.sh` or
+  `firewall-setup.sh`; the operator generates the keys from `next_steps`.
+- The env-file contract: `host-plan` writes `/etc/telcoin-first-boot/first-boot.env` as ordered
+  `KEY='value'` lines of `TN_FB_*` keys whose values hold only `[A-Za-z0-9._:/,@-]` (an output
+  precondition), and `first-boot-lib.sh` parses it, never sources it: a line of another form, a
+  character outside that set or a key given twice is refused, and `fb_validate_env` checks every
+  value again, as the node scripts check them, before the host changes. A key is added on both
+  sides in one change (`FB_KEYS` and `fb_validate_env` in the library, the pairs in
+  `host-plan/main.tf`); `tools/tests/opentofu_static_test.sh` checks that each role renders
+  exactly the keys its script takes, none twice. The validator's pairs never take `rpc_domain`,
+  so the apply that sets it leaves the validator's user data alone (`validator_user_data_sha256`).
+- Two values mirror the scripts, and `opentofu_static_test.sh` keeps them equal: the
+  per-network redirect URLs in `host-plan` (`TESTNET_RPC_URL` and `MAINNET_RPC_URL` of
+  `lib/common.sh`) and the Docker apt key fingerprint in `first-boot-gateway.sh`
+  (`TN_DOCKER_APT_FINGERPRINT` of `setup-node.sh`). Change a source and its mirror together.
+- The plan-time validations in `opentofu/modules/host-plan/variables.tf` and the roots mirror
+  the checks of `opentofu/first-boot/first-boot-lib.sh` and `first-boot-gateway.sh`, which in
+  turn mirror what `setup-gateway.sh` and `firewall-setup.sh` accept. A change to one side is
+  made on the other in the same commit, and the sample tables of
+  `host-plan/tests/first_boot_rules.tftest.hcl` and `tools/tests/first_boot_test.sh`
+  (`plan_table`) are kept row for row.
+- The data disk, both static public IPs and the validator VM keep `prevent_destroy`; the
+  validator ignores a new image and new user data (on Azure its SSH key too), because its boot
+  disk holds the stored passphrase credential, and the gateway VM is replaced when its user data
+  changes. `opentofu_static_test.sh` pins both lists (`PROTECTED`, `LIFECYCLE`).
+- The three roots take the same shared inputs and give the same outputs, which
+  `opentofu/README.md` lists; keep them in step. That includes the opt-in `node_keys_backup`
+  (`enabled`, `writers`, `readers`, `retention_days`) and `data_disk_snapshots` (`enabled`,
+  `daily_retention`, `monthly_retention`) inputs and the outputs of the same names. `p2p_forwarding`
+  is the one GCP-only input and has no counterpart in the AWS and Azure roots. The default image
+  is Ubuntu 26.04 on all three clouds. Telcoin builds the AWS NitroTPM image in its own private
+  pipeline and operators pass its AMI ID as `ami_id`; do not add an image build to this public
+  repository. There is no DNS lookup in any root and no backend block.
+- OpenTofu first, Terraform >= 1.9 compatible: the roots and `host-plan` use no OpenTofu-only
+  syntax, so a Terraform >= 1.9 binary can still run them. Anything only OpenTofu understands,
+  such as client-side state encryption, is generated by the Terragrunt layer in
+  `opentofu/terragrunt/` and nowhere else; do not add an `encryption` block, a backend block or an
+  OpenTofu-only function to a root or module. CI and the tests run OpenTofu only, and the committed
+  `.terraform.lock.hcl` files pin OpenTofu registry hashes.
+- `bash tools/check-opentofu.sh` runs `tofu fmt -check`, `tofu validate` and `tofu test` (mocked
+  providers) per root, `terragrunt hcl fmt --check` on `opentofu/terragrunt/`, tflint and checkov
+  from images pinned by digest, and exits 2 when Docker does not answer; the CI job `opentofu`
+  runs it (see CI). `tools/tests/opentofu_static_test.sh` and `tools/tests/first_boot_test.sh`
+  need neither OpenTofu nor Docker and run in `run.sh`. Nothing here runs `tofu apply` or needs
+  cloud credentials.
 
 ## Partner documents
 
@@ -1428,6 +1506,12 @@ into a pass. The jobs:
   downloads nothing and passes, and for each pin that is set (testnet from `scripts-v2.2.0`, and
   mainnet from `scripts-v2.3.0`) it downloads that release's signed files and checks the pin
   against them.
+- `opentofu` ("opentofu static checks", not a required check): `bash tools/check-opentofu.sh`
+  on pull requests and pushes to main, never on a tag (`if: github.ref_type != 'tag'`), since it
+  fetches providers and rulesets from public registries and an outage there must not fail a
+  release tag's run. It has `contents: read`, the pinned checkout with
+  `persist-credentials: false` and no other `uses:`, and passes the job token to tflint only, for
+  the ruleset download.
 - `ui-tests` ("Node Manager UI tests"): on Python 3.10, installs `ui/requirements.txt` and
   `ui/tests/requirements-dev.txt` with `--require-hashes`, runs `python -m pytest -q ui` (there
   is no unittest fallback), then the three UI shell tests under bash 5. As the runner user,

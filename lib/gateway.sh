@@ -50,7 +50,7 @@
 #
 # Version (tracked by update-scripts.sh). Plain, not readonly, so re-sourcing
 # common.sh cannot trip on a readonly redefinition.
-GATEWAY_VERSION="2.4.1"
+GATEWAY_VERSION="2.5.0"
 
 # Image trust (contract 3.4). Only <repository>@sha256:<64 lowercase hex>.
 # The package every signed telcoin-network release publishes its worker-gateway
@@ -138,6 +138,9 @@ _GW_WROTE_UNIT=0 _GW_WROTE_META=0 _GW_MADE_DIR=0 _GW_MADE_PARENT=0 _GW_BK_UNIT="
 _GW_BK_META="" _GW_BK_META_SUM="" _GW_PUTBACK_ERR="" _GW_NISSUES=0
 # The upstream's chain id, asked once per run (_gw_chain_ask).
 _GW_CHAIN_KEY="" _GW_CHAIN_ID="" _GW_CHAIN_FRESH=0 _GW_LOOP_WHAT=""
+# 1 once this run has warned that the query URL is not on mainnet's chain
+# (_gw_redirect_chain_check), so the second validation of --enable says nothing.
+_GW_REDIRECT_WARNED=0
 
 # -----------------------------------------------------------------------------
 # Paths and messages
@@ -340,6 +343,29 @@ _gw_chain_check() {
     return 1
 }
 
+# _gw_redirect_chain_check [FN] -- on mainnet, ask the --redirect-queries URL
+# (GW_V_REDIRECT) for eth_chainId: it can be another node than the upstream
+# _gw_chain_check asks, and a mainnet gateway must not send queries to another
+# chain. rc 0 when it answers chain MAINNET_CHAIN_ID; off mainnet, and with no
+# query endpoint (--no-redirect-queries, GW_V_REDIRECT empty), it asks nothing
+# and is rc 0. Another chain, an error or no answer within 5 s: refused (rc 1,
+# GW_ERR, said through FN) while this scripts release enables mainnet
+# (tn_mainnet_enabled); in a release that does not, a warning said once a run
+# (_GW_REDIRECT_WARNED) and rc 0.
+_gw_redirect_chain_check() {
+    # network-gated: mainnet read traffic must stay on the mainnet chain
+    if [[ "$GW_V_NETWORK" == "mainnet" && -n "$GW_V_REDIRECT" ]] \
+        && ! _tn_rpc_chain_is "$GW_V_REDIRECT" "$MAINNET_CHAIN_ID"; then
+        if tn_mainnet_enabled; then
+            _gw_refuse "--redirect-queries must answer eth_chainId with chain ${MAINNET_CHAIN_ID}; give a reachable read RPC for ${GW_V_NETWORK}" "${1:-}"
+            return 1
+        fi
+        [[ "$_GW_REDIRECT_WARNED" == 1 ]] || _gw_say warn "The query URL ${GW_V_REDIRECT} (--redirect-queries) did not answer eth_chainId with chain ${MAINNET_CHAIN_ID} (mainnet). Going on only because this scripts release does not enable mainnet yet. The scripts release that enables mainnet refuses setup-gateway.sh --enable and --refresh until that URL answers chain ${MAINNET_CHAIN_ID}." "${1:-}"
+        _GW_REDIRECT_WARNED=1
+    fi
+    return 0
+}
+
 # -----------------------------------------------------------------------------
 # Inputs
 # -----------------------------------------------------------------------------
@@ -488,6 +514,7 @@ gw_validate_inputs() {
     if [[ -z "$nnet" ]]; then
         _gw_chain_check "$net" "$GW_V_UPSTREAM_HOST" "$GW_V_RPC_PORT" "$fn" || { _gw_refuse "$GW_ERR" "$fn" || return 1; }
     fi
+    _gw_redirect_chain_check "$fn" || return 1
     return 0
 }
 
@@ -1162,6 +1189,7 @@ _gw_refresh_locked() {
         fi
     fi
     gw_image_allowed "$GW_V_IMAGE" "$GW_V_NETWORK" || { _gw_refuse "$GW_ERR" "$fn" || return 1; }
+    _gw_redirect_chain_check "$fn" || return 1
     _gw_docker_ok || { _gw_refuse "$GW_ERR" "$fn" || return 1; }
     gw_image_ensure "$GW_V_IMAGE" "$fn" || { _gw_refuse "$GW_ERR" "$fn" || return 1; }
     gw_image_probe "$GW_V_IMAGE" "$fn" || { _gw_refuse "$GW_ERR" "$fn" || return 1; }

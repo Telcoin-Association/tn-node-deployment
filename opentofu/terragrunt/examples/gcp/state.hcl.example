@@ -1,0 +1,17 @@
+# Optional remote state on Google Cloud Storage. Without a state.hcl in a
+# parent folder, the state stays a local terraform.tfstate next to this
+# directory's cache.
+#
+# To use it, copy this file to state.hcl in a folder above your validator
+# directories (for example opentofu/terragrunt/state.hcl), then edit it. The
+# bucket must exist already, with versioning on; Terragrunt creates nothing.
+# Terragrunt adds a `prefix` per validator directory unless config sets one.
+# The state holds nothing secret, but keep the bucket private anyway. Every
+# value here is an example.
+#
+# locals {
+#   backend = "gcs"
+#   config = {
+#     bucket = "example-organization-tofu-state"
+#   }
+# }

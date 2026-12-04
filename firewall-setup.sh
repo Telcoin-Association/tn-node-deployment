@@ -28,7 +28,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/common.sh"
 
-readonly SCRIPT_VERSION="2.3.0"
+readonly SCRIPT_VERSION="2.4.0"
 readonly SSH_CONFIG="${TN_ROOT_PREFIX:-}/etc/ssh/sshd_config"
 
 # Ports required for a fully working Telcoin node deployment.
@@ -85,7 +85,8 @@ readonly FW_ALLOW_NFT="/usr/sbin/nft"
 # auto installs, fw_auto_engine_install) and then runs that copy's
 # `firewall-setup.sh --p2p-committee tick`, and the timer that starts that
 # service. FW_AUTO_DIR holds "last", the record of the last auto or tick run
-# (fw_auto_record), which --p2p-committee status prints.
+# (fw_auto_record), which --p2p-committee status prints, and "checkout", the
+# scripts checkout auto last ran from (fw_auto_checkout_record).
 readonly FW_AUTO_SVC="telcoin-p2p-committee.service"
 readonly FW_AUTO_TIMER="telcoin-p2p-committee.timer"
 readonly FW_AUTO_RUNNER_PATH="/usr/local/libexec/telcoin/tn-p2p-committee-auto"
@@ -93,6 +94,53 @@ readonly FW_AUTO_RUNNER="${TN_ROOT_PREFIX:-}${FW_AUTO_RUNNER_PATH}"
 readonly FW_AUTO_DIR="${TN_ROOT_PREFIX:-}/var/lib/telcoin-p2p-committee"
 readonly FW_AUTO_ENGINE_PATH="/usr/local/libexec/telcoin/tn-p2p-committee-engine"
 readonly FW_AUTO_ENGINE="${TN_ROOT_PREFIX:-}${FW_AUTO_ENGINE_PATH}"
+
+# fw_auto_checkout_ok PATH -- rc 0 when PATH may be recorded as the scripts
+# checkout and printed in a command: an absolute path of ASCII letters, digits
+# and . _ / @ + - only, at most 1024 characters (PATH_MAX on macOS; it also
+# bounds what a damaged record puts in a message), with no empty, . or ..
+# component, that is not the engine copy or a path under it. Else rc 1. The
+# bracket lists every character it takes, with no range: in a UTF-8 locale on
+# glibc a range such as A-Z also takes non-ASCII letters, and a list takes the
+# same characters in every locale. So each character taken is one byte, and
+# the bound counts bytes too.
+fw_auto_checkout_ok() {
+    local p="${1:-}" re='^/[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/@+-]*$'
+    [[ ${#p} -le 1024 && "$p" =~ $re ]] || return 1
+    case "${p}/" in
+        *//* | */./* | */../*) return 1 ;;
+    esac
+    [[ "$p" != "$FW_AUTO_ENGINE" && "$p" != "${FW_AUTO_ENGINE}/"* ]]
+}
+
+# fw_auto_checkout_read -- print the checkout recorded in FW_AUTO_DIR/checkout,
+# rc 0, when that file is a regular file (not a symlink) of exactly one line
+# that fw_auto_checkout_ok accepts, and FW_AUTO_DIR passes tn_root_dir_ok: the
+# test tn_write_root_file makes before it writes there, so the record is taken
+# only where auto could have written it. Else rc 1 and nothing is printed. The
+# line is read with read -r, at most 1025 characters of it (one more than the
+# bound, so a longer line is refused without being read whole), and is only
+# compared and printed: never sourced, evaluated or split.
+fw_auto_checkout_read() {
+    local f="${FW_AUTO_DIR}/checkout" p="" more=""
+    [[ -f "$f" && ! -L "$f" ]] && tn_root_dir_ok "$FW_AUTO_DIR" || return 1
+    { IFS= read -r -n 1025 p && ! IFS= read -r -n 1 more; } 2>/dev/null < "$f" || return 1
+    fw_auto_checkout_ok "$p" || return 1
+    printf '%s' "$p"
+}
+
+# FW_CMD_DIR is the directory named in the commands this script prints for the
+# operator (sudo bash DIR/edit-config.sh and the like). It is for display only:
+# nothing is run, sourced or read from it. From a scripts checkout it is
+# SCRIPT_DIR. The timer runs the engine copy (SCRIPT_DIR is FW_AUTO_ENGINE),
+# which the operator never runs by hand and which holds no edit-config.sh, so
+# there it is the checkout auto recorded (fw_auto_checkout_read), or else the
+# literal ~/telcoin-node-scripts, where the runbook puts the checkout. It is set
+# here, not in main, because the tests source this script without running main.
+FW_CMD_DIR="$SCRIPT_DIR"
+if [[ "$SCRIPT_DIR" == "$FW_AUTO_ENGINE" ]]; then
+    FW_CMD_DIR="$(fw_auto_checkout_read)" || FW_CMD_DIR=\~/telcoin-node-scripts
+fi
 
 # Source lists for this run: --ssh-from / --p2p-from (comma lists or a file), and
 # --ssh-anywhere / --p2p-anywhere (drop a stored list). Empty = not given.
@@ -166,13 +214,15 @@ FW_ALLOW_INFLIGHT=""
 # fw_committee_off, so that an off from auto (or from the undo of an on that
 # failed) keeps the auto timer and the engine copy; an operator's off removes
 # them (fw_auto_units_remove), which sets FW_AUTO_UNITS_REMOVED=true when
-# anything of auto was there. fw_auto_engine_install sets
-# FW_AUTO_ENGINE_CHANGED and FW_AUTO_ENGINE_WORD, fw_auto_units_install sets
-# FW_AUTO_RUNNER_CHANGED, fw_auto_reconcile sets FW_AUTO_NAME and
-# FW_AUTO_MODE_WORD for the summary line, fw_auto_tool_mismatch sets
-# FW_AUTO_TOOL_VERSION.
+# anything of auto was there, and FW_AUTO_COVERED_REMOVED=true when the runner
+# or the engine copy was, the two pieces the host baseline covers.
+# fw_auto_engine_install sets FW_AUTO_ENGINE_CHANGED and FW_AUTO_ENGINE_WORD,
+# fw_auto_units_install sets FW_AUTO_RUNNER_CHANGED, fw_auto_reconcile sets
+# FW_AUTO_NAME and FW_AUTO_MODE_WORD for the summary line, fw_auto_tool_mismatch
+# sets FW_AUTO_TOOL_VERSION.
 FW_AUTO_INFLIGHT=""
 FW_AUTO_UNITS_REMOVED=false
+FW_AUTO_COVERED_REMOVED=false
 FW_AUTO_ENGINE_CHANGED=false
 FW_AUTO_ENGINE_WORD=""
 FW_AUTO_RUNNER_CHANGED=false
@@ -1408,7 +1458,7 @@ fw_allow_capture_floor() {
         lost="$(fw_allow_floor_lost "$list" "${srcs[@]}")" || return $?
         if [[ -n "$lost" ]]; then
             FW_FLOOR_KEPT="$lost"
-            print_warn "The P2P committee allowlist floor was not captured again, so it keeps ${lost}: none of the files it is taken from (${list}) holds them now. The sync goes on with the floor it had, so they stay allowed, and an address added to those files is not on the floor until it is captured again. Check those files first (a data dir on a disk that is not mounted loses the genesis committee.yaml). If the addresses were taken out on purpose, a hub removed from trusted-nodes.yaml say, drop them from the floor with: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync --accept-floor-shrink" >&2
+            print_warn "The P2P committee allowlist floor was not captured again, so it keeps ${lost}: none of the files it is taken from (${list}) holds them now. The sync goes on with the floor it had, so they stay allowed, and an address added to those files is not on the floor until it is captured again. Check those files first (a data dir on a disk that is not mounted loses the genesis committee.yaml). If the addresses were taken out on purpose, a hub removed from trusted-nodes.yaml say, drop them from the floor with: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync --accept-floor-shrink" >&2
             return 0
         fi
     fi
@@ -1447,13 +1497,13 @@ fw_allow_floor_src_refuse() {
     fi
     case "${src##*/}" in
         committee.yaml)
-            fix="remove it (sudo rm -r -- ${shown}) and put the network's copy back with 13) Refresh chain configs in: sudo bash ${SCRIPT_DIR}/edit-config.sh" ;;
+            fix="remove it (sudo rm -r -- ${shown}) and put the network's copy back with 13) Refresh chain configs in: sudo bash ${FW_CMD_DIR}/edit-config.sh" ;;
         bootstrap-peers.yaml)
-            fix="install the map again, or drop it: sudo bash ${SCRIPT_DIR}/edit-config.sh --set bootstrap_peers=FILE (or bootstrap_peers=none)" ;;
+            fix="install the map again, or drop it: sudo bash ${FW_CMD_DIR}/edit-config.sh --set bootstrap_peers=FILE (or bootstrap_peers=none)" ;;
         *)
-            fix="install the map again, or drop it: sudo bash ${SCRIPT_DIR}/edit-config.sh --set trusted_nodes=FILE (or trusted_nodes=none)" ;;
+            fix="install the map again, or drop it: sudo bash ${FW_CMD_DIR}/edit-config.sh --set trusted_nodes=FILE (or trusted_nodes=none)" ;;
     esac
-    print_error "${shown} is ${what}, where the P2P committee allowlist floor reads only a regular file, so the floor was not captured. To repair it, ${fix}; then run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync" >&2
+    print_error "${shown} is ${what}, where the P2P committee allowlist floor reads only a regular file, so the floor was not captured. To repair it, ${fix}; then run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync" >&2
     return 0
 }
 
@@ -1504,7 +1554,7 @@ fw_allow_floor_warn() {
     [[ -f "$floor" && ! -L "$floor" ]] || return 0
     grep -q -v -e '^#' -e '^$' "$floor" 2>/dev/null || rc=$?
     [[ $rc -eq 1 ]] || return 0
-    print_warn "The P2P committee allowlist floor holds no address: no /ip4 or /ip6 peer is listed in ${cfg}/bootstrap-peers.yaml, ${cfg}/trusted-nodes.yaml or the genesis committee.yaml. Nothing is protected if the node stops listing a peer: a committee member or trusted hub it leaves out is dropped on the second sync without it. Give the node a bootstrap peers map with the committee's addresses (sudo bash ${SCRIPT_DIR}/edit-config.sh --set bootstrap_peers=FILE) or a trusted nodes map (--set trusted_nodes=FILE)."
+    print_warn "The P2P committee allowlist floor holds no address: no /ip4 or /ip6 peer is listed in ${cfg}/bootstrap-peers.yaml, ${cfg}/trusted-nodes.yaml or the genesis committee.yaml. Nothing is protected if the node stops listing a peer: a committee member or trusted hub it leaves out is dropped on the second sync without it. Give the node a bootstrap peers map with the committee's addresses (sudo bash ${FW_CMD_DIR}/edit-config.sh --set bootstrap_peers=FILE) or a trusted nodes map (--set trusted_nodes=FILE)."
     return 0
 }
 
@@ -1921,7 +1971,7 @@ fw_allow_off_unfinished_text() {
             left="the table is gone, so the P2P ports take what ufw admits"
         fi
     fi
-    printf 'P2P committee mode is on in .node-meta, but a --p2p-committee off did not finish (the allowlist timer is gone; %s); finish it with: sudo bash %s/firewall-setup.sh --p2p-committee off' "$left" "$SCRIPT_DIR"
+    printf 'P2P committee mode is on in .node-meta, but a --p2p-committee off did not finish (the allowlist timer is gone; %s); finish it with: sudo bash %s/firewall-setup.sh --p2p-committee off' "$left" "$FW_CMD_DIR"
 }
 
 # fw_allow_discard -- undo what fw_committee_on did before its sync, which leaves
@@ -2128,7 +2178,7 @@ fw_committee_on() {
         return 1
     fi
     if ! ufw_active; then
-        fw_error "ufw is not active; turn the firewall on first (sudo bash ${SCRIPT_DIR}/firewall-setup.sh --enable). Nothing was changed."
+        fw_error "ufw is not active; turn the firewall on first (sudo bash ${FW_CMD_DIR}/firewall-setup.sh --enable). Nothing was changed."
         return 1
     fi
     if ! fw_allow_nft_ok; then
@@ -2223,13 +2273,13 @@ fw_committee_on() {
             fw_error "P2P committee mode was not turned on: ${why}. It was turned off again; the P2P ufw rules and the new-flow limit are as they were."
             rc=2
         else
-            fw_error "P2P committee mode was not turned on: ${why}, and turning it off again did not finish. Run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee off"
+            fw_error "P2P committee mode was not turned on: ${why}, and turning it off again did not finish. Run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee off"
             rc=3
         fi
     else
         FW_ALLOW_INFLIGHT=""
         print_ok "P2P committee mode is on: only the sources the allowlist lists reach UDP $(fw_p2p_port_text) ($(fw_allow_summary "$line"))."
-        print_info "${FW_ALLOW_TIMER} syncs it every 5 minutes; sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee off opens the P2P ports to every source again."
+        print_info "${FW_ALLOW_TIMER} syncs it every 5 minutes; sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee off opens the P2P ports to every source again."
     fi
     fw_baseline_refresh
     return "$rc"
@@ -2281,7 +2331,7 @@ fw_committee_sync_run() {
         if [[ "$quiet" == "quiet" ]]; then
             return 0
         fi
-        fw_error "P2P committee mode is off; turn it on with: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee on"
+        fw_error "P2P committee mode is off; turn it on with: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee on"
         return 1
     fi
     fw_committee_require_lib || return 2
@@ -2351,10 +2401,11 @@ fw_committee_sync_run() {
 # then P2P_COMMITTEE=off in .node-meta and the host baseline. P2P_ALLOW_FROM
 # stays for committee mode; --enable --p2p-from applies a list to ufw again. It
 # never runs tn-p2p-allow-sync, so it also works with an older library. It
-# removes the auto timer, its service, the runner and the last-run record
-# (fw_auto_units_remove) unless auto itself runs it (FW_AUTO_INFLIGHT), so an
-# operator's off holds until --p2p-committee auto is run again. Nothing to do
-# when P2P_COMMITTEE is off and nothing of the allowlist is on the host.
+# removes the auto timer, its service, the runner, the engine copy and
+# FW_AUTO_DIR with its two records (fw_auto_units_remove) unless auto itself
+# runs it (FW_AUTO_INFLIGHT), so an operator's off holds until --p2p-committee
+# auto is run again. Nothing to do when P2P_COMMITTEE is off and nothing of the
+# allowlist is on the host.
 # Until P2P_COMMITTEE=off is written a stop is finished by fw_allow_on_exit. A
 # P2P_ALLOW_FROM it cannot use (an invalid entry, the key set twice) does not
 # stop it, since it applies no list: the value stays as it is, and a warning
@@ -2382,6 +2433,12 @@ fw_committee_off() {
     [[ "$FW_AUTO_INFLIGHT" == true ]] || fw_auto_units_remove
     if [[ "$mode" != "on" ]] && ! fw_allow_leftovers; then
         if [[ "$FW_AUTO_UNITS_REMOVED" == true ]]; then
+            # The runner and the engine copy are in a directory the host
+            # baseline covers, so the baseline is made again when one of them
+            # went. The units and the record are not covered.
+            if [[ "$FW_AUTO_COVERED_REMOVED" == true ]]; then
+                fw_baseline_refresh
+            fi
             print_info "P2P committee mode is off already; the auto timer was removed."
         else
             print_info "P2P committee mode is off already; nothing to do."
@@ -2417,16 +2474,16 @@ fw_committee_off() {
             fi
             print_ok "P2P committee mode is off: UDP $(fw_p2p_port_text) are open to every source."
             if [[ "$usable" != "true" ]]; then
-                print_warn "P2P_ALLOW_FROM in .node-meta is not usable (an invalid entry, or the key set more than once). It stays as it is and no longer limits the P2P ports; per-source ufw rules of its entries can stay beside the open rules (sudo ufw status numbered). Correct it before you limit the P2P ports to a list or turn committee mode on again: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --enable --p2p-from <list>, or --enable --p2p-anywhere to drop it."
+                print_warn "P2P_ALLOW_FROM in .node-meta is not usable (an invalid entry, or the key set more than once). It stays as it is and no longer limits the P2P ports; per-source ufw rules of its entries can stay beside the open rules (sudo ufw status numbered). Correct it before you limit the P2P ports to a list or turn committee mode on again: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --enable --p2p-from <list>, or --enable --p2p-anywhere to drop it."
             elif [[ -n "$stored" ]]; then
-                print_info "P2P_ALLOW_FROM (${stored}) stays in .node-meta for committee mode but is no longer applied to ufw, even where the P2P ports took only that list before committee mode was turned on. To limit them to a source list again, run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --enable --p2p-from ${stored}"
+                print_info "P2P_ALLOW_FROM (${stored}) stays in .node-meta for committee mode but is no longer applied to ufw, even where the P2P ports took only that list before committee mode was turned on. To limit them to a source list again, run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --enable --p2p-from ${stored}"
             else
-                print_info "To limit them to a source list, run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --enable --p2p-from <list>"
+                print_info "To limit them to a source list, run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --enable --p2p-from <list>"
             fi
             return 0 ;;
         1)
             if [[ -n "$FW_P2P_OPEN_FAILED" ]]; then
-                fw_error "P2P committee mode is off and the allowlist is removed, but ufw allow failed for UDP ${FW_P2P_OPEN_FAILED// /, } (see above): such a port takes every source only if ufw had its open rule already (sudo ufw status), and it keeps the per-source rules of P2P_ALLOW_FROM. Fix ufw, then run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --enable"
+                fw_error "P2P committee mode is off and the allowlist is removed, but ufw allow failed for UDP ${FW_P2P_OPEN_FAILED// /, } (see above): such a port takes every source only if ufw had its open rule already (sudo ufw status), and it keeps the per-source rules of P2P_ALLOW_FROM. Fix ufw, then run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --enable"
             fi
             if [[ -n "$FW_P2P_OPEN_LEFT" ]]; then
                 left=""
@@ -2437,14 +2494,14 @@ fw_committee_off() {
                 fw_error "P2P committee mode is off and the allowlist is removed, but these per-source rules of P2P_ALLOW_FROM on ports open to every source could not be deleted; they admit no source the open rules do not. Delete them with: ${left}"
             fi
             if [[ -z "$FW_P2P_OPEN_FAILED$FW_P2P_OPEN_LEFT" ]]; then
-                fw_error "P2P committee mode is off and the allowlist is removed, but a P2P ufw rule could not be changed (see above); run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --enable"
+                fw_error "P2P committee mode is off and the allowlist is removed, but a P2P ufw rule could not be changed (see above); run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --enable"
             fi ;;
         2)
-            fw_error "P2P committee mode was only partly turned off (see above); P2P_COMMITTEE stays ${mode}. Fix that and run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee off" ;;
+            fw_error "P2P committee mode was only partly turned off (see above); P2P_COMMITTEE stays ${mode}. Fix that and run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee off" ;;
         5)
-            fw_error "The P2P committee allowlist is removed and the P2P ports are open to every source, but P2P_PER_SOURCE=off could not be written to .node-meta, so P2P_COMMITTEE stays ${mode}; run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee off" ;;
+            fw_error "The P2P committee allowlist is removed and the P2P ports are open to every source, but P2P_PER_SOURCE=off could not be written to .node-meta, so P2P_COMMITTEE stays ${mode}; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee off" ;;
         *)
-            fw_error "The P2P committee allowlist is removed, but P2P_COMMITTEE=off could not be written to .node-meta; run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee off" ;;
+            fw_error "The P2P committee allowlist is removed, but P2P_COMMITTEE=off could not be written to .node-meta; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee off" ;;
     esac
     return 3
 }
@@ -2648,6 +2705,35 @@ fw_auto_record() {
     return 0
 }
 
+# fw_auto_checkout_record -- write SCRIPT_DIR, the scripts checkout auto runs
+# from, as one line to FW_AUTO_DIR/checkout (root 0644): a timer run of the
+# engine copy reads it for the commands it prints (FW_CMD_DIR). Nothing is
+# written from the engine copy itself, or when the file already holds this
+# checkout. A checkout fw_auto_checkout_ok refuses is not recorded. Then, and
+# when the record cannot be written, an older record is removed, so a timer run
+# names ~/telcoin-node-scripts and not another checkout. When FW_AUTO_DIR
+# cannot be made, it holds no record to remove. A failure is a warning, never
+# an error. rc 0.
+fw_auto_checkout_record() {
+    local f="${FW_AUTO_DIR}/checkout"
+    [[ "$SCRIPT_DIR" != "$FW_AUTO_ENGINE" ]] || return 0
+    if ! fw_auto_checkout_ok "$SCRIPT_DIR"; then
+        rm -f -- "$f" 2>/dev/null || true
+        print_info "This checkout's path is not recorded for the timer's runs, so the commands they print name ~/telcoin-node-scripts instead. A recorded path holds only ASCII letters, digits and . _ / @ + -, at most 1024 characters."
+        return 0
+    fi
+    [[ "$(fw_auto_checkout_read)" != "$SCRIPT_DIR" ]] || return 0
+    if [[ ! -d "$FW_AUTO_DIR" ]] && ! _tn_root_layout_dir "$FW_AUTO_DIR" root 0755 >/dev/null 2>&1; then
+        print_warn "${FW_AUTO_DIR#"${TN_ROOT_PREFIX:-}"} could not be made, so this checkout was not recorded for the commands the timer's runs print."
+        return 0
+    fi
+    if ! tn_write_root_file "$f" 0644 <<< "$SCRIPT_DIR"; then
+        rm -f -- "$f" 2>/dev/null || true
+        print_warn "${FW_AUTO_DIR#"${TN_ROOT_PREFIX:-}"}/checkout could not be written, so this checkout was not recorded for the commands the timer's runs print."
+    fi
+    return 0
+}
+
 # fw_auto_runner_text -- FW_AUTO_RUNNER, the script FW_AUTO_SVC runs as root.
 # It knows no checkout. It checks one rule over FW_AUTO_ENGINE_PATH: the
 # directory and every parent up to / are real directories owned by uid 0 with
@@ -2786,11 +2872,14 @@ fw_auto_units_install() {
 # fw_auto_units_remove -- stop the timer (disable --now) and the service (stop;
 # it has no [Install]) and remove their unit files, daemon-reload when one was
 # there, then remove the runner, the engine copy and FW_AUTO_DIR (real
-# directories only). Sets FW_AUTO_UNITS_REMOVED=true when anything was removed.
-# Never fails.
+# directories only). Sets FW_AUTO_UNITS_REMOVED=true when anything was removed,
+# and FW_AUTO_COVERED_REMOVED=true when the runner or the engine copy was (they
+# are in a directory the host baseline covers; the units and FW_AUTO_DIR are
+# not). Never fails.
 fw_auto_units_remove() {
-    local u f any=false
+    local u f any=false covered=false
     FW_AUTO_UNITS_REMOVED=false
+    FW_AUTO_COVERED_REMOVED=false
     for u in "$FW_AUTO_TIMER" "$FW_AUTO_SVC"; do
         f="$(fw_allow_unit_path "$u")"
         [[ -e "$f" || -L "$f" ]] || continue
@@ -2810,11 +2899,13 @@ fw_auto_units_remove() {
         rm -f -- "$FW_AUTO_RUNNER" || true
         print_ok "Removed ${FW_AUTO_RUNNER_PATH}"
         any=true
+        covered=true
     fi
     if [[ -d "$FW_AUTO_ENGINE" && ! -L "$FW_AUTO_ENGINE" ]]; then
         rm -rf -- "$FW_AUTO_ENGINE" || true
         print_ok "Removed ${FW_AUTO_ENGINE_PATH}"
         any=true
+        covered=true
     fi
     if [[ -d "$FW_AUTO_DIR" && ! -L "$FW_AUTO_DIR" ]]; then
         rm -rf -- "$FW_AUTO_DIR" || true
@@ -2822,6 +2913,7 @@ fw_auto_units_remove() {
         any=true
     fi
     FW_AUTO_UNITS_REMOVED="$any"
+    FW_AUTO_COVERED_REMOVED="$covered"
     return 0
 }
 
@@ -2829,7 +2921,9 @@ fw_auto_units_remove() {
 # --version is not the release lib/common.sh pins (FW_AUTO_TOOL_VERSION holds
 # what it printed); 1 when it is absent or matches. A tick refuses to run on in
 # that case: fw_allow_bin_ensure reinstalls the pin on any mismatch, so a stale
-# engine copy would downgrade a tool upgraded by hand every thirty minutes.
+# engine copy would downgrade a tool upgraded by hand every thirty minutes. An
+# auto run that leaves such a tool ends with rc 1 in place of 0
+# (fw_committee_auto).
 fw_auto_tool_mismatch() {
     local out
     FW_AUTO_TOOL_VERSION=""
@@ -2898,7 +2992,7 @@ fw_auto_reconcile() {
     elif [[ "$verb" == "tick" && "$want" == "on" ]] && fw_auto_tool_mismatch; then
         name="$(fw_auto_status_name "$st")"
         fw_auto_record "$name" tool-mismatch 1
-        fw_error "The installed tn-p2p-allow-sync reports \"${FW_AUTO_TOOL_VERSION}\", not the pin ${TN_P2P_ALLOW_VERSION#v} of this engine copy, so this tick changed nothing; run --p2p-committee auto from the scripts checkout to refresh the copy, or --p2p-committee on by hand."
+        fw_error "The installed tn-p2p-allow-sync reports \"${FW_AUTO_TOOL_VERSION}\", not the pin ${TN_P2P_ALLOW_VERSION#v} of this engine copy, so this tick changed nothing; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee auto"
         rc=1
     else
         name="$(fw_auto_status_name "$st")"
@@ -2938,13 +3032,16 @@ fw_committee_tick() {
 }
 
 # fw_committee_auto -- firewall-setup.sh --p2p-committee auto: fw_auto_reconcile,
-# then the engine copy (fw_auto_engine_install), the runner, its --check and
+# then the engine copy (fw_auto_engine_install), the record of this checkout
+# for its messages (fw_auto_checkout_record), the runner, its --check and
 # the units (fw_auto_units_install), which run tick every 30 minutes; the host
-# baseline is refreshed when the copy or the runner changed. One summary line
-# ends the run. rc 0 reconciled, the copy and the timer installed; 1 refused
-# (no VALIDATOR_ADDRESS, or one that is not an address: nothing changed), the
-# status unreadable, or the copy or the timer not installed (said); 2 and 3 as
-# on and off (2 also an older library).
+# baseline is refreshed when the copy or the runner changed. Then the installed
+# tool is held to the pin (fw_auto_tool_mismatch), since a tick that wants on
+# refuses any other version. One summary line ends the run. rc 0 reconciled,
+# the copy and the timer installed; 1 refused (no VALIDATOR_ADDRESS, or one
+# that is not an address: nothing changed), the status unreadable, the copy or
+# the timer not installed, or the installed tool not the pin (said); 2 and 3 as
+# on and off (2 also an older library), also when the tool is not the pin.
 fw_committee_auto() {
     local rc=0 timer_word="not installed"
     FW_AUTO_ENGINE_WORD="not installed"
@@ -2952,13 +3049,17 @@ fw_committee_auto() {
     FW_AUTO_RUNNER_CHANGED=false
     fw_auto_reconcile auto || rc=$?
     [[ -n "$FW_AUTO_NAME" ]] || return "$rc"
-    if fw_auto_engine_install && fw_auto_units_install; then
+    if fw_auto_engine_install && fw_auto_checkout_record && fw_auto_units_install; then
         timer_word="installed"
     else
         [[ "$rc" -ne 0 ]] || rc=1
     fi
     if [[ "$FW_AUTO_ENGINE_CHANGED" == "true" || "$FW_AUTO_RUNNER_CHANGED" == "true" ]]; then
         fw_baseline_refresh
+    fi
+    if fw_auto_tool_mismatch; then
+        fw_error "The installed tn-p2p-allow-sync reports \"${FW_AUTO_TOOL_VERSION}\", not the pin ${TN_P2P_ALLOW_VERSION#v}, so the timer's runs will not turn P2P committee mode on or resync it until the tool is the pinned version; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee auto"
+        [[ "$rc" -ne 0 ]] || rc=1
     fi
     if [[ "$rc" -eq 0 ]]; then
         print_ok "P2P committee auto: registry status ${FW_AUTO_NAME}; mode ${FW_AUTO_MODE_WORD}; engine ${FW_AUTO_ENGINE_WORD}; timer ${timer_word}; exit ${rc}"
@@ -2973,11 +3074,11 @@ fw_committee_auto() {
 # the auto run that refreshes it. rc 0.
 fw_auto_engine_report() {
     if [[ ! -d "$FW_AUTO_ENGINE" || -L "$FW_AUTO_ENGINE" ]]; then
-        print_warn "Engine: ${FW_AUTO_ENGINE_PATH} is not installed; run sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee auto"
+        print_warn "Engine: ${FW_AUTO_ENGINE_PATH} is not installed; run sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee auto"
     elif fw_auto_engine_matches; then
         print_ok "Engine: ${FW_AUTO_ENGINE_PATH} matches this checkout"
     else
-        print_warn "Engine: the copy ${FW_AUTO_ENGINE_PATH} differs from this checkout: run sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee auto"
+        print_warn "Engine: the copy ${FW_AUTO_ENGINE_PATH} differs from this checkout: run sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee auto"
     fi
     return 0
 }
@@ -2989,7 +3090,7 @@ fw_auto_report() {
     local f rec="${FW_AUTO_DIR}/last" d="" n="" did="" rc=""
     f="$(fw_allow_unit_path "$FW_AUTO_TIMER")"
     if [[ ! -e "$f" && ! -L "$f" ]]; then
-        print_info "Auto: not installed (sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee auto follows the ConsensusRegistry)"
+        print_info "Auto: not installed (sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee auto follows the ConsensusRegistry)"
         return 0
     fi
     if [[ -f "$rec" && ! -L "$rec" ]]; then
@@ -3033,13 +3134,13 @@ fw_committee_report() {
 # once the tool reports STALE=true.
 fw_committee_mode_report() {
     local mode text="" live="" st="${FW_ALLOW_DIR}/status" bin loaded age stale result reason since acc drop why
-    local fix="sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync"
+    local fix="sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync"
     if ! mode="$(addon_meta_get P2P_COMMITTEE off 2>/dev/null)"; then
         print_warn "P2P committee allowlist: unknown; P2P_COMMITTEE is set more than once in .node-meta"
         return 0
     fi
     if [[ "$mode" != "on" ]]; then
-        print_info "P2P committee allowlist: off (sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee on turns it on)"
+        print_info "P2P committee allowlist: off (sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee on turns it on)"
         if [[ "$(addon_meta_get P2P_PER_SOURCE on 2>/dev/null)" == "off" ]] && text="$(addon_meta_get P2P_ALLOW_FROM 2>/dev/null)" && [[ -n "$text" ]]; then
             print_info "P2P source list: P2P_ALLOW_FROM (${text}) feeds only the allowlist since --p2p-committee off, so the P2P ports stay open to every source; --enable --p2p-from applies a list to ufw again"
         fi
@@ -3055,7 +3156,7 @@ fw_committee_mode_report() {
     if [[ -n "$bin" && -f "$bin" && -x "$bin" ]] && declare -F _tn_exec_closed >/dev/null 2>&1; then
         live="$(fw_allow_run status 2>/dev/null)" || live=""
     else
-        print_error "P2P committee allowlist: tn-p2p-allow-sync is missing; run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync"
+        print_error "P2P committee allowlist: tn-p2p-allow-sync is missing; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync"
     fi
     if [[ -f "$st" && ! -L "$st" ]]; then
         text="$(cat -- "$st" 2>/dev/null)" || text=""
@@ -3066,7 +3167,7 @@ fw_committee_mode_report() {
         true)
             print_ok "P2P committee allowlist: on; table inet tn_p2p_allow holds $(fw_allow_kv ALLOWED_V4 "$text" || echo '?') IPv4 and $(fw_allow_kv ALLOWED_V6 "$text" || echo '?') IPv6 sources ($(fw_allow_kv KEYS "$text" || echo '?') keys, $(fw_allow_kv FLOOR "$text" || echo '?') floor), epoch $(fw_allow_kv EPOCH "$text" || echo '?')" ;;
         false)
-            print_error "P2P committee allowlist: on, but table inet tn_p2p_allow is not loaded, so P2P is open to every source; run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync" ;;
+            print_error "P2P committee allowlist: on, but table inet tn_p2p_allow is not loaded, so P2P is open to every source; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync" ;;
         *)
             print_warn "P2P committee allowlist: on; tn-p2p-allow-sync status did not say whether the table is loaded" ;;
     esac
@@ -3105,10 +3206,10 @@ fw_committee_mode_report() {
     if systemctl is-enabled "$FW_ALLOW_TIMER" >/dev/null 2>&1 && systemctl is-active "$FW_ALLOW_TIMER" >/dev/null 2>&1; then
         print_ok "P2P committee allowlist sync: ${FW_ALLOW_TIMER} enabled and active"
     else
-        print_warn "P2P committee allowlist sync: ${FW_ALLOW_TIMER} is not enabled and active, so the allowlist no longer follows the committee; run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync"
+        print_warn "P2P committee allowlist sync: ${FW_ALLOW_TIMER} is not enabled and active, so the allowlist no longer follows the committee; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync"
     fi
     if ! systemctl is-enabled "$FW_ALLOW_SVC" >/dev/null 2>&1; then
-        print_warn "P2P committee allowlist at boot: ${FW_ALLOW_SVC} is not enabled, so a reboot would not load it; run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync"
+        print_warn "P2P committee allowlist at boot: ${FW_ALLOW_SVC} is not enabled, so a reboot would not load it; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync"
     fi
     return 0
 }
@@ -3128,14 +3229,14 @@ fw_allow_on_exit() {
         on)
             mode="$(addon_meta_get P2P_COMMITTEE off 2>/dev/null)" || mode=""
             if [[ "$mode" == "on" ]]; then
-                fw_error "Stopped (exit ${rc}) after P2P committee mode was turned on; check it with: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync"
+                fw_error "Stopped (exit ${rc}) after P2P committee mode was turned on; check it with: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync"
             elif fw_allow_undo_on "$nodes" >/dev/null 2>&1; then
                 if [[ "$FW_ALLOW_BIN_CHANGED" != "upgraded" && "$FW_LIMIT_CHANGED" != "true" ]]; then
                     refresh=false
                 fi
                 fw_error "Stopped (exit ${rc}) while P2P committee mode was being turned on; it was turned off again, and the P2P ufw rules and the new-flow limit are as they were."
             else
-                fw_error "Stopped (exit ${rc}) while P2P committee mode was being turned on, and turning it off again did not finish; run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee off"
+                fw_error "Stopped (exit ${rc}) while P2P committee mode was being turned on, and turning it off again did not finish; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee off"
             fi ;;
         off)
             fw_p2p_set_aside >/dev/null 2>&1 || arc=1
@@ -3143,7 +3244,7 @@ fw_allow_on_exit() {
             if [[ "$urc" -ne 2 && "$arc" -eq 0 ]] && meta_set P2P_COMMITTEE off >/dev/null 2>&1; then
                 fw_error "Stopped (exit ${rc}) while P2P committee mode was being turned off; the removal was finished."
             else
-                fw_error "Stopped (exit ${rc}) while P2P committee mode was being turned off, and the removal did not finish; run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee off"
+                fw_error "Stopped (exit ${rc}) while P2P committee mode was being turned off, and the removal did not finish; run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee off"
             fi ;;
         *)
             return 0 ;;
@@ -3209,7 +3310,7 @@ fw_gw_upstream_guard() {
     [[ -n "$up" ]] || return 0
     if [[ "$reset" == "true" ]]; then
         list="$(printf '%s\n' ${FW_GW_SRCS[@]+"${FW_GW_SRCS[@]}"} | paste -sd, -)"
-        fw_error "--reset is refused while GATEWAY_UPSTREAM is set (${up}): a reset turns ufw off while it re-applies the rules, and the node's RPC and health listener are bound to every interface for that worker gateway. Run instead, in order: sudo bash ${SCRIPT_DIR}/edit-config.sh --set gateway_upstream=off; sudo bash ${SCRIPT_DIR}/firewall-setup.sh --reset; sudo bash ${SCRIPT_DIR}/firewall-setup.sh --enable --gateway-from ${list:-<list>}; sudo bash ${SCRIPT_DIR}/edit-config.sh --set gateway_upstream=${up}. A plain --enable is allowed. Nothing was changed."
+        fw_error "--reset is refused while GATEWAY_UPSTREAM is set (${up}): a reset turns ufw off while it re-applies the rules, and the node's RPC and health listener are bound to every interface for that worker gateway. Run instead, in order: sudo bash ${FW_CMD_DIR}/edit-config.sh --set gateway_upstream=off; sudo bash ${FW_CMD_DIR}/firewall-setup.sh --reset; sudo bash ${FW_CMD_DIR}/firewall-setup.sh --enable --gateway-from ${list:-<list>}; sudo bash ${FW_CMD_DIR}/edit-config.sh --set gateway_upstream=${up}. A plain --enable is allowed. Nothing was changed."
         return 1
     fi
     while IFS= read -r u; do
@@ -3217,7 +3318,7 @@ fw_gw_upstream_guard() {
         fw_src_in "$u" ${FW_GW_SRCS[@]+"${FW_GW_SRCS[@]}"} || miss="${miss:+${miss},}${u}"
     done <<< "$(printf '%s\n' "$up" | tr ',' '\n')"
     [[ -n "$miss" ]] || return 0
-    fw_error "GATEWAY_UPSTREAM in .node-meta names ${miss}: the node's RPC and health listener are bound to every interface for that worker gateway, and this run would delete its rules. First run: sudo bash ${SCRIPT_DIR}/edit-config.sh --set gateway_upstream=off (or =<a new upstream list>), then this again. Nothing was changed."
+    fw_error "GATEWAY_UPSTREAM in .node-meta names ${miss}: the node's RPC and health listener are bound to every interface for that worker gateway, and this run would delete its rules. First run: sudo bash ${FW_CMD_DIR}/edit-config.sh --set gateway_upstream=off (or =<a new upstream list>), then this again. Nothing was changed."
     return 1
 }
 
@@ -3694,7 +3795,7 @@ apply_recommended_firewall() {
         snap="$FW_SNAP"
         FW_APPLY_INFLIGHT=false
         FW_SNAP=""
-        fw_error "Stopped at that step, and the previous ufw rules could not be put back: ufw may now be DISABLED. The saved rule files are in ${snap}. Fix the cause and run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --reset"
+        fw_error "Stopped at that step, and the previous ufw rules could not be put back: ufw may now be DISABLED. The saved rule files are in ${snap}. Fix the cause and run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --reset"
         return 3
     fi
     FW_APPLY_INFLIGHT=false
@@ -3710,7 +3811,7 @@ apply_recommended_firewall() {
         else
             print_info "Allowed TCP 80/443 -- Caddy serves the public RPC/dashboard on this box."
         fi
-        print_info "To close them, turn that access off with install-caddy.sh (sudo bash ${SCRIPT_DIR}/install-caddy.sh);"
+        print_info "To close them, turn that access off with install-caddy.sh (sudo bash ${FW_CMD_DIR}/install-caddy.sh);"
         print_info "  it closes 80/443 once no site remains."
     fi
     return 0
@@ -4926,7 +5027,7 @@ fw_on_exit() {
             fw_snapshot_drop
             fw_error "Stopped (exit ${rc}) while the firewall rules were being applied; the previous ufw rules were put back."
         else
-            fw_error "Stopped (exit ${rc}) while the firewall rules were being applied, and the previous ufw rules could not be put back: ufw may now be DISABLED. The saved rule files are in ${FW_SNAP}. Fix the cause and run: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --reset"
+            fw_error "Stopped (exit ${rc}) while the firewall rules were being applied, and the previous ufw rules could not be put back: ufw may now be DISABLED. The saved rule files are in ${FW_SNAP}. Fix the cause and run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --reset"
             FW_SNAP=""
         fi
     fi
@@ -5368,11 +5469,11 @@ main() {
     # --p2p-committee VERB: each verb takes the update lock itself, and its exit
     # code is the run's (on: 0 on, 1 refused, 2 undone or an older library, 3
     # partial; off: 0, 1, 3; auto: 0 reconciled and the timer installed, 1
-    # refused, the status unreadable or the timer not installed, 2 and 3 as on
-    # and off; sync: 0 fresh, 1 refused, 2 failed or an older
-    # library, 3 stale or busy, 4 synced with the saved floor, which keeps
-    # addresses until --accept-floor-shrink, 5 refused because an off did not
-    # finish; status: 0).
+    # refused, the status unreadable, the timer not installed or the installed
+    # tool not the pin, 2 and 3 as on and off; sync: 0 fresh, 1 refused, 2
+    # failed or an older library, 3 stale or busy, 4 synced with the saved
+    # floor, which keeps addresses until --accept-floor-shrink, 5 refused
+    # because an off did not finish; status: 0).
     if [[ "$committee" == "true" ]]; then
         check_root
         fw_load_network || exit 1
