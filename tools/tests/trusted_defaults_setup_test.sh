@@ -53,6 +53,9 @@
 #   the bound      a published file past 64 KiB, or one with no end, is read 65537
 #                  bytes far at the merge and by the bootstrap map's installer, and
 #                  the copy is refused and removed;
+#   a signal       with main's traps, TERM while the merge's copies exist, or right
+#                  after the merged map is installed, leaves neither the copies nor
+#                  the merge's temp file;
 #   the budget     past 64 privileged peers the count is a warning, and every
 #                  entry is kept.
 #
@@ -71,7 +74,9 @@
 # into tn_chain_configs_dir) are stand-ins, with the setpriv, id and getent PATH stubs
 # of that test; tn_network_config_render is the library's own behind a wrapper that
 # logs its arguments, and mktemp the real one behind a wrapper that can swap the
-# bootstrap map's source first (SNM_GROW). The pins are stand-ins too: on mainnet tn_chain_config_pin,
+# bootstrap map's source first (SNM_GROW). With SNM_TRAPS the driver sets main's own
+# traps (its trap lines, from declare -f main), and SNM_KILL sends it TERM from the
+# check of the merge's copy or the write of the merged map. The pins are stand-ins too: on mainnet tn_chain_config_pin,
 # tn_bootstrap_servers_pin, tn_trusted_nodes_pin and tn_committee_peers_pin print
 # the sha256 of the file of that name under pins/mainnet (nothing when it is
 # absent), and tn_chain_configs_tag prints pins/mainnet/TAG; on testnet they are
@@ -165,17 +170,22 @@ SERVICE_USER=telcoin
 SERVICE_GROUP=telcoin
 exec 3>>"$SNM_DIR/events"
 tn_write_root_file() {
-    local how=file
+    local how=file rc=0
     if [ -p /dev/stdin ]; then how=pipe; fi
     printf '%s %s %s %s\n' "$1" "$2" "${3:-root}" "$how" >> "$SNM_DIR/rootw.log"
-    cat > "$1" && chmod "$2" "$1"
+    cat > "$1" && chmod "$2" "$1" || rc=$?
+    # as the real one leaves it: its own temp file was named there until the rename
+    TN_INFLIGHT_TMP=""
+    # SNM_KILL=write: the run gets TERM as the merged map is installed
+    if [ "${SNM_KILL:-}" = write ] && [ "$1" = "$CONFIG_DIR/trusted-nodes.yaml" ]; then kill -TERM $$; fi
+    return "$rc"
 }
 tn_node_has_flag() { return 0; }
 # the node's parse check: SNM_PARSE_ERR makes it refuse with that reason, as clap
-# words it; each call logs the temp file the run would remove on a signal
-# (TN_INFLIGHT_TMP) to inflight.log
+# words it; each call logs the merge's temp file, which the exit trap removes on a
+# signal (SETUP_MERGE_TMP), to inflight.log
 tn_node_parse_check() {
-    printf '%s\n' "${TN_INFLIGHT_TMP:-}" >> "$SNM_DIR/inflight.log"
+    printf '%s\n' "${SETUP_MERGE_TMP:-}" >> "$SNM_DIR/inflight.log"
     [ -z "${SNM_PARSE_ERR:-}" ] && return 0
     printf "error: invalid value '…' for '--bootstrap-peers <MAP>': %s\n" "$SNM_PARSE_ERR"
     return 1
@@ -211,6 +221,10 @@ tn_chain_config_extra_check() {
     real_extra_check "$@" || rc=$?
     if [ -n "${SNM_SWAP:-}" ] && [ "${3:-}" = "${SNM_SWAP%%:*}" ]; then
         cp "${SNM_SWAP#*:}" "$SNM_DIR/cc/${3}"
+    fi
+    # SNM_KILL=copies: the run gets TERM at the check of the merge's first copy
+    if [ "${SNM_KILL:-}" = copies ] && [ -n "${SETUP_MERGE_COPIES:-}" ] && [ "${1:-}" = "$SETUP_MERGE_COPIES" ]; then
+        kill -TERM $$
     fi
     return "$rc"
 }
@@ -265,9 +279,13 @@ tn_network_config_render() {
     real_render "$@"
 }
 vars() {
-    printf 'ADMISSION_MODE=%s\nTRUSTED_NODES_SRC=%s\nBOOTSTRAP_PEERS_SRC=%s\nNODE_EXTRA_FLAGS=%s\nSETUP_TRUSTED_MAP=%s\nTN_INFLIGHT_TMP=%s\n' \
-        "$ADMISSION_MODE" "$TRUSTED_NODES_SRC" "$BOOTSTRAP_PEERS_SRC" "$NODE_EXTRA_FLAGS" "${SETUP_TRUSTED_MAP:-}" "${TN_INFLIGHT_TMP:-}" > "$SNM_DIR/vars"
+    printf 'ADMISSION_MODE=%s\nTRUSTED_NODES_SRC=%s\nBOOTSTRAP_PEERS_SRC=%s\nNODE_EXTRA_FLAGS=%s\nSETUP_TRUSTED_MAP=%s\nTN_INFLIGHT_TMP=%s\nSETUP_MERGE_TMP=%s\n' \
+        "$ADMISSION_MODE" "$TRUSTED_NODES_SRC" "$BOOTSTRAP_PEERS_SRC" "$NODE_EXTRA_FLAGS" "${SETUP_TRUSTED_MAP:-}" "${TN_INFLIGHT_TMP:-}" "${SETUP_MERGE_TMP:-}" > "$SNM_DIR/vars"
 }
+# SNM_TRAPS: the EXIT trap (json_on_exit) and the signal traps, as main sets them
+if [ -n "${SNM_TRAPS:-}" ]; then
+    eval "$(declare -f main | grep -E '^ *(TN_EXIT_TRAP_OWNED=|trap )')"
+fi
 install_run() {
     init_node_extra_flags
     prepare_node_extra_flags
@@ -493,10 +511,10 @@ check "genesis: the bootstrap map is committee_peers.yaml already: no hint to pa
 # the merged map's temp file is the one a signal would remove while the release
 # reads it, and nothing is left of it afterwards
 INF="$(logf "$T/inflight.log")"
-check "genesis: during the release's check of the merged map, its temp file is the in-flight one" yes \
+check "genesis: during the release's check of the merged map, its temp file is the one the exit trap removes" yes \
     "$(if [[ "$INF" == "${CFG}/trusted-nodes.yaml."?????? ]]; then echo yes; else echo "no: ${INF}"; fi)"
-check "genesis: afterwards no in-flight temp file, and none left beside the map" "|0" \
-    "$(var TN_INFLIGHT_TMP)|$(leftovers)"
+check "genesis: afterwards no in-flight or merge temp file, and none left beside the map" "||0" \
+    "$(var TN_INFLIGHT_TMP)|$(var SETUP_MERGE_TMP)|$(leftovers)"
 
 # -----------------------------------------------------------------------------
 # observer: a closed mainnet node that is not in the genesis committee
@@ -952,6 +970,46 @@ check "bound: bootstrap_servers.yaml made a link to 1 GiB after the installer's 
     "$RC $(has "$OUT" "--bootstrap-peers: the copy of ${CC}/bootstrap_servers.yaml failed its check: ${CFG}/bootstrap-peers.yaml.") $(has "$OUT" " is 65537 bytes; a peers map may have at most 65536 (64 KiB).")"
 check "bound: the installer's temp file is gone; no bootstrap map installed, nothing rendered" "0 no|" \
     "$(leftovers) $(exists "$CFG/bootstrap-peers.yaml")|$(logf "$T/render.log")"
+
+# -----------------------------------------------------------------------------
+# a signal: with main's traps (SNM_TRAPS), TERM while the merge's copies exist
+# (SNM_KILL=copies) or right after the merged map is installed (SNM_KILL=write),
+# when tn_write_root_file has left TN_INFLIGHT_TMP empty and the merge's temp file
+# is still there; the exit trap removes both, and changes nothing when there is
+# nothing to remove
+# -----------------------------------------------------------------------------
+# unleft -- remove what an earlier case left beside the maps, so that each case
+# counts only its own
+unleft() { rm -rf "$CFG"/trusted-nodes.yaml.* "$CFG"/trusted-nodes.published.* "$CFG"/bootstrap-peers.yaml.*; }
+reset
+unleft
+ni_observer
+SNM_MODE=closed SNM_TRAPS=1 SNM_KILL=copies drv install
+check "signal: TERM at the check of the merge's copy: rc 143, no copies directory left" "143 0" "$RC $(leftovers)"
+reset
+unleft
+ni_observer
+SNM_MODE=closed SNM_TRAPS=1 SNM_KILL=write drv install
+check "signal: TERM as the merged map is installed: rc 143, the map in place, no temp file left beside it" "143 yes 0" \
+    "$RC $(exists "$CFG/trusted-nodes.yaml") $(leftovers)"
+reset
+unleft
+ni_observer
+SNM_MODE=closed drv install
+NOTRAP_OUT="$OUT"
+reset
+unleft
+ni_observer
+SNM_MODE=closed SNM_TRAPS=1 drv install
+check "signal: no signal: with main's traps the run completes as without, the same output, nothing left" "0 same 0" \
+    "$RC $(if [[ "$OUT" == "$NOTRAP_OUT" ]]; then echo same; else echo differ; fi) $(leftovers)"
+reset
+unleft
+ni_observer
+rm -f "$CC/trusted_nodes.yaml"
+SNM_MODE=closed SNM_TRAPS=1 drv install
+check "signal: a refusal in the merge with main's traps: rc 1, nothing left, no message from the exit trap" "1 0 no" \
+    "$RC $(leftovers) $(has "$OUT" "rm: ")"
 
 # -----------------------------------------------------------------------------
 # the budget: past 64 privileged peers the count is a warning

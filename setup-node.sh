@@ -346,6 +346,10 @@ SETUP_DEFAULT_PEERS=""
 # The root-only directory that holds setup_trusted_nodes_merge's copies of the pinned
 # trusted_nodes.yaml and bootstrap_servers.yaml while it runs ('' otherwise).
 SETUP_MERGE_COPIES=""
+# The temp file beside CONFIG_DIR/trusted-nodes.yaml that setup_trusted_nodes_merge
+# merges the map into, while it exists ('' otherwise). Not TN_INFLIGHT_TMP, which
+# tn_write_root_file takes for its own temp file while it installs the map.
+SETUP_MERGE_TMP=""
 NODE_EXTRA_FLAGS=""
 NODE_EXTRA_FLAGS_SPEC=""    # the runner spec prepare_node_extra_flags last checked
 NODE_FLAG_WARNINGS=()       # notes on the node flags, printed by node_flag_warnings
@@ -3586,7 +3590,8 @@ setup_merge_copies_rm() {
 # published file is copied into a directory only root can write (SETUP_MERGE_COPIES,
 # removed once the merge has run), its pin is checked on the copy, and the merge reads
 # the copy; the messages name the file the copy came from. The temp file the map is
-# merged into is TN_INFLIGHT_TMP while it exists, so a signal does not leave it behind.
+# merged into is SETUP_MERGE_TMP while it exists, and json_on_exit removes it and the
+# copies, so a signal does not leave them behind.
 # The bootstrap peers map is compared too when it is the pinned committee_peers.yaml (a
 # genesis validator's), never merged. A contradiction the node would refuse at start
 # stops setup here, before network-config is written. An open or grace install, and a
@@ -3646,8 +3651,9 @@ setup_trusted_nodes_merge() {
         for f in "$mine" "$published" "$servers"; do
             [[ "$f" == none ]] || merged_from="${merged_from:+${merged_from}, }${f}"
         done
-        tmp="$(mktemp "${dest}.XXXXXX" 2>/dev/null)" || { setup_merge_copies_rm; setup_fail "Could not create a temp file next to ${dest}."; }
-        TN_INFLIGHT_TMP="$tmp"
+        SETUP_MERGE_TMP="$(mktemp "${dest}.XXXXXX" 2>/dev/null)" \
+            || { SETUP_MERGE_TMP=""; setup_merge_copies_rm; setup_fail "Could not create a temp file next to ${dest}."; }
+        tmp="$SETUP_MERGE_TMP"
         out="$(tn_trusted_nodes_merge "$tmp" "$DATA_DIR" "$mine" "$pub_in" "$srv_in" "$peers" setup_merge_progress)" || rc=$?
         out="$(setup_merge_named "$out")"
         setup_merge_copies_rm
@@ -3662,7 +3668,7 @@ setup_trusted_nodes_merge() {
     # taken for empty, whatever the count: the checks below judge it.
     if [[ -z "$tmp" || ! -s "$tmp" ]]; then
         [[ -z "$tmp" ]] || rm -f -- "$tmp"
-        TN_INFLIGHT_TMP=""
+        SETUP_MERGE_TMP=""
         if [[ -e "$dest" || -L "$dest" ]]; then
             rm -f -- "$dest" || setup_fail "Could not remove ${dest}."
             print_ok "Trusted nodes: none; ${dest} removed"
@@ -3687,8 +3693,8 @@ setup_trusted_nodes_merge() {
             *) setup_warn "Could not check the trusted nodes map merged from ${merged_from} with $(node_release_label) (${msg}); installing it unchecked." ;;
         esac
         # The same bytes are not written again, so a re-run with nothing new leaves
-        # the file as it was. (tn_write_root_file takes TN_INFLIGHT_TMP for its own
-        # temp file and clears it; the merge's is removed on the next line.)
+        # the file as it was. (tn_write_root_file names its own temp file in
+        # TN_INFLIGHT_TMP; the merge's stays SETUP_MERGE_TMP until the next line.)
         if ! cmp -s "$tmp" "$dest"; then
             if ! tn_write_root_file "$dest" 0644 < "$tmp"; then
                 rm -f -- "$tmp"
@@ -3696,7 +3702,7 @@ setup_trusted_nodes_merge() {
             fi
         fi
         rm -f -- "$tmp"
-        TN_INFLIGHT_TMP=""
+        SETUP_MERGE_TMP=""
         SETUP_TRUSTED_MAP="$dest"
         SETUP_TRUSTED_COUNTS="${o} ${p} ${b}"
         [[ "$mine" == none ]] || list="${o} from ${mine}"
@@ -4548,8 +4554,10 @@ run_streamed() {
     "$@"
 }
 
-# The EXIT trap, installed by main before it parses anything. It releases the update
-# lock when this run still holds it (both modes). In --json mode it then sends
+# The EXIT trap, installed by main before it parses anything. It removes the temp files
+# and directories this run has not removed yet (tn_remove_inflight_tmp, and those of
+# setup_trusted_nodes_merge) and releases the update lock when this run still holds it
+# (both modes). In --json mode it then sends
 # {"event":"done","ok":false,...} when the run is ending without its done event, with
 # the last error event's message, or a pointer to stderr when there was none.
 json_on_exit() {
@@ -4557,6 +4565,10 @@ json_on_exit() {
     # The cleanup must finish: no second signal interrupts it.
     trap '' TERM INT HUP
     tn_remove_inflight_tmp
+    # What setup_trusted_nodes_merge has made and not removed yet: its copies of the
+    # published files and the temp file it merges the map into.
+    setup_merge_copies_rm 2>/dev/null || true
+    [[ -z "$SETUP_MERGE_TMP" ]] || rm -f -- "$SETUP_MERGE_TMP" 2>/dev/null || true
     setup_release_lock
     if json_mode && [[ "$JSON_DONE_EMITTED" != "true" ]]; then
         if [[ -n "$SETUP_SIGNAL" ]]; then
