@@ -1965,17 +1965,19 @@ edit_admission_follow_peers() {
 # node in mode closed with the trusted nodes map TRUSTED (a path, or none), as
 # setup-node gives them after its merge: the number of privileged peers when it is
 # past the node's reserve (tn_privileged_peers_check: an ordinary line, a warning
-# past the connections a swarm holds), and on mainnet, with no trusted node at all,
-# the warning that the node then admits only the committees and the bootstrap peers
-# while mainnet validators are expected to trust the published nodes. Always rc 0.
+# past the connections a swarm holds, and a warning with the reason when the count
+# cannot be made), and on mainnet, with no trusted node at all, the warning that
+# the node then admits only the committees and the bootstrap peers while mainnet
+# validators are expected to trust the published nodes. Always rc 0.
 edit_admission_closed_warn() {
     local dd msg rc=0
     [[ "$1" == closed ]] || return 0
     dd="$(detect_data_dir 2>/dev/null)" || dd=""
     msg="$(tn_privileged_peers_check "${dd%/}" "$2")" || rc=$?
+    # rc 2: past the connections a swarm holds; rc 4: the count could not be made
     case "$rc" in
         0) ;;
-        2) edit_warn "$msg" ;;
+        2|4) edit_warn "$msg" ;;
         *) edit_log "$msg" ;;
     esac
     [[ "$2" == none ]] || return 0

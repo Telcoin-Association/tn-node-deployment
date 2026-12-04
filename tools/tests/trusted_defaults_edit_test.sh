@@ -49,7 +49,10 @@
 #                  map in TRUSTED_NODES_FILE's file and another copy is refused,
 #                  naming both, until trusted_nodes names the copy again;
 #   the budget     past 64 privileged peers the count is a warning, and every
-#                  entry is kept.
+#                  entry is kept;
+#   no count       a count that cannot be made (a genesis committee.yaml that
+#                  names no validator, a node-info.yaml without bls_public_key)
+#                  is a warning with its reason, and the edit goes on.
 #
 #   bash tools/tests/trusted_defaults_edit_test.sh
 #   docker run --rm -v "$PWD:/w" -w /w bash:3.2 bash tools/tests/run.sh tools/tests/trusted_defaults_edit_test.sh
@@ -828,5 +831,29 @@ drv set "trusted_nodes=$T/in/hubs-50.yaml"
 check "budget: 50 hubs of the operator's and the 17 defaults: installed, every entry kept" "0 67 67" \
     "$RC $(nkeys "$DEST") $(nc_keys trusted_nodes | wc -l | tr -d ' ')"
 check_has "budget: 77 privileged peers is a warning" "  [WARN] $(priv_over 77 10 67 0)" "$OUT"
+
+# -----------------------------------------------------------------------------
+# no count: a count that cannot be made is a warning, and the edit goes on
+# -----------------------------------------------------------------------------
+# the data dir's genesis committee.yaml names no validator
+reset ADMISSION_MODE=open "TRUSTED_NODES_LOCAL_FILE=" "TRUSTED_NODES_FILE="
+printf -- '---\nauthorities: {}\n' > "$DD/genesis/committee.yaml"
+drv set admission=closed
+check "no count: admission=closed with a genesis committee.yaml that names no validator: rc 0, mode Closed, the defaults merged" \
+    "0 Closed ${DEFAULTS}" "$RC $(nc_mode) $(map_keys "$DEST")"
+check_has "no count: the reason is a warning" \
+    "  [WARN] cannot count the privileged peers: ${DD}/genesis/committee.yaml names no validator under authorities" "$OUT"
+check "no count: and not an ordinary line" no "$(has "$OUT" "  ->  cannot count the privileged peers")"
+# node-info.yaml has no bls_public_key; with no trusted node, since the merge of
+# any map reads that key first and refuses
+reset ADMISSION_MODE=closed "TRUSTED_NODES_LOCAL_FILE=" "TRUSTED_NODES_FILE="
+grep -v '^bls_public_key:' "$DD/node-info.yaml" > "$T/ni.tmp"
+cat "$T/ni.tmp" > "$DD/node-info.yaml"
+drv set trusted_nodes=none
+check "no count: trusted_nodes=none with no bls_public_key in node-info.yaml: rc 0, no map, mode Closed" "0 no Closed" \
+    "$RC $(exists "$DEST") $(nc_mode)"
+check_has "no count: no BLS key: the reason is a warning" \
+    "  [WARN] cannot count the privileged peers: cannot read this node's BLS key from ${DD}/node-info.yaml" "$OUT"
+check "no count: no BLS key: and not an ordinary line" no "$(has "$OUT" "  ->  cannot count the privileged peers")"
 
 finish
