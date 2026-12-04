@@ -7,6 +7,17 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### Automatic encrypted key backups, December 2026 -- setup-backup 1.0.0, lib/backup 1.0.0, lib/tn-key-backup 1.0.0, update-scripts 2.2.3
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `setup-backup.sh` backs up a
+validator's or observer's `node-keys/` and `node-info.yaml`, or a worker gateway's directory and
+Caddy data, when they change and once a day. It encrypts them on the host with age to public
+recipients the operator chooses, with no default recipients, and uploads only the ciphertext with
+rclone and the host's own identity to S3, Google Cloud Storage, Azure Blob Storage or any rclone
+remote, skipping every read, list and head request. age v1.4.0 and rclone v1.76.0 are pinned by
+sha256 in `lib/backup.sh`. `setup-backup.sh detect` reports the cloud and the identity; the
+destination is always given. The guide is [docs/key-backup.md](docs/key-backup.md).
+
 ### Early-exit pipelines no longer fail under pipefail, December 2026 -- check-node 2.3.1, lib/common 2.2.13
 `check-node.sh` and `lib/common.sh` no longer pipe a `printf`, an `echo` or `docker image inspect`
 into `grep -q` or into an `awk` that exits on its first match. Both scripts run with
