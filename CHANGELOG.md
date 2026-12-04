@@ -7,6 +7,14 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### tools/pin-p2p-allow.sh, December 2026 -- a maintainer helper moves the tn-p2p-allow-sync pin to a verified release
+Not in a script release yet; see
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `bash tools/pin-p2p-allow.sh TAG`
+checks that the `tn-p2p-allow-sync` release is published with a green `verify-release` run,
+verifies its signed `SHA256SUMS` against `lib/release-keys`, writes `TN_P2P_ALLOW_VERSION` and
+`TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh`, and prints the `chore(lib)` commit message;
+`--check` verifies the pin held. Maintainer tooling under `tools/`, which no host installs (#110).
+
 ### Automatic encrypted key backups, December 2026 -- setup-backup 1.0.0, lib/backup 1.0.0, lib/tn-key-backup 1.0.0, update-scripts 2.2.3
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `setup-backup.sh` backs up a
