@@ -67,13 +67,12 @@ has() { case "$1" in *"$2"*) echo yes ;; *) echo no ;; esac; }
 # ---- the stand-ins --------------------------------------------------------------------
 # git: argv to git.argv; fetch and rev-parse succeed; cat-file blob REF:PATH prints
 # BS_BLOBS/<name> for chain-configs/testnet/<name>, or fails as git does; ls-tree
-# prints its path when BS_BLOBS holds the name.
+# prints every path after -- whose name BS_BLOBS holds (the library lists all the
+# unpinned optional files in one call).
 cat > "$T/bin/git" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "$BS_REC/git.argv"
 if [ "$1" = -C ]; then shift 2; fi
-last=""
-for a in "$@"; do last="$a"; done
 case "$1" in
     cat-file)
         p="${3#*:}"
@@ -83,7 +82,11 @@ case "$1" in
         exit 128
         ;;
     ls-tree)
-        if [ -f "$BS_BLOBS/${last##*/}" ]; then printf '%s\n' "$last"; fi
+        paths=0
+        for a in "$@"; do
+            if [ "$paths" = 1 ] && [ -f "$BS_BLOBS/${a##*/}" ]; then printf '%s\n' "$a"; fi
+            if [ "$a" = -- ]; then paths=1; fi
+        done
         ;;
 esac
 exit 0
@@ -230,7 +233,8 @@ check "pin: the mainnet pin is one sha256 (v1.0.0)" yes \
     "$([[ ${#MAINNET_BOOTSTRAP_SERVERS_SHA256} == 64 && "$MAINNET_BOOTSTRAP_SERVERS_SHA256" != *[!0-9a-f]* ]] && echo yes || echo no)"
 check "files: testnet, nothing pinned: the three" "genesis.yaml committee.yaml parameters.yaml" \
     "$(_tn_chain_configs_files testnet | tr '\n' ' ' | sed 's/ $//')"
-check "files: mainnet, pinned at v1.0.0: four" "genesis.yaml committee.yaml parameters.yaml bootstrap_servers.yaml" \
+check "files: mainnet, pinned at v1.0.0: six" \
+    "genesis.yaml committee.yaml parameters.yaml bootstrap_servers.yaml trusted_nodes.yaml committee_peers.yaml" \
     "$(_tn_chain_configs_files mainnet | tr '\n' ' ' | sed 's/ $//')"
 mkdir -p "$T/junk"
 printf 'not the servers\n' > "$T/junk/bootstrap_servers.yaml"
@@ -316,16 +320,21 @@ tn_bootstrap_servers_pin() {
 }
 check "files: testnet with a pin: four" "genesis.yaml committee.yaml parameters.yaml bootstrap_servers.yaml" \
     "$(_tn_chain_configs_files testnet | tr '\n' ' ' | sed 's/ $//')"
-check "files: mainnet stays three" "genesis.yaml committee.yaml parameters.yaml" \
+# Mainnet's trusted_nodes.yaml and committee_peers.yaml pins (v1.0.0) are the real ones.
+check "files: mainnet with no servers pin: no bootstrap_servers.yaml" \
+    "genesis.yaml committee.yaml parameters.yaml trusted_nodes.yaml committee_peers.yaml" \
     "$(_tn_chain_configs_files mainnet | tr '\n' ' ' | sed 's/ $//')"
 BS_PIN_MAINNET="$BS_SHA"
-check "files: mainnet with a pin: four" "genesis.yaml committee.yaml parameters.yaml bootstrap_servers.yaml" \
+check "files: mainnet with a servers pin: six" \
+    "genesis.yaml committee.yaml parameters.yaml bootstrap_servers.yaml trusted_nodes.yaml committee_peers.yaml" \
     "$(_tn_chain_configs_files mainnet | tr '\n' ' ' | sed 's/ $//')"
 BS_PIN_MAINNET=""
 
+# trusted_nodes.yaml and committee_peers.yaml stay unpinned, so each fetch still
+# lists them once (ls-tree).
 reset; blobs "$T/in/bs.yaml"
 ft
-check "pin, the tag carries the file: rc 0, read with the three" "0|fetch rev-parse cat-file cat-file cat-file cat-file" "$FT_RC|$(verbs)"
+check "pin, the tag carries the file: rc 0, read with the three, the unpinned files listed" "0|fetch rev-parse cat-file cat-file cat-file cat-file ls-tree" "$FT_RC|$(verbs)"
 check "pin: four files installed" "bootstrap_servers.yaml committee.yaml genesis.yaml parameters.yaml" "$(listing "$D")"
 check "pin: the file installed byte for byte, root 0644" "yes ${D}/bootstrap_servers.yaml 0644" \
     "$(cmp -s "$T/in/bs.yaml" "$D/bootstrap_servers.yaml" && echo yes || echo no) $(grep bootstrap_servers "$REC/rootw")"
@@ -334,7 +343,7 @@ ft
 check "pin, all four in place: rc 0, no git" "0|" "$FT_RC|$(verbs)"
 rm -f "$D/bootstrap_servers.yaml"; : > "$REC/git.argv"; : > "$REC/pf"
 ft
-check "pin, the three in place without the file: fetched again" "0|fetch rev-parse cat-file cat-file cat-file cat-file|yes" \
+check "pin, the three in place without the file: fetched again" "0|fetch rev-parse cat-file cat-file cat-file cat-file ls-tree|yes" \
     "$FT_RC|$(verbs)|$(cmp -s "$T/in/bs.yaml" "$D/bootstrap_servers.yaml" && echo yes || echo no)"
 reset; blobs "$T/in/bs-other.yaml"
 ft

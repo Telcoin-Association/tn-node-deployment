@@ -352,10 +352,13 @@ UNPIN=0
 check_rc "from_tag: devnet has no tag" 1 "$(ft "$SRC" devnet)"
 check "from_tag: no tag, no git" "" "$(argv)"
 # Mainnet at v1.0.0: that tag is fetched, and the testnet files the stand-in serves
-# for it (with a bootstrap_servers.yaml, which mainnet pins too) are refused.
+# for it (with a bootstrap_servers.yaml, a trusted_nodes.yaml and a
+# committee_peers.yaml, which mainnet pins too) are refused.
 mkdir -p "$T/mnblobs"
 cp "$FX"/*.yaml "$T/mnblobs/"
 printf 'bootstrap_servers: {}\n' > "$T/mnblobs/bootstrap_servers.yaml"
+printf '{}\n' > "$T/mnblobs/trusted_nodes.yaml"
+printf '{}\n' > "$T/mnblobs/committee_peers.yaml"
 fresh; GIT_REFS="refs/tn-remote-tags/v1.0.0"; GIT_BLOBS="$T/mnblobs"
 check_rc "from_tag: mainnet at v1.0.0, the testnet files refused" 1 "$(ft "$SRC" mainnet)"
 check "from_tag: mainnet at v1.0.0, says they do not match" yes \

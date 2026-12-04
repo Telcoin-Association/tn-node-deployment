@@ -7,6 +7,82 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### Default trusted nodes and the genesis validators' peer map on closed installs, December 2026 -- setup-node 2.1.9, edit-config 2.2.5, lib/common 2.2.14
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md).
+`trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files of a
+network's pinned chain configs, under `TESTNET_TRUSTED_NODES_SHA256`,
+`MAINNET_TRUSTED_NODES_SHA256`, `TESTNET_COMMITTEE_PEERS_SHA256` and
+`MAINNET_COMMITTEE_PEERS_SHA256` in `lib/common.sh`: a pinned file is fetched from the chain-config
+tag, checked against its pin and installed in `/etc/telcoin/chain-configs/<network>/`, a tag that
+carries one of the three with no pin for it is refused with nothing installed, and
+`ui/test_mainnet_flag.py` requires both mainnet pins while `TN_MAINNET_ENABLED` is 1. The mainnet
+pins are the sha256 of `chain-configs/mainnet/trusted_nodes.yaml` and
+`chain-configs/mainnet/committee_peers.yaml` at `v1.0.0`, so a mainnet install or refresh fetches
+six files; the testnet pins are empty, as `v0.16.0-adiri` carries neither file. On a closed install
+whose network pins `trusted_nodes.yaml` or `bootstrap_servers.yaml`, setup and edit-config write as
+`trusted_nodes` the operator's entries, then the entries of the pinned `trusted_nodes.yaml`, then
+those of the pinned `bootstrap_servers.yaml`, each BLS key once with the entry of the first file
+that names it and each published file checked against its pin first (setup checks them before it
+copies the chain configs). This node's own key is left out, a published entry that lists more
+workers than the node runs keeps the ones it runs, one that lists fewer is left out with a warning,
+and maps that give one key two network keys, one network key two keys, or another key one of this
+node's network keys stop the run, since the node would refuse them at start (`scripts-v2.3.0`
+leaves a network key of this node or of another entry to that refusal): setup writes neither the
+merged map nor `network-config` and does not start or restart the node, and edit-config puts back
+every file the edit wrote. The merged map is checked as the operator's is, by its size, its
+shape and the release that runs the node, and installed as `/etc/telcoin/trusted-nodes.yaml`;
+`TRUSTED_NODES_FILE` names it, or is empty when nothing goes in. The operator's map is kept apart as
+`/etc/telcoin/trusted-nodes.local.yaml` (`TRUSTED_NODES_LOCAL_FILE`), so a setup re-run, the
+`admission` and `trusted_nodes` edits, a `bootstrap_peers` edit with a mode recorded and, on a
+network that pins a published trusted file, the chain-config refresh (menu 13) merge again from it
+and the current pins; on a host set up by an older release, the map `TRUSTED_NODES_FILE` named is
+taken as that copy once. `--trusted-nodes default` and `--set trusted_nodes=default` keep the
+published nodes alone and need an admission mode, and `none` trusts no node, the published ones
+included, needs no mode and is recorded as `TRUSTED_NODES_LOCAL_FILE=none`, which later runs keep;
+edit-config's menu 12 takes a path, `default` or `none`. A genesis validator of a closed install,
+whose BLS key is under `authorities` of the pinned `committee.yaml`, takes the pinned
+`committee_peers.yaml` as its bootstrap peers map when no `--bootstrap-peers` is given, so it dials
+the other validators at start, and the map is written as `committee_peers` when it passes the
+committee check; a genesis validator with another bootstrap map is told how to take the published
+one, and edit-config never changes the map on its own. Every other node keeps
+`bootstrap_servers.yaml`, and when that is its map an ordinary line says that `committee_peers` is
+not written, in place of the warning that the map lacks the genesis validators. A closed install
+prints the number of privileged peers per swarm past the 25 the node's connection reserve is sized
+for, as a warning past 64, and a count that cannot be made is a warning too; nothing is dropped
+for the count. The mainnet warning for a closed
+install with no trusted node comes after the merge and names `--trusted-nodes default`, so a
+`--json` keygen no longer prints it. Open and grace installs, and a network that pins neither
+published file (testnet), get the operator's map alone as before. An operator may now see these
+refusals and warnings: `<tag> carries chain-configs/<network>/<file>, but these scripts pin no
+sha256 for it; nothing was installed.`; `Trusted nodes: <key>… has network key <a>… for its primary
+in <file1> and <b>… in <file2>; the node refuses to start with both. ...`, and the same for one
+network key under two keys or this node's own network key; the warning `Trusted nodes: <key>… of
+<file> runs <M> worker(s) and this node runs <N>; the node refuses a trusted entry without every
+worker id it runs, so this entry is left out.`; from setup `The <network> chain configs at <tag>
+publish <file>, whose nodes a closed install trusts, and <dir> has no pinned copy of it (see above).
+...` and, on a closed genesis validator, `The <network> chain configs at <tag> publish the genesis
+validators' peer map in committee_peers.yaml, and <dir> has no pinned copy of it (see above). ...`;
+from edit-config `the pinned <file> is missing or changed in <dir>; run menu 13 (Refresh Chain
+Configs) first`, and from menu 13 `The trusted nodes map was not merged again (see above). Chain
+configs unchanged.`; the warning `<P> privileged peers on each swarm: ... At two connections each
+that is more than the 128 connections a swarm holds, so the node cannot keep all of them connected
+at once. ...`; from setup and edit-config the warning `cannot count the privileged peers: <reason>`;
+and on mainnet the warning `Admission closed with no trusted nodes: ... Mainnet
+validators are expected to trust the published trusted nodes and bootstrap servers: run with
+--trusted-nodes default, or --trusted-nodes <hubs>.`, which edit-config words with `--set
+trusted_nodes=default`. On mainnet the merge and the genesis validators' peer map are in effect: a
+closed install trusts the 17 published nodes of `v1.0.0`, 7 trusted nodes and 10 bootstrap servers,
+and a genesis validator dials the other genesis validators (this repository's #105 and #106).
+`scripts-v2.3.0` pins neither of the two files, so a closed mainnet install by it trusts no node
+unless the operator passed `--trusted-nodes`, takes the bootstrap servers as its bootstrap peers map
+when no `--bootstrap-peers` was given, and writes no `committee_peers`. Once such a host takes these
+scripts, its next setup run or menu 13, which fetch the two files, merges the published nodes in and
+keeps the bootstrap peers map it recorded (a closed edit that merges before that is refused and
+names menu 13), a map its operator passed with `--trusted-nodes` is read back once as the operator's
+copy, so its entries come first, and a genesis validator there is told how to take
+`committee_peers.yaml`.
+
 ### Automatic encrypted key backups, December 2026 -- setup-backup 1.0.0, lib/backup 1.0.0, lib/tn-key-backup 1.0.0, update-scripts 2.2.3
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `setup-backup.sh` backs up a
