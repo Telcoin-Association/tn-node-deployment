@@ -49,7 +49,8 @@ sudo -iu ${login_user}
 #    from the telcoin-network releases page (OPERATOR.md 7.1).
 %{ endif ~}
 %{ endif ~}
-#    Type the passphrase only at the prompt "Key passphrase (not shown):".
+#    Type the passphrase only at the prompts "Key passphrase (not shown):"
+#    and "Key passphrase again (not shown):".
 #    If nothing happens after you paste this step, press Enter.
 [ -n "$BASH_VERSION" ] || { echo 'Not bash: type nothing more. Reconnect, run ${switch ? "sudo -iu ${login_user}" : "bash"}, then this step.' >&2; exit 1; }
 %{ if mainnet ~}
@@ -63,7 +64,7 @@ ARGS=(--network testnet --install-method release --release-tag ${release_tag != 
   --listener-primary /ip4/${vpriv}/udp/49590/quic-v1
   --listener-worker  /ip4/${vpriv}/udp/49594/quic-v1
   --admission closed --trusted-nodes ${hubs}${allow_no_tpm ? " --allow-no-tpm" : ""})
-( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; trap - TSTP; echo; printf '%s\n' "$PASS" | sudo bash ${dir}/setup-node.sh --json --phase=keygen --passphrase-stdin "$${ARGS[@]}" )
+( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; echo; IFS= read -rsp 'Key passphrase again (not shown): ' PASS2; trap - TSTP; echo; [ -n "$PASS" ] || { echo 'The passphrase is empty: nothing ran. Paste this step again.' >&2; exit 1; }; [ "$PASS" = "$PASS2" ] || { echo 'The two passphrases differ: nothing ran. Paste this step again.' >&2; exit 1; }; printf '%s\n' "$PASS" | sudo bash ${dir}/setup-node.sh --json --phase=keygen --passphrase-stdin "$${ARGS[@]}" )
 %{ if mainnet ~}
 #
 # ==== At launch ====

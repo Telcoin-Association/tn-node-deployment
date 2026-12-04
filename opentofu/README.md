@@ -98,8 +98,9 @@ A validator set up from an earlier `next_steps`, which printed the firewall step
 
 The key-generation step first checks that it runs in bash.
 In any other shell, such as the `sh` that Session Manager opens, it prints `Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.` and ends the session, before anything asks for the passphrase; on Azure the message says `run bash` instead.
-In bash, it shows the prompt `Key passphrase (not shown):`, reads the passphrase without showing it, and runs key generation.
-Type the passphrase only at that prompt: a pasted step can wait for Enter, and anything typed before that Enter lands on the command line, where it is shown.
+In bash, it shows the prompt `Key passphrase (not shown):`, then `Key passphrase again (not shown):`, reads the passphrase at each without showing it, and runs key generation only when the two are the same.
+An empty passphrase or two that differ end the step with one line (`The passphrase is empty: ...` or `The two passphrases differ: nothing ran. Paste this step again.`) before key generation starts.
+Type the passphrase only at those prompts: a pasted step can wait for Enter, and anything typed before that Enter lands on the command line, where it is shown.
 If nothing happens after you paste the step, press Enter.
 Back up `node-keys/` and `node-info.yaml` offline right after it, as [Back up the keys](#back-up-the-keys) says.
 Without `trusted_nodes_file`, copy the hubs map to `/etc/telcoin-first-boot/trusted-nodes.yaml` on the host (root-owned, mode 0644, at most 64 KiB) before key generation.

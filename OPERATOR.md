@@ -937,9 +937,16 @@ ARGS=(--network mainnet --install-method existing --binary-path /usr/local/bin/t
   --listener-primary /ip4/10.0.0.5/udp/49590/quic-v1
   --listener-worker  /ip4/10.0.0.5/udp/49594/quic-v1)
 read -rs PASS
-printf '%s\n' "$PASS" | sudo bash ~/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin "${ARGS[@]}"
-unset PASS
+read -rs PASS2
+if [ "$PASS" = "$PASS2" ]; then
+  printf '%s\n' "$PASS" | sudo bash ~/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin "${ARGS[@]}"
+else
+  echo 'The two passphrases differ: nothing ran.' >&2
+fi
+unset PASS PASS2
 ```
+
+Type the passphrase at each `read`; keygen runs only when the two are the same, so a typo cannot encrypt the key with a passphrase you do not know.
 
 A validator passes `--admission closed`, the mode mainnet validators run (section 2.9).
 On mainnet it is also what tells these scripts that the node is a validator, whose public RPC is its worker gateway (see the advertised RPC URL below); keygen records it as `ADMISSION_MODE=closed` in `.node-meta`, and finalize reads it back, so a finalize that does not repeat `--admission` still gets a validator's RPC texts and refusals from its first line (section 7.2).
@@ -1054,7 +1061,7 @@ On AWS and Google Cloud the node scripts belong to `ubuntu`, in `/home/ubuntu/te
 Run it first in every new session on such a host, also before the commands of sections 4.1 and 4.2, whose `~/telcoin-node-scripts` exists only for `ubuntu`.
 Paste one numbered step at a time.
 The key-generation step first ends a shell that is not bash, with `Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.` (on Azure, `run bash` in place of `run sudo -iu ubuntu`), before anything asks for the passphrase.
-In bash it asks at the prompt `Key passphrase (not shown):`, the only place to type the passphrase: if nothing happens after you paste the step, press Enter first, because a passphrase typed before that Enter is not hidden and lands on the command line.
+In bash it asks at the prompts `Key passphrase (not shown):` and `Key passphrase again (not shown):`, the only places to type the passphrase, and runs key generation only when the two are the same: if nothing happens after you paste the step, press Enter first, because a passphrase typed before that Enter is not hidden and lands on the command line.
 Section 2.5's `scp` does not reach these hosts by default; [Back up the keys](opentofu/README.md#back-up-the-keys) in the OpenTofu walkthrough has the copy for each cloud.
 None of this has been confirmed in a cloud yet: which user and shell each session gives, that `ssm-user` and an OS Login user can run `sudo -iu ubuntu` without a password, what Session Manager does with the rest of a paste after the guard has ended the shell, and the copy recipes.
 

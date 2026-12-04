@@ -93,13 +93,13 @@ run "testnet" {
   }
 
   assert {
-    condition     = strcontains(output.next_steps, "\n# 2. Generate the keys, then back up node-keys/ and node-info.yaml offline\n#    (OPERATOR.md 2.5). Replace vX.Y.Z-adiri with the current testnet release\n#    from the telcoin-network releases page (OPERATOR.md 7.1).\n#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    condition     = strcontains(output.next_steps, "\n# 2. Generate the keys, then back up node-keys/ and node-info.yaml offline\n#    (OPERATOR.md 2.5). Replace vX.Y.Z-adiri with the current testnet release\n#    from the telcoin-network releases page (OPERATOR.md 7.1).\n#    Type the passphrase only at the prompts \"Key passphrase (not shown):\"\n#    and \"Key passphrase again (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
     error_message = "The key generation step's comments end with two lines, once: type the passphrase only at its prompt, and press Enter if a paste does nothing."
   }
 
   assert {
-    condition     = strcontains(output.next_steps, "--trusted-nodes /etc/telcoin-first-boot/trusted-nodes.yaml)\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; trap - TSTP; echo; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n") && !strcontains(output.next_steps, "unset PASS") && length(split("read -rsp", output.next_steps)) == 2
-    error_message = "Key generation must end with one line, a subshell. It ignores Ctrl-Z while it drops input already pending and reads the passphrase with IFS= at a visible prompt. It then restores Ctrl-Z, prints a newline and pipes the passphrase to setup-node.sh. Nothing may follow the subshell, so PASS never exists in the operator's shell."
+    condition     = strcontains(output.next_steps, "--trusted-nodes /etc/telcoin-first-boot/trusted-nodes.yaml)\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; echo; IFS= read -rsp 'Key passphrase again (not shown): ' PASS2; trap - TSTP; echo; [ -n \"$PASS\" ] || { echo 'The passphrase is empty: nothing ran. Paste this step again.' >&2; exit 1; }; [ \"$PASS\" = \"$PASS2\" ] || { echo 'The two passphrases differ: nothing ran. Paste this step again.' >&2; exit 1; }; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n") && !strcontains(output.next_steps, "unset PASS") && length(split("read -rsp", output.next_steps)) == 3
+    error_message = "Key generation must end with one line, a subshell. It ignores Ctrl-Z while it drops input already pending and reads the passphrase twice with IFS=, each at its own visible prompt. It then restores Ctrl-Z and prints a newline. An empty passphrase or two that differ print one line on standard error and end the subshell with status 1 before setup-node.sh runs; else it pipes the passphrase to setup-node.sh. Nothing may follow the subshell, so PASS and PASS2 never exist in the operator's shell."
   }
 }
 
@@ -189,12 +189,12 @@ run "mainnet" {
   }
 
   assert {
-    condition     = strcontains(output.next_steps, "\n# 3. Generate the keys. Back up node-keys/ and node-info.yaml offline\n#    afterwards (OPERATOR.md 2.5) and send node-info.yaml as OPERATOR.md 2.12\n#    says, never node-keys/ or the passphrase.\n#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    condition     = strcontains(output.next_steps, "\n# 3. Generate the keys. Back up node-keys/ and node-info.yaml offline\n#    afterwards (OPERATOR.md 2.5) and send node-info.yaml as OPERATOR.md 2.12\n#    says, never node-keys/ or the passphrase.\n#    Type the passphrase only at the prompts \"Key passphrase (not shown):\"\n#    and \"Key passphrase again (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
     error_message = "On mainnet the key generation step's comments end with the same two lines, once."
   }
 
   assert {
-    condition     = strcontains(output.next_steps, ")\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; trap - TSTP; echo; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n")
+    condition     = strcontains(output.next_steps, ")\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; echo; IFS= read -rsp 'Key passphrase again (not shown): ' PASS2; trap - TSTP; echo; [ -n \"$PASS\" ] || { echo 'The passphrase is empty: nothing ran. Paste this step again.' >&2; exit 1; }; [ \"$PASS\" = \"$PASS2\" ] || { echo 'The two passphrases differ: nothing ran. Paste this step again.' >&2; exit 1; }; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n")
     error_message = "On mainnet key generation ends with the same one-line subshell as on testnet."
   }
 }
@@ -228,7 +228,7 @@ run "aws" {
   }
 
   assert {
-    condition     = strcontains(output.next_steps, "#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    condition     = strcontains(output.next_steps, "#    Type the passphrase only at the prompts \"Key passphrase (not shown):\"\n#    and \"Key passphrase again (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
     error_message = "On aws too, the key generation step's comments end with the two lines on the prompt and on pressing Enter."
   }
 }
@@ -300,12 +300,12 @@ run "azure" {
   }
 
   assert {
-    condition     = strcontains(output.next_steps, "#\n# Paste one numbered step at a time.\n#\n# 1. Generate the keys") && strcontains(output.next_steps, ")\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; trap - TSTP; echo; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n")
+    condition     = strcontains(output.next_steps, "#\n# Paste one numbered step at a time.\n#\n# 1. Generate the keys") && strcontains(output.next_steps, ")\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; echo; IFS= read -rsp 'Key passphrase again (not shown): ' PASS2; trap - TSTP; echo; [ -n \"$PASS\" ] || { echo 'The passphrase is empty: nothing ran. Paste this step again.' >&2; exit 1; }; [ \"$PASS\" = \"$PASS2\" ] || { echo 'The two passphrases differ: nothing ran. Paste this step again.' >&2; exit 1; }; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n")
     error_message = "On azure the header still ends with the paste rule, and key generation ends with the same one-line subshell."
   }
 
   assert {
-    condition     = strcontains(output.next_steps, "#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    condition     = strcontains(output.next_steps, "#    Type the passphrase only at the prompts \"Key passphrase (not shown):\"\n#    and \"Key passphrase again (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
     error_message = "On azure too, the key generation step's comments end with the two lines on the prompt and on pressing Enter."
   }
 }
@@ -427,12 +427,12 @@ run "no_gateway" {
   }
 
   assert {
-    condition     = strcontains(output.next_steps, "#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    condition     = strcontains(output.next_steps, "#    Type the passphrase only at the prompts \"Key passphrase (not shown):\"\n#    and \"Key passphrase again (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
     error_message = "With no gateway the key generation step's comments end with the same two lines, once."
   }
 
   assert {
-    condition     = strcontains(output.next_steps, ")\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; trap - TSTP; echo; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n")
+    condition     = strcontains(output.next_steps, ")\n( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; echo; IFS= read -rsp 'Key passphrase again (not shown): ' PASS2; trap - TSTP; echo; [ -n \"$PASS\" ] || { echo 'The passphrase is empty: nothing ran. Paste this step again.' >&2; exit 1; }; [ \"$PASS\" = \"$PASS2\" ] || { echo 'The two passphrases differ: nothing ran. Paste this step again.' >&2; exit 1; }; printf '%s\\n' \"$PASS\" | sudo bash /home/ubuntu/telcoin-node-scripts/setup-node.sh --json --phase=keygen --passphrase-stdin \"$${ARGS[@]}\" )\n#\n")
     error_message = "With no gateway key generation ends with the same one-line subshell."
   }
 }
@@ -479,7 +479,7 @@ run "release_tag_given" {
   }
 
   assert {
-    condition     = strcontains(output.next_steps, "\n# 2. Generate the keys, then back up node-keys/ and node-info.yaml offline\n#    (OPERATOR.md 2.5).\n#    Type the passphrase only at the prompt \"Key passphrase (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
+    condition     = strcontains(output.next_steps, "\n# 2. Generate the keys, then back up node-keys/ and node-info.yaml offline\n#    (OPERATOR.md 2.5).\n#    Type the passphrase only at the prompts \"Key passphrase (not shown):\"\n#    and \"Key passphrase again (not shown):\".\n#    If nothing happens after you paste this step, press Enter.\n[ -n \"$BASH_VERSION\" ]") && length(split("Type the passphrase only", output.next_steps)) == 2
     error_message = "With a release tag the key generation step's comments still end with the two lines on the prompt and on pressing Enter, once."
   }
 
