@@ -7,8 +7,12 @@ It covers the scripts in this repository, run on the node itself, plus the `cast
 The README is the reference; this is the path.
 When you need every option of a script, follow the links into the [README](README.md).
 
-<!-- release: remove this block when the release that CHANGELOG/scripts-v2.3.1.md describes is cut -->
+<!-- release: remove this block when the release that CHANGELOG/scripts-v2.4.0.md describes is cut -->
 > **Not in a script release yet.**
+> `setup-backup.sh` 1.0.0, `lib/backup.sh` 1.0.0, `lib/tn-key-backup.sh` 1.0.0 and `update-scripts.sh` 2.2.3 are on `main` only.
+> [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md) lists the changes.
+> On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today, there is no `setup-backup.sh`: back up the keys by hand as sections 2.5 and 4.12 describe.
+> Once you have it, [docs/key-backup.md](docs/key-backup.md) sets up automatic encrypted backups.
 > `tools/pin-p2p-allow.sh` is on `main` only. It is maintainer tooling: no host installs it, `update-scripts.sh` does not track `tools/`, and nothing this runbook tells an operator to run has changed.
 > [CHANGELOG/scripts-v2.3.1.md](CHANGELOG/scripts-v2.3.1.md) lists the change.
 

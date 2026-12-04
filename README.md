@@ -31,6 +31,7 @@ There is one node identity. Every node installs validator-capable and follows co
 | `setup-vpn.sh` | Opt-in WireGuard admin SSH for the Telcoin Association (testnet add-on) |
 | `setup-alerts.sh` | Opt-in private alerts on every network: a heartbeat from the node host to a monitor you own (Uptime Kuma push, healthchecks.io or a JSON webhook). See [Private alerts](#private-alerts-every-network) |
 | `setup-gateway.sh` | Opt-in worker gateway: a public JSON-RPC front for transaction submissions, in front of this node or of a validator on another host (library `lib/gateway.sh`). See [OPERATOR.md section 4.15](OPERATOR.md#415-worker-gateway) |
+| `setup-backup.sh` | Opt-in encrypted key backups: encrypts the keys on the host to recipients you choose and uploads only the ciphertext to storage you choose, when the keys change and daily (libraries `lib/backup.sh`, `lib/tn-key-backup.sh`). See [docs/key-backup.md](docs/key-backup.md). Not in a script release yet |
 | `lib/common.sh` | Shared functions used by the above scripts (not run directly) |
 | `lib/alerts.sh`, `lib/tn-heartbeat.sh` | The private alerts library, and the heartbeat runner that `setup-alerts.sh` installs as `/usr/local/libexec/telcoin/tn-heartbeat` (not run directly) |
 | `lib/release-keys/` | The OpenPGP keys a script release and a node release must be signed with (see [How updates are verified](#how-updates-are-verified)) |
@@ -1982,6 +1983,9 @@ sudo bash ~/telcoin-node-scripts/firewall-setup.sh
 # Private alerts: a heartbeat to a monitor you own (every network)
 sudo bash ~/telcoin-node-scripts/setup-alerts.sh
 
+# Encrypted key backups: detect, enable, status, run or disable (docs/key-backup.md)
+sudo bash ~/telcoin-node-scripts/setup-backup.sh status
+
 # P2P committee allowlist (validators): on, off, auto, tick, sync or status
 sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee status
 ```
@@ -2168,9 +2172,10 @@ prints the exact fix command.
 > independently, so entries are titled `<script> vX.Y.Z`. Earlier entries used
 > a flat "all scripts bumped to vX.Y.Z" convention.
 
-<!-- release: remove this block when the release that CHANGELOG/scripts-v2.3.1.md describes is cut -->
-> **Not released yet:** the entry from here down to `lib/common.sh v2.2.12` is on `main` only and
-> comes with the next script release ([CHANGELOG/scripts-v2.3.1.md](CHANGELOG/scripts-v2.3.1.md)).
+<!-- release: remove this block when the release that CHANGELOG/scripts-v2.4.0.md describes is cut -->
+> **Not released yet:** the entries from here down to `check-node.sh v2.3.1 and lib/common.sh v2.2.13` are on
+> `main` only, and come with the next script release
+> ([CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md)).
 > `scripts-v2.3.0` ends at `lib/common.sh v2.2.12` below.
 
 ### tools/pin-p2p-allow.sh -- a maintainer helper moves the tn-p2p-allow-sync pin to a verified release
@@ -2179,6 +2184,20 @@ prints the exact fix command.
 - It then rewrites `TN_P2P_ALLOW_VERSION` and `TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh` and nothing else, lists the lines of `README.md`, `OPERATOR.md` and `CHANGELOG.md` that name the old tag, and prints the `chore(lib): pin tn-p2p-allow-sync TAG` commit message with the release and run URLs. `lib/common.sh.sha256` is left to the `chore(release)` commit. Exit 0 is ok, 1 refused, 2 the check could not run.
 - `--check` verifies the pin `lib/common.sh` holds against its release and writes nothing. `--release-dir DIR` reads a release offline, `--base-url URL` names another https host, `--common FILE` another file.
 - `tools/tests/pin_p2p_allow_test.sh` covers it under `tools/tests/run.sh` with a synthetic release, keys, and `gh` and `curl` stand-ins. Maintainer tooling: no host installs it and the updater does not track `tools/` (#110).
+
+### setup-backup.sh v1.0.0, lib/backup.sh v1.0.0, lib/tn-key-backup.sh v1.0.0 and update-scripts.sh v2.2.3 -- automatic encrypted key backups (new)
+
+- `setup-backup.sh` backs up a node's keys on its own: `node-keys/` and `node-info.yaml` for a validator or observer, the gateway directory and Caddy's data for a worker gateway. It encrypts them on the host with age to public recipients you choose and uploads only the ciphertext with rclone to a destination you choose: Amazon S3, Google Cloud Storage, Azure Blob Storage, or storage in your own server room. systemd runs it when the keys change and once a day. The BLS passphrase is never in an archive.
+- There are no default recipients: only the key holders you name can decrypt. `enable` refuses fewer than `--min-recipients` (default 2).
+- The upload uses the host's own identity and skips every read, list and head request, so an identity that may only add objects is enough. S3 Object Lock is optional.
+- age v1.4.0 and rclone v1.76.0 are installed from their GitHub releases only when each archive's sha256 matches the pin in `lib/backup.sh`.
+- `setup-backup.sh detect` reports the cloud the host runs in and the identity rclone would use. It never chooses the destination.
+- `update-scripts.sh` 2.2.3 updates the three new files. [docs/key-backup.md](docs/key-backup.md) is the guide.
+
+### check-node.sh v2.3.1 and lib/common.sh v2.2.13 -- early-exit pipelines no longer fail under pipefail
+
+- `check-node.sh` and `lib/common.sh` no longer pipe a `printf`, an `echo` or `docker image inspect` into `grep -q` or into an `awk` that exits on its first match. Under `set -o pipefail` such a pipeline failed when the reader exited before the producer's last write (SIGPIPE, status 141): `check-node.sh` could report a sandbox directive missing from a unit that has it, and `tn_docker_local_digest` and `tn_docker_holds_digest` could miss a digest the image holds. The reader now gets a here-string of the captured output. The checks themselves are unchanged.
+- `tools/tests/lib.sh` turns pipefail off for the fixture tests, whose pipelines have the same shape, so the status of a test pipeline is its reader's. The BusyBox `bash:3.2` image showed the race on most loaded runs.
 
 ### lib/common.sh v2.2.12, lib/gateway.sh v2.4.1 and telcoin-ui v2.1.5 -- mainnet is on, pinned to telcoin-network v1.0.0
 
@@ -4501,8 +4520,10 @@ CI gates in `.github/workflows/ci.yml` run on every pull request and push to `ma
   ```
 
   A line marked `# bash32-ok`, with the reason after the marker, is never reported.
-- **Fixture tests** — `tools/tests/run.sh` runs the script tests under bash 5 on Linux and
-  under `/bin/bash` 3.2 on macOS. New tests go under `tools/tests/`.
+- **Fixture tests** — `tools/tests/run.sh` runs the script tests in parallel under bash 5 on
+  Linux and under bash 3.2 in the `bash:3.2` image; the macOS `/bin/bash` 3.2 run covers
+  the BSD userland on pushes to `main` and nightly. A documentation-only change skips the
+  suite (`tools/ci-scope.sh`). New tests go under `tools/tests/`.
 - **Hardening lints** — `tools/tests/passphrase_print_test.sh` fails on any line that could
   print the BLS passphrase, and `tools/check-perl-interp.sh` on any perl call that interpolates
   a shell value into its code.

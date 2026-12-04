@@ -734,6 +734,34 @@ pins they set themselves, whatever the tree pins.
 `gateway_smoke.sh <image>` and `caddy_gateway_smoke.sh <image>` need Docker and are not run by
 `run.sh`.
 
+## Key backups
+
+`setup-backup.sh` and `lib/backup.sh` install the runner `lib/tn-key-backup.sh` as
+`/usr/local/libexec/telcoin/tn-key-backup` with `telcoin-key-backup.service`, `.path` and `.timer`.
+The runner encrypts the role's keys on the host with age and uploads the ciphertext with rclone.
+The operator guide is `docs/key-backup.md`.
+
+- No default recipients. No code path, fixture or doc example ships a real age recipient; the
+  archive goes only to the X25519 recipients in the operator's file, at least `--min-recipients`
+  of them. Nobody outside the operator's key holders, the Telcoin Association included, may be
+  able to decrypt an archive.
+- The BLS passphrase never enters an archive or the unit: `UnsetEnvironment=TN_BLS_PASSPHRASE`
+  and `InaccessiblePaths=` on the passphrase files stay in the unit.
+- A run refuses a cleartext `node-keys/bls.key`, a missing `bls.kw`, and anything in `node-keys/`
+  that is not a regular file or directory, and a refused run uploads nothing. Before an upload it
+  checks the archive's age header: exactly one X25519 stanza per recipient.
+- Uploads are write-only: `rclone copyto` with `--no-check-dest`, `--s3-no-check-bucket`,
+  `--s3-no-head`, `--gcs-no-check-bucket` and `--azureblob-no-check-container`. Never add a step
+  that lists or reads the destination; deployments give the host an identity that may only add
+  objects.
+- The destination is configuration and never inferred. `detect` and `enable` may ask the
+  metadata service where the host runs; the runner never does (only rclone, to sign in).
+- age and rclone are pinned in `lib/backup.sh` (`BK_AGE_VERSION`, `BK_RCLONE_VERSION` and a
+  sha256 per architecture). A pin moves only in a `chore` commit of a scripts release, with the
+  new sums; never "latest".
+- Fixture tests: `tools/tests/key_backup_test.sh` (the runner) and
+  `tools/tests/setup_backup_test.sh` (setup, `detect` against a metadata stand-in, `status`).
+
 ## AWS one-click stack
 
 `aws/node.yaml` is a hand-written CloudFormation template that operators launch from a
@@ -1353,12 +1381,15 @@ Every action is pinned to a full commit SHA with its tag in a comment, the workf
 no permissions by default (`permissions: {}`) and each job asks for `contents: read`; checkouts set
 `persist-credentials: false`. `tools/tests/ci_pins_test.sh` checks these rules, and also that the hardening lints job
 runs the passphrase-print, perl and network-hits lints; the fixture jobs run
-`tools/tests/run.sh` (the macOS one under `/bin/bash`); the checksum job runs
+`tools/tests/run.sh` (the macOS one under `/bin/bash`, the Linux bash 3.2 one in the
+digest-pinned `bash:3.2` image); the macOS fixture job carries `if: github.event_name !=
+'pull_request'`; the shellcheck job scopes its files with `tools/ci-scope.sh`; those three
+Linux jobs check out with `fetch-depth: 0`; the workflow cancels superseded pull request
+runs only; the checksum job runs
 `tools/gen-checksums.sh`, checks out the submodule and runs `tools/check-release-keys.sh`; the UI job installs the test requirements by hash and runs pytest;
 the UI and macOS jobs run the three UI shell tests; the hardening lints and UI jobs have no
 `if [ -f` fallback and the UI job no unittest fallback; no required job, and no step of one,
-carries an `if:` or a `continue-on-error` (other than `false`), except the advisory
-shellcheck step "shellcheck (warnings -- advisory)"; no run line in a required job ends with
+carries an `if:` or a `continue-on-error` (other than `false`); no run line in a required job ends with
 `|| true`, `|| :` or `|| exit 0`; and `publish-installer.yml` writes no `.nojekyll`. A
 skipped required check counts as passed on GitHub, and `continue-on-error` turns a failure
 into a pass. The jobs:
@@ -1368,12 +1399,23 @@ into a pass. The jobs:
 - `parse-macos` ("bash -n and bash-3.2 lint (macOS bash 3.2)"): the same two checks under
   macOS `/bin/bash` 3.2 (with BSD awk), then `ui/tests/helper_test.sh`,
   `ui/tests/install_ui_test.sh` and `ui/tests/open_ui_test.sh` under `/bin/bash` 3.2.
-- `shellcheck` ("shellcheck"): `shellcheck -x --severity=error` blocks; a second run at
-  warning severity is advisory (the one `continue-on-error` in the required jobs).
+- `shellcheck` ("shellcheck"): one `shellcheck -x --severity=warning --format=gcc` pass,
+  4 processes of 16 files through `xargs -P`. Errors block; warnings are advisory (the step
+  prints them and fails only on ` error: ` lines). On a pull request the files are the
+  changed `*.sh` plus every script whose `source` line or `# shellcheck source=` directive
+  names one of them (`tools/ci-scope.sh --base BASE scripts`); on main, on tags and nightly
+  every tracked `*.sh`.
 - `fixture-tests` ("fixture tests (Linux bash 5)"): `bash tools/tests/run.sh` under bash 5,
-  `tools/tests/network_hits_test.sh` included.
+  `tools/tests/network_hits_test.sh` included. The step exits 0 at once when
+  `tools/ci-scope.sh --base BASE kind` prints `docs-only` (every changed path is a root
+  `*.md`, `CHANGELOG/`, `LICENSE*`, `.gitignore`, `.gitattributes` or `.github/CODEOWNERS`).
+- `fixture-tests-bash32` ("fixture tests (Linux bash 3.2)"): the same suite and docs-only
+  exit in the digest-pinned `bash:3.2` image (bash 3.2.57, BusyBox, no git or gpg: those
+  tests skip). The bash 3.2 gate for pull requests.
 - `fixture-tests-macos` ("fixture tests (macOS bash 3.2)"): the same suite under macOS
-  `/bin/bash` 3.2.
+  `/bin/bash` 3.2 with the BSD userland, on pushes to main and tags, nightly (06:17 UTC)
+  and by `workflow_dispatch`; not on pull requests and not a required check (its run took
+  20 minutes).
 - `hardening-lint` ("hardening lints"): the passphrase-print lint,
   `tools/check-perl-interp.sh` on every tracked `*.sh`, and `tools/check-network-hits.sh`
   (step "network hits").
@@ -1416,9 +1458,10 @@ Required status checks match the jobs' display names (their `name:` lines, such 
 (Linux)"), not the job ids. The main-branch ruleset in issue #30 lists eight: "bash -n
 (Linux)", "bash -n and bash-3.2 lint (macOS bash 3.2)", "shellcheck", "fixture tests (Linux
 bash 5)", "hardening lints", "release manifest", "Node Manager UI tests" and "checksum
-freshness". `tools/tests/ci_pins_test.sh` guards those and two more, "fixture tests (macOS
+freshness". `tools/tests/ci_pins_test.sh` guards those and two more, "fixture tests (Linux
 bash 3.2)" and "Ubuntu 24.04 VM assertions", so either can be made required without a
-rename: each of the ten must be the display name of exactly one job in its workflow. Do not
+rename: each of the ten must be the display name of exactly one job in its workflow. "fixture
+tests (macOS bash 3.2)" does not run on pull requests, so it must not be required. Do not
 rename a job without changing the ruleset and `tools/tests/ci_pins_test.sh` in the same
 change; a renamed job leaves a required check that never reports.
 
@@ -1451,8 +1494,14 @@ docker run --rm -v "$PWD:/w" -w /w ubuntu:24.04 bash tools/tests/run.sh  # root,
 docker run --rm -v "$PWD:/w" -w /w ubuntu:26.04 bash tools/tests/run.sh  # root, the recommended OS
 ```
 
-`run.sh` runs each file as its own process under the bash that runs it; name files to run only
-those. The `bash:3.2` image has busybox tools and no perl, `mv -T` or `setpriv`, so tests that
+`run.sh` runs each file as its own process under the bash that runs it, `TN_TEST_JOBS` files
+at a time (default: the processors), largest file first, each file's output printed as one
+block when it ends; name files to run only those. `TN_TEST_SHARD=i/n` runs the i-th of n
+round-robin slices for a job matrix. On macOS the test tree goes under `/tmp` (gpg-agent
+sockets inside the throwaway homes would pass the 104-byte socket path limit under
+`$TMPDIR`, and every `gpg --import` then waits 8 s); `TN_TEST_TMPDIR` overrides it, and a
+sandbox that cannot write `/tmp` needs `TN_TEST_TMPDIR="$TMPDIR"`. The `bash:3.2` image has
+busybox tools and no git, gpg, perl, `mv -T` or `setpriv`, so tests that
 need them print `SKIP` there and still pass; they run for real under bash 5 and in the Ubuntu
 container, which also runs them as root.
 
