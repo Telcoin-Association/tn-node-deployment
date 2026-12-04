@@ -2235,7 +2235,7 @@ A closed install prints the number of privileged peers per swarm past the 25 the
 The mainnet warning for a closed install with no trusted node comes after the merge and names `--trusted-nodes default`, so a `--json` keygen no longer prints it.
 Open and grace installs, and a network that pins neither file (testnet), get the operator's map alone as before; mainnet pins both at `v1.0.0`, so a closed mainnet install trusts the published nodes and a mainnet genesis validator takes `committee_peers.yaml`.
 See [Node admission settings](#node-admission-settings) and [Bootstrap peers](#bootstrap-peers).
-It needs lib/common.sh 2.2.13 or later.
+It needs lib/common.sh 2.2.14 or later.
 
 ### edit-config v2.2.5 — trusted_nodes=default|none and the same merge on admission edits and chain-config refreshes
 `--set trusted_nodes=` takes a path, `default` or `none`, as setup's `--trusted-nodes` does: a path is kept as the operator's copy, `/etc/telcoin/trusted-nodes.local.yaml`, `default` removes that copy, and `none` removes both maps and trusts no node, the published ones included ([#105](https://github.com/Telcoin-Association/tn-node-deployment/issues/105), [#106](https://github.com/Telcoin-Association/tn-node-deployment/issues/106)).
@@ -2248,9 +2248,9 @@ A genesis validator switched to closed is told to run `--set bootstrap_peers=` w
 After each merge a closed node prints the number of privileged peers as setup does, and on mainnet one with no trusted node gets setup's warning, naming `--set trusted_nodes=default`.
 Menu 12 takes a path, `default` or `none`, and the menu and the config display show the operator's map beside the installed one.
 See [Node admission settings](#node-admission-settings).
-It needs lib/common.sh 2.2.13 or later.
+It needs lib/common.sh 2.2.14 or later.
 
-### lib/common.sh v2.2.13 — trusted_nodes.yaml and committee_peers.yaml pinned with the chain configs, the trusted nodes merge, and the privileged peers count
+### lib/common.sh v2.2.14 — trusted_nodes.yaml and committee_peers.yaml pinned with the chain configs, the trusted nodes merge, and the privileged peers count
 `trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files of a network's pinned chain configs, under the new `TESTNET_TRUSTED_NODES_SHA256` and `TESTNET_COMMITTEE_PEERS_SHA256`, empty, and `MAINNET_TRUSTED_NODES_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256`, the sha256 of the two files at `v1.0.0`, so the mainnet set is six files; a tag that carries one of the three with no pin for it is refused with nothing installed, and `ui/test_mainnet_flag.py` requires both mainnet pins while mainnet is on.
 New `tn_trusted_nodes_merge`, the merge setup-node and edit-config share, `tn_genesis_authority`, which tells whether a BLS key is a genesis validator, and `tn_privileged_peers_check` with `TN_PRIVILEGED_PEERS_SIZED` (25) and `TN_PRIVILEGED_PEERS_MAX` (64).
 New `tn_trusted_nodes_pin`, `tn_committee_peers_pin`, `tn_chain_config_extra_pin`, `tn_chain_config_extra_check` and `tn_chain_config_extras_check`; `tn_bootstrap_servers_check` keeps its arguments, messages and return codes.

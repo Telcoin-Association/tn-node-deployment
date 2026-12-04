@@ -117,7 +117,7 @@ trusts the 17 published nodes there, 7 trusted nodes and 10 bootstrap servers.
   mainnet one with no trusted node gets setup's warning, naming `--set trusted_nodes=default`.
 - The menu and the config display show the operator's map beside the installed one.
 
-### lib/common 2.2.13
+### lib/common 2.2.14
 
 - `trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files
   of a network's pinned chain configs. A pinned file is fetched from the chain-config tag, checked

@@ -13,7 +13,7 @@ When you need every option of a script, follow the links into the [README](READM
 > [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md) lists the changes.
 > On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today, there is no `setup-backup.sh`: back up the keys by hand as sections 2.5 and 4.12 describe.
 > Once you have it, [docs/key-backup.md](docs/key-backup.md) sets up automatic encrypted backups.
-> `setup-node.sh` 2.1.9, `edit-config.sh` 2.2.5 and `lib/common.sh` 2.2.13 are on `main` only, and this runbook already describes them: sections 2.4, 2.7, 2.9, 2.12 and 4.3.
+> `setup-node.sh` 2.1.9, `edit-config.sh` 2.2.5 and `lib/common.sh` 2.2.14 are on `main` only, and this runbook already describes them: sections 2.4, 2.7, 2.9, 2.12 and 4.3.
 > [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md) lists these changes too.
 > On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today:
 >
