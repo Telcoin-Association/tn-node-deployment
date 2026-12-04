@@ -93,7 +93,9 @@ resource "google_storage_bucket_iam_member" "node_keys_reader" {
 # --- data_disk_snapshots -----------------------------------------------------
 
 # Snapshots are incremental. A schedule's snapshots outlive the disk
-# (KEEP_AUTO_SNAPSHOTS) until their retention ends.
+# (KEEP_AUTO_SNAPSHOTS) until their retention ends. A snapshot schedule runs
+# hourly, daily or weekly, so there is no monthly tier here (see the
+# variable's refusal).
 resource "google_compute_resource_policy" "data_daily" {
   count = var.data_disk_snapshots.enabled ? 1 : 0
 
@@ -115,41 +117,10 @@ resource "google_compute_resource_policy" "data_daily" {
   }
 }
 
-# Months are kept as 31 days each, so a month's snapshot is never dropped early.
-resource "google_compute_resource_policy" "data_monthly" {
-  count = var.data_disk_snapshots.enabled && var.data_disk_snapshots.monthly_retention > 0 ? 1 : 0
-
-  name   = "${var.name_prefix}-validator-data-monthly"
-  region = var.region
-
-  snapshot_schedule_policy {
-    schedule {
-      monthly_schedule {
-        months_in_cycle = 1
-        days_in_month   = 1
-        start_time      = "04:00"
-      }
-    }
-
-    retention_policy {
-      max_retention_days    = var.data_disk_snapshots.monthly_retention * 31
-      on_source_disk_delete = "KEEP_AUTO_SNAPSHOTS"
-    }
-  }
-}
-
 resource "google_compute_disk_resource_policy_attachment" "data_daily" {
   count = var.data_disk_snapshots.enabled ? 1 : 0
 
   name = google_compute_resource_policy.data_daily[0].name
-  disk = google_compute_disk.data.name
-  zone = local.zone
-}
-
-resource "google_compute_disk_resource_policy_attachment" "data_monthly" {
-  count = var.data_disk_snapshots.enabled && var.data_disk_snapshots.monthly_retention > 0 ? 1 : 0
-
-  name = google_compute_resource_policy.data_monthly[0].name
   disk = google_compute_disk.data.name
   zone = local.zone
 }

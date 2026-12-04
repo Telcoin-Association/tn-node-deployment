@@ -526,7 +526,7 @@ run "user_data_over_the_limit" {
   command = plan
 
   override_module {
-    target          = module.host_plan
+    target = module.host_plan
     outputs = {
       validator_user_data            = "#cloud-config\n"
       gateway_user_data              = ""

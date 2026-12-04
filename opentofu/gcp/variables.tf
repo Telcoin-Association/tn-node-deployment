@@ -338,9 +338,11 @@ variable "data_disk_snapshots" {
     error_message = "data_disk_snapshots.daily_retention must be a whole number of days, at least 1."
   }
 
+  # A Compute Engine snapshot schedule runs hourly, daily or weekly, so there
+  # is no monthly tier to build here.
   validation {
-    condition     = !var.data_disk_snapshots.enabled || (var.data_disk_snapshots.monthly_retention >= 0 && floor(var.data_disk_snapshots.monthly_retention) == var.data_disk_snapshots.monthly_retention)
-    error_message = "data_disk_snapshots.monthly_retention must be a whole number of months, 0 for none."
+    condition     = !var.data_disk_snapshots.enabled || var.data_disk_snapshots.monthly_retention == 0
+    error_message = "Google Cloud keeps no monthly snapshots in this root: set data_disk_snapshots.monthly_retention to 0 (daily_retention alone sets how long snapshots are kept)."
   }
 }
 

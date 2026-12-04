@@ -201,12 +201,12 @@ run "enabled_with_defaults" {
   }
 
   assert {
-    condition     = aws_dlm_lifecycle_policy.data[0].policy_details[0].target_tags == { DataDiskSnapshots = "telcoin" } && aws_ebs_volume.data.tags["DataDiskSnapshots"] == "telcoin"
+    condition     = aws_dlm_lifecycle_policy.data[0].policy_details[0].target_tags == tomap({ DataDiskSnapshots = "telcoin" }) && aws_ebs_volume.data.tags["DataDiskSnapshots"] == "telcoin"
     error_message = "The policy must target the data volume by the tag the volume carries."
   }
 
   assert {
-    condition     = aws_dlm_lifecycle_policy.data[0].policy_details[0].resource_types == ["VOLUME"]
+    condition     = aws_dlm_lifecycle_policy.data[0].policy_details[0].resource_types == tolist(["VOLUME"])
     error_message = "The policy must snapshot volumes."
   }
 

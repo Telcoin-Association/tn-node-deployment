@@ -1,4 +1,4 @@
-# checkov for terraform/, run by tools/check-terraform.sh. A skip goes under
+# checkov for opentofu/, run by tools/check-opentofu.sh. A skip goes under
 # skip-check, one per line, with a comment saying why the finding does not
 # apply.
 framework:
@@ -9,7 +9,7 @@ quiet: true
 skip-download: true
 skip-check:
   # AWS: TCP 80 from anywhere on the worker gateway is how Caddy answers the
-  # ACME HTTP challenge and redirects to https; terraform/aws/tests checks
+  # ACME HTTP challenge and redirects to https; opentofu/aws/tests checks
   # that no other host and no other port admits the internet.
   - CKV_AWS_260
   # AWS: basic five-minute metrics, as aws/node.yaml has. Detailed monitoring
@@ -44,5 +44,24 @@ skip-check:
   - CKV_AZURE_119
   # Azure. AzureBastionSubnet holds only the managed Bastion service, for which
   # Azure makes a security group optional (and, if present, a fixed rule set);
-  # the hosts' subnet has its group, which terraform/azure's tests check.
+  # the hosts' subnet has its group, which opentofu/azure's tests check.
   - CKV2_AZURE_31
+  # The opt-in node-keys store (aws/backup.tf, azure/node-keys-backup.tf).
+  # AWS: an upload alert needs a destination (SNS, SQS or an EventBridge rule)
+  # that is the operator's to choose and pay for, as with the flow log above.
+  - CKV2_AWS_62
+  # AWS: access logs need a second bucket whose cost and retention are the
+  # operator's to choose, as with the flow log above.
+  - CKV_AWS_18
+  # AWS: replication would make one more copy of the node keys, in a second
+  # region; the store is one opt-in copy beside the offline backup.
+  - CKV_AWS_144
+  # Azure: the archive is uploaded from the operator's own machine, signed in
+  # with Microsoft Entra ID (shared keys are off), not from inside the network.
+  - CKV2_AZURE_33
+  # Azure: read logging needs a Log Analytics workspace whose cost and
+  # retention are the operator's to choose, as with the AWS flow log above.
+  - CKV2_AZURE_21
+  # Azure: a customer-managed key needs a key vault, a purge-protected key and
+  # an identity, which this root does not build (azure/node-keys-backup.tf).
+  - CKV2_AZURE_1

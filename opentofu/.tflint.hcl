@@ -1,4 +1,4 @@
-# tflint for every root under terraform/, run by tools/check-terraform.sh.
+# tflint for every root under opentofu/, run by tools/check-opentofu.sh.
 # Each cloud ruleset is pinned by version, and tflint checks the signature of
 # the release it downloads. Deep checking stays off: it calls the cloud's API
 # and would need credentials.

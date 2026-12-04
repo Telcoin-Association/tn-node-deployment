@@ -7,9 +7,10 @@
 # root does not build, so the output's key is null.
 #
 # The account takes no shared key and no anonymous access, versions its blobs,
-# and the container holds a time-based retention policy of retention_days. The
-# policy is left unlocked: you can lengthen, shorten or remove it. Lock it
-# yourself once the period is final; a locked policy cannot be shortened.
+# keeps a deleted blob restorable for 7 days, and the container holds a
+# time-based retention policy of retention_days. The policy is left unlocked:
+# you can lengthen, shorten or remove it. Lock it yourself once the period is
+# final; a locked policy cannot be shortened.
 #
 # Azure has no built-in role that creates blobs without reading or deleting
 # them, so writers get a custom one, below, scoped to the container: Put Blob
@@ -41,6 +42,10 @@ resource "azurerm_storage_account" "node_keys" {
 
   blob_properties {
     versioning_enabled = true
+
+    delete_retention_policy {
+      days = 7
+    }
   }
 
   # The archives are the only copy of node keys the operator chose to keep.
@@ -50,7 +55,7 @@ resource "azurerm_storage_account" "node_keys" {
 }
 
 # Created through the Azure Resource Manager, which works with shared key
-# access off.
+# access off. With storage_account_id set, its id is the Resource Manager ID.
 resource "azurerm_storage_container" "node_keys" {
   count = var.node_keys_backup.enabled ? 1 : 0
 
@@ -62,7 +67,7 @@ resource "azurerm_storage_container" "node_keys" {
 resource "azurerm_storage_container_immutability_policy" "node_keys" {
   count = var.node_keys_backup.enabled ? 1 : 0
 
-  storage_container_resource_manager_id = azurerm_storage_container.node_keys[0].resource_manager_id
+  storage_container_resource_manager_id = azurerm_storage_container.node_keys[0].id
   immutability_period_in_days           = var.node_keys_backup.retention_days
 }
 
@@ -88,7 +93,7 @@ resource "azurerm_role_definition" "node_keys_writer" {
 resource "azurerm_role_assignment" "node_keys_writer" {
   for_each = var.node_keys_backup.enabled ? toset(var.node_keys_backup.writers) : toset([])
 
-  scope              = azurerm_storage_container.node_keys[0].resource_manager_id
+  scope              = azurerm_storage_container.node_keys[0].id
   role_definition_id = azurerm_role_definition.node_keys_writer[0].role_definition_resource_id
   principal_id       = each.value
 }
@@ -96,7 +101,7 @@ resource "azurerm_role_assignment" "node_keys_writer" {
 resource "azurerm_role_assignment" "node_keys_reader" {
   for_each = var.node_keys_backup.enabled ? toset(var.node_keys_backup.readers) : toset([])
 
-  scope                = azurerm_storage_container.node_keys[0].resource_manager_id
+  scope                = azurerm_storage_container.node_keys[0].id
   role_definition_name = "Storage Blob Data Reader"
   principal_id         = each.value
 }

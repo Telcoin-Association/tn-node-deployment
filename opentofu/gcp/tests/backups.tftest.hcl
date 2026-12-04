@@ -8,9 +8,11 @@ mock_provider "google" {
     values = { self_link = "https://www.googleapis.com/compute/v1/projects/ubuntu-os-cloud/global/images/ubuntu-2604-lts-amd64-v20261101" }
   }
 
+  # An override gives each machine type every attribute; the root reads only
+  # name, guest_cpus and memory_mb.
   override_data {
     target = data.google_compute_machine_types.validator
-    values = { machine_types = [{ name = "c3-standard-8", guest_cpus = 8, memory_mb = 32768 }] }
+    values = { machine_types = [{ name = "c3-standard-8", guest_cpus = 8, memory_mb = 32768, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
   }
 
   override_resource {
@@ -43,8 +45,7 @@ run "disabled_by_default" {
 
   assert {
     condition = (
-      length(google_compute_resource_policy.data_daily) == 0 && length(google_compute_resource_policy.data_monthly) == 0 &&
-      length(google_compute_disk_resource_policy_attachment.data_daily) == 0 && length(google_compute_disk_resource_policy_attachment.data_monthly) == 0
+      length(google_compute_resource_policy.data_daily) == 0 && length(google_compute_disk_resource_policy_attachment.data_daily) == 0
     )
     error_message = "data_disk_snapshots off creates no schedule."
   }
@@ -73,9 +74,9 @@ run "node_keys_backup_on" {
       google_storage_bucket.node_keys[0].uniform_bucket_level_access == true &&
       google_storage_bucket.node_keys[0].public_access_prevention == "enforced" &&
       google_storage_bucket.node_keys[0].versioning[0].enabled == true &&
-      google_storage_bucket.node_keys[0].retention_policy[0].retention_period == 30 * 86400 &&
+      tonumber(google_storage_bucket.node_keys[0].retention_policy[0].retention_period) == 30 * 86400 &&
       google_storage_bucket.node_keys[0].retention_policy[0].is_locked == false &&
-      google_storage_bucket.node_keys[0].force_destroy == false
+      google_storage_bucket.node_keys[0].force_destroy != true
     )
     error_message = "The bucket is versioned, uniform, never public, and keeps objects for retention_days without a locked policy."
   }
@@ -116,7 +117,7 @@ run "snapshots_on" {
   command = plan
 
   variables {
-    data_disk_snapshots = { enabled = true, daily_retention = 7, monthly_retention = 6 }
+    data_disk_snapshots = { enabled = true, daily_retention = 7, monthly_retention = 0 }
   }
 
   assert {
@@ -130,40 +131,15 @@ run "snapshots_on" {
 
   assert {
     condition = (
-      length(google_compute_resource_policy.data_monthly) == 1 &&
-      one(google_compute_resource_policy.data_monthly[0].snapshot_schedule_policy).schedule[0].monthly_schedule[0].months_in_cycle == 1 &&
-      one(google_compute_resource_policy.data_monthly[0].snapshot_schedule_policy).retention_policy[0].max_retention_days == 6 * 31
-    )
-    error_message = "A monthly schedule keeps monthly_retention months of 31 days."
-  }
-
-  assert {
-    condition = (
+      length(google_compute_disk_resource_policy_attachment.data_daily) == 1 &&
       google_compute_disk_resource_policy_attachment.data_daily[0].disk == "telcoin-validator-data" &&
-      google_compute_disk_resource_policy_attachment.data_monthly[0].disk == "telcoin-validator-data" &&
       google_compute_disk_resource_policy_attachment.data_daily[0].zone == "us-central1-a"
     )
-    error_message = "Both schedules are attached to the validator's data disk."
+    error_message = "The daily schedule is attached to the validator's data disk."
   }
 
   assert {
     condition     = output.data_disk_snapshots == { policy = google_compute_resource_policy.data_daily[0].id } && output.node_keys_backup == null
     error_message = "The output names the daily policy, and only snapshots are on."
-  }
-}
-
-run "snapshots_without_monthly" {
-  command = plan
-
-  variables {
-    data_disk_snapshots = { enabled = true, daily_retention = 14, monthly_retention = 0 }
-  }
-
-  assert {
-    condition = (
-      length(google_compute_resource_policy.data_daily) == 1 && length(google_compute_resource_policy.data_monthly) == 0 &&
-      length(google_compute_disk_resource_policy_attachment.data_daily) == 1 && length(google_compute_disk_resource_policy_attachment.data_monthly) == 0
-    )
-    error_message = "monthly_retention 0 builds the daily schedule only."
   }
 }

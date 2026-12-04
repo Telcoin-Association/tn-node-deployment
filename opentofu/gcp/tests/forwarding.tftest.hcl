@@ -8,9 +8,11 @@ mock_provider "google" {
     values = { self_link = "https://www.googleapis.com/compute/v1/projects/ubuntu-os-cloud/global/images/ubuntu-2604-lts-amd64-v20261101" }
   }
 
+  # An override gives each machine type every attribute; the root reads only
+  # name, guest_cpus and memory_mb.
   override_data {
     target = data.google_compute_machine_types.validator
-    values = { machine_types = [{ name = "c3-standard-8", guest_cpus = 8, memory_mb = 32768 }] }
+    values = { machine_types = [{ name = "c3-standard-8", guest_cpus = 8, memory_mb = 32768, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
   }
 
   override_resource {
@@ -88,9 +90,12 @@ run "forwarding_on" {
     error_message = "Outbound traffic needs one Cloud Router with Cloud NAT."
   }
 
+  # Its first-boot input does not change either: p2p_forwarding is not an
+  # input of host-plan, which renders it. OpenTofu cannot compare this run
+  # with off_by_default without applying the root.
   assert {
-    condition     = output.validator_public_ip == "203.0.113.10" && output.validator_user_data_sha256 == run.off_by_default.validator_user_data_sha256
-    error_message = "The static address stays the validator's public IP, and its first-boot input does not change."
+    condition     = output.validator_public_ip == "203.0.113.10"
+    error_message = "The static address stays the validator's public IP."
   }
 }
 

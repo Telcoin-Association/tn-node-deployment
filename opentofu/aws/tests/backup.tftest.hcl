@@ -221,7 +221,7 @@ run "enabled" {
   }
 
   assert {
-    condition     = aws_s3_bucket_server_side_encryption_configuration.node_keys[0].rule[0].apply_server_side_encryption_by_default[0].sse_algorithm == "aws:kms" && aws_s3_bucket_server_side_encryption_configuration.node_keys[0].rule[0].apply_server_side_encryption_by_default[0].kms_master_key_id == "arn:aws:kms:us-east-1:123456789012:key/00000000-0000-0000-0000-000000000000"
+    condition     = one(aws_s3_bucket_server_side_encryption_configuration.node_keys[0].rule).apply_server_side_encryption_by_default[0].sse_algorithm == "aws:kms" && one(aws_s3_bucket_server_side_encryption_configuration.node_keys[0].rule).apply_server_side_encryption_by_default[0].kms_master_key_id == "arn:aws:kms:us-east-1:123456789012:key/00000000-0000-0000-0000-000000000000"
     error_message = "Objects must be encrypted with the bucket's own KMS key."
   }
 
@@ -297,7 +297,7 @@ run "enabled" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy_attachment.ssm) == 1 && length(aws_dlm_lifecycle_policy.data) == 0
+    condition     = aws_iam_role_policy_attachment.ssm.policy_arn == "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" && length(aws_dlm_lifecycle_policy.data) == 0
     error_message = "Enabling the backup must change neither the hosts' role nor the snapshots."
   }
 }

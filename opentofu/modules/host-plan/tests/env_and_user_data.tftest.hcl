@@ -177,13 +177,20 @@ run "no_hubs_file" {
   }
 }
 
-# The second apply sets rpc_domain; the validator's user data must not change
-# with it, or that apply would plan a change to the validator.
+# The second apply sets rpc_domain, and the roots then pass the gateway's
+# session command too; the validator's user data must not change with either,
+# or that apply would plan a change to the validator. OpenTofu keeps a run's
+# outputs for later runs only when the run applies, and this module has no
+# resources to apply.
 run "validator_without_domain" {
-  command = plan
+  command = apply
 
   variables {
     rpc_domain = ""
+    session_commands = {
+      validator = "aws ssm start-session --target i-0validator"
+      gateway   = ""
+    }
   }
 
   assert {
@@ -192,16 +199,23 @@ run "validator_without_domain" {
   }
 }
 
+# OpenTofu cannot read run.<name> in an assertion, so the first rendering is
+# passed in as two test-only variables.
 run "validator_with_domain" {
   command = plan
 
+  variables {
+    without_domain_user_data = run.validator_without_domain.validator_user_data
+    without_domain_env       = run.validator_without_domain.validator_env
+  }
+
   assert {
-    condition     = output.validator_user_data == run.validator_without_domain.validator_user_data
+    condition     = output.validator_user_data == var.without_domain_user_data
     error_message = "The validator's user data must be the same with rpc_domain empty and set."
   }
 
   assert {
-    condition     = output.validator_env == run.validator_without_domain.validator_env
+    condition     = output.validator_env == var.without_domain_env
     error_message = "The validator's env must be the same with rpc_domain empty and set."
   }
 }

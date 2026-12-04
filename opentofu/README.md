@@ -309,7 +309,8 @@ Nothing on the hosts uploads the archive: you do, from your workstation, as [Upl
 The BLS passphrase never goes into it.
 
 `data_disk_snapshots` takes scheduled snapshots of the data disk, which the output `data_disk_snapshots.policy` names, and keeps `daily_retention` daily and `monthly_retention` monthly ones.
-On Azure, Azure Backup for disks keeps daily snapshots only: set `monthly_retention = 0` there, or the plan refuses it, and confirm that Azure Disk Backup supports the data disk's Premium SSD v2 type in your region.
+On Google Cloud and Azure only daily snapshots are kept, because a Compute Engine snapshot schedule runs hourly, daily or weekly and Azure Backup for disks keeps daily snapshots only: set `monthly_retention = 0` there, or the plan refuses it.
+On Azure, also confirm that Azure Disk Backup supports the data disk's Premium SSD v2 type in your region.
 A snapshot holds the chain data as well as the keys.
 
 ## Variables

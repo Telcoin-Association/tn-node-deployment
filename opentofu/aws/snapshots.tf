@@ -52,7 +52,9 @@ resource "aws_iam_role_policy" "dlm" {
         },
       ],
       # A key of the operator's own is not the account's to use by default.
-      var.disk_kms_key == "" ? [] : [
+      # Filtered rather than chosen by a conditional, whose two results would
+      # be tuples of different shapes.
+      [for s in [
         {
           Effect   = "Allow"
           Action   = ["kms:DescribeKey", "kms:Decrypt", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncrypt*"]
@@ -64,7 +66,7 @@ resource "aws_iam_role_policy" "dlm" {
           Resource  = var.disk_kms_key
           Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" } }
         },
-      ],
+      ] : s if var.disk_kms_key != ""],
     )
   })
 }

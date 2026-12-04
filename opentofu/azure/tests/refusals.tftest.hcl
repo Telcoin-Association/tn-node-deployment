@@ -1,6 +1,26 @@
 # Inputs the module refuses before it plans anything.
 
 mock_provider "azurerm" {
+  # azurerm parses these IDs at plan, so the mocks must look like Resource
+  # Manager IDs.
+  mock_resource "azurerm_subnet" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/virtualNetworks/telcoin-vnet/subnets/telcoin-hosts" }
+  }
+  mock_resource "azurerm_network_security_group" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/networkSecurityGroups/telcoin-hosts-nsg" }
+  }
+  mock_resource "azurerm_public_ip" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/publicIPAddresses/telcoin-ip" }
+  }
+  mock_resource "azurerm_network_interface" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/networkInterfaces/telcoin-nic" }
+  }
+}
+
+# Azure Bastion takes only a subnet named AzureBastionSubnet.
+override_resource {
+  target = azurerm_subnet.bastion
+  values = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/virtualNetworks/telcoin-vnet/subnets/AzureBastionSubnet" }
 }
 
 variables {

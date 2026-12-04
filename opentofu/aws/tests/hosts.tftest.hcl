@@ -248,10 +248,10 @@ run "second_apply" {
     error_message = "Setting rpc_domain must create the gateway instance and associate its address."
   }
 
-  assert {
-    condition     = output.validator_user_data_sha256 == run.first_apply.validator_user_data_sha256
-    error_message = "The validator's user data must be the same with and without rpc_domain."
-  }
+  # The validator's user data is the same with and without rpc_domain:
+  # host-plan's tests compare the two renderings. OpenTofu passes a run's
+  # outputs to a later run only after an apply, and this root's protected
+  # resources would make the test's cleanup fail.
 
   assert {
     condition     = aws_eip_association.gateway[0].network_interface_id == aws_network_interface.gateway[0].id && aws_eip_association.gateway[0].allocation_id == "eipalloc-0gateway"
@@ -360,13 +360,6 @@ run "hubs_file" {
   assert {
     condition     = base64decode(yamldecode(module.host_plan.validator_user_data).write_files[3].content) == file("tests/fixtures/trusted-nodes.yaml")
     error_message = "The hubs file written at first boot must be trusted_nodes_file as given."
-  }
-
-  # second_apply's equal hashes mean something only if the hash moves when an
-  # input the validator takes does.
-  assert {
-    condition     = output.validator_user_data_sha256 != run.first_apply.validator_user_data_sha256
-    error_message = "A hubs file changes the validator's user data, so its hash must change."
   }
 }
 

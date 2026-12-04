@@ -107,7 +107,7 @@ a mainnet validator behind a worker gateway in `check-node.sh`; and three fixes 
   Terraform >= 1.9 still runs the roots but loses the state encryption, the lock files' pinning (they hold OpenTofu registry hashes, so Terraform regenerates them with `terraform init -upgrade`) and support, because CI and the tests run OpenTofu only.
 - New opt-in `node_keys_backup` (`enabled`, `writers`, `readers`, `retention_days`) on all three roots, with an output of the same name, backs up the node keys.
   See `opentofu/README.md`.
-- New opt-in `data_disk_snapshots` (`enabled`, `daily_retention`, `monthly_retention`) on all three roots, with an output of the same name, takes daily and monthly snapshots of the validator's data disk.
+- New opt-in `data_disk_snapshots` (`enabled`, `daily_retention`, `monthly_retention`) on all three roots, with an output of the same name, takes daily snapshots of the validator's data disk, and monthly ones on AWS (Google Cloud and Azure refuse `monthly_retention` other than 0).
 - New `p2p_forwarding` input on the Google Cloud root only.
   See `opentofu/README.md`.
 - The default image of all three roots is now Ubuntu 26.04.

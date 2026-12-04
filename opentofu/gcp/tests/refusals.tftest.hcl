@@ -7,9 +7,11 @@ mock_provider "google" {
     values = { self_link = "https://www.googleapis.com/compute/v1/projects/ubuntu-os-cloud/global/images/ubuntu-2604-lts-amd64-v20261101" }
   }
 
+  # An override gives each machine type every attribute; the root reads only
+  # name, guest_cpus and memory_mb.
   override_data {
     target = data.google_compute_machine_types.validator
-    values = { machine_types = [{ name = "c3-standard-8", guest_cpus = 8, memory_mb = 32768 }] }
+    values = { machine_types = [{ name = "c3-standard-8", guest_cpus = 8, memory_mb = 32768, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
   }
 
   override_resource {
@@ -131,7 +133,7 @@ run "mainnet_under_32_gib" {
 
   override_data {
     target = data.google_compute_machine_types.validator
-    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 31744 }] }
+    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 31744, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
   }
 
   expect_failures = [google_compute_instance.validator]
@@ -146,7 +148,7 @@ run "mainnet_32_gib" {
 
   override_data {
     target = data.google_compute_machine_types.validator
-    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 32768 }] }
+    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 32768, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
   }
 
   assert {
@@ -180,7 +182,7 @@ run "mainnet_disk_below_floor" {
 
   override_data {
     target = data.google_compute_machine_types.validator
-    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 65536 }] }
+    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 65536, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
   }
 
   expect_failures = [var.data_disk_size_gb]
@@ -196,7 +198,7 @@ run "mainnet_iops_below_floor" {
 
   override_data {
     target = data.google_compute_machine_types.validator
-    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 65536 }] }
+    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 65536, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
   }
 
   expect_failures = [var.data_disk_iops]
@@ -212,7 +214,7 @@ run "mainnet_throughput_below_floor" {
 
   override_data {
     target = data.google_compute_machine_types.validator
-    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 65536 }] }
+    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 65536, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
   }
 
   expect_failures = [var.data_disk_throughput]
@@ -486,12 +488,18 @@ run "backup_disabled_is_not_checked" {
 
 run "snapshots_zero_daily" {
   command = plan
-  variables { data_disk_snapshots = { enabled = true, daily_retention = 0, monthly_retention = 12 } }
+  variables { data_disk_snapshots = { enabled = true, daily_retention = 0, monthly_retention = 0 } }
   expect_failures = [var.data_disk_snapshots]
 }
 
 run "snapshots_negative_monthly" {
   command = plan
   variables { data_disk_snapshots = { enabled = true, daily_retention = 14, monthly_retention = -1 } }
+  expect_failures = [var.data_disk_snapshots]
+}
+
+run "snapshots_monthly_tier_refused" {
+  command = plan
+  variables { data_disk_snapshots = { enabled = true, daily_retention = 14, monthly_retention = 12 } }
   expect_failures = [var.data_disk_snapshots]
 }

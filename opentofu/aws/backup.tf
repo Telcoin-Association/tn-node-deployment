@@ -111,6 +111,24 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "node_keys" {
   }
 }
 
+# Clears uploads that never completed. No rule expires an archive.
+resource "aws_s3_bucket_lifecycle_configuration" "node_keys" {
+  count = local.backup_on ? 1 : 0
+
+  bucket = aws_s3_bucket.node_keys[0].id
+
+  rule {
+    id     = "abort-incomplete-uploads"
+    status = "Enabled"
+
+    filter {}
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+
 resource "aws_s3_bucket_object_lock_configuration" "node_keys" {
   count = local.backup_on ? 1 : 0
 

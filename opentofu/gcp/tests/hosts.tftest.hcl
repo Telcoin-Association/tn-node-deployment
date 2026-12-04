@@ -8,9 +8,11 @@ mock_provider "google" {
     values = { self_link = "https://www.googleapis.com/compute/v1/projects/ubuntu-os-cloud/global/images/ubuntu-2604-lts-amd64-v20261101" }
   }
 
+  # An override gives each machine type every attribute; the root reads only
+  # name, guest_cpus and memory_mb.
   override_data {
     target = data.google_compute_machine_types.validator
-    values = { machine_types = [{ name = "c3-standard-8", guest_cpus = 8, memory_mb = 32768 }] }
+    values = { machine_types = [{ name = "c3-standard-8", guest_cpus = 8, memory_mb = 32768, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
   }
 
   override_resource {
@@ -159,7 +161,7 @@ run "mainnet_hosts" {
 
   override_data {
     target = data.google_compute_machine_types.validator
-    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 65536 }] }
+    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 65536, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
   }
 
   assert {

@@ -2,16 +2,36 @@
 # each builds when on.
 
 mock_provider "azurerm" {
+  # azurerm parses these IDs at plan, so the mocks must look like Resource
+  # Manager IDs.
+  mock_resource "azurerm_subnet" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/virtualNetworks/telcoin-vnet/subnets/telcoin-hosts" }
+  }
+  mock_resource "azurerm_network_security_group" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/networkSecurityGroups/telcoin-hosts-nsg" }
+  }
+  mock_resource "azurerm_public_ip" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/publicIPAddresses/telcoin-ip" }
+  }
+  mock_resource "azurerm_network_interface" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/networkInterfaces/telcoin-nic" }
+  }
+}
+
+# Azure Bastion takes only a subnet named AzureBastionSubnet.
+override_resource {
+  target = azurerm_subnet.bastion
+  values = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/virtualNetworks/telcoin-vnet/subnets/AzureBastionSubnet" }
 }
 
 override_resource {
   target = azurerm_public_ip.validator
-  values = { ip_address = "203.0.113.10" }
+  values = { ip_address = "203.0.113.10", id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/publicIPAddresses/telcoin-validator-ip" }
 }
 
 override_resource {
   target = azurerm_public_ip.gateway
-  values = { ip_address = "203.0.113.20" }
+  values = { ip_address = "203.0.113.20", id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Network/publicIPAddresses/telcoin-gateway-ip" }
 }
 
 override_resource {
@@ -31,7 +51,27 @@ override_resource {
 
 override_resource {
   target = azurerm_storage_account.node_keys
-  values = { primary_blob_endpoint = "https://telcoinkeys123456.blob.core.windows.net/" }
+  values = { primary_blob_endpoint = "https://telcoinkeys123456.blob.core.windows.net/", id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Storage/storageAccounts/telcoinkeys123456" }
+}
+
+# The role assignments and the immutability policy take the container's
+# Resource Manager ID as their scope.
+override_resource {
+  target = azurerm_storage_container.node_keys
+  values = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.Storage/storageAccounts/telcoinkeys123456/blobServices/default/containers/node-keys" }
+}
+
+override_resource {
+  target = azurerm_resource_group.snapshots
+  values = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-snapshots" }
+}
+
+override_resource {
+  target = azurerm_data_protection_backup_vault.data
+  values = {
+    id       = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/telcoin-rg/providers/Microsoft.DataProtection/backupVaults/telcoin-disk-backup"
+    identity = { principal_id = "11111111-1111-1111-1111-111111111111", tenant_id = "22222222-2222-2222-2222-222222222222" }
+  }
 }
 
 override_resource {
@@ -134,7 +174,7 @@ run "keys_backup_enabled" {
         "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action",
       ]) &&
       length(azurerm_role_definition.node_keys_writer[0].permissions[0].actions) == 0 &&
-      length(azurerm_role_definition.node_keys_writer[0].permissions[0].not_data_actions) == 0
+      length(coalesce(azurerm_role_definition.node_keys_writer[0].permissions[0].not_data_actions, [])) == 0
     )
     error_message = "The writers' role creates blobs and nothing else: no read, no delete."
   }
