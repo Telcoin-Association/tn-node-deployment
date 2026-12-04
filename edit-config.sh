@@ -1768,7 +1768,10 @@ edit_trusted_keep() {
 # entries of the operator's). On a host set up by an older release (EDIT_ADM_LEGACY)
 # the map TRUSTED_NODES_FILE names is checked and kept as the copy first
 # (edit_trusted_keep; a node binary that cannot be run to check the map the node
-# already runs with warns, as for the merged map). In mode closed, the network's
+# already runs with warns, as for the merged map), and TRUSTED_NODES_LOCAL_FILE is
+# recorded at once (edit_admission_meta), so no later stop leaves the merged map
+# where .node-meta still names the operator's; a copy already there with other
+# bytes is refused, naming both files. In mode closed, the network's
 # pinned trusted_nodes.yaml and bootstrap_servers.yaml in DIR (default
 # tn_chain_configs_dir NETWORK, where menu 13 puts them) are merged in, each
 # checked against its pin first. tn_trusted_nodes_merge
@@ -1783,11 +1786,11 @@ edit_trusted_keep() {
 # empty one removes the file. Sets EDIT_ADM_TRUSTED (the map, or empty) and says what
 # went in. rc 1, reported, when the recorded copy is missing, a pinned file is missing
 # or changed in DIR (named, with menu 13 when DIR is the default), or the merge or a
-# check refuses; nothing has been written then except the copy of an older host's map,
-# which the caller's rollback puts back.
+# check refuses; nothing has been written then except the copy of an older host's map
+# and its record, which the caller's rollback puts back.
 edit_trusted_merge() {
     local mode="$1" dir="${2:-}" hint="" net cfg dest key f tmp out msg dd rc=0 n
-    local mine=none published=none servers=none peers=none o=0 p=0 b=0 merged_from="" list="" tag
+    local mine=none published=none servers=none peers=none o=0 p=0 b=0 merged_from="" list="" tag copy
     cfg="$(tn_resolve_config_dir)"
     dest="${cfg}/trusted-nodes.yaml"
     EDIT_ADM_TRUSTED=""
@@ -1828,7 +1831,19 @@ edit_trusted_merge() {
     fi
     edit_launch_spec || return 1
     if [[ "$EDIT_ADM_LEGACY" == true && -n "$EDIT_ADM_LOCAL" ]]; then
+        # A copy with other bytes is what a run stopped before the record below
+        # leaves: the merged map in TRUSTED_NODES_FILE's file, the operator's in the
+        # copy. Neither is taken as the operator's.
+        copy="${cfg}/trusted-nodes.local.yaml"
+        if [[ -e "$copy" || -L "$copy" ]] && ! cmp -s "$EDIT_ADM_LOCAL" "$copy"; then
+            edit_error "TRUSTED_NODES_FILE in .node-meta names ${EDIT_ADM_LOCAL} as your trusted nodes map (a host set up by an older release), but ${copy} already exists and differs from it: an edit stopped after it merged the published nodes into ${EDIT_ADM_LOCAL} leaves them that way, so neither is taken as yours. Check ${copy}, then set trusted_nodes to your map again (${copy} itself, if it is yours), or to default or none"
+            return 1
+        fi
         edit_trusted_keep "$EDIT_ADM_LOCAL" installed || return 1
+        # Recorded now, while the edit is pending and before the merged map replaces
+        # the operator's: menu 13 stops being pending once the chain configs are
+        # copied, before edit_admission_write records the keys.
+        edit_admission_meta TRUSTED_NODES_LOCAL_FILE "$EDIT_ADM_LOCAL" || return 1
     fi
     EDIT_ADM_LEGACY=false
     [[ -z "$EDIT_ADM_LOCAL" ]] || mine="$EDIT_ADM_LOCAL"

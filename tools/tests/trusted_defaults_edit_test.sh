@@ -42,6 +42,12 @@
 #                  and the P2P committee allowlist is synced, also when the merge
 #                  changed nothing; a merge the new pins refuse leaves the chain
 #                  configs and every file as they were;
+#   stopped        menu 13 on a host set up by an older release, stopped by
+#                  SIGTERM once the chain configs are copied, leaves .node-meta
+#                  naming the operator's copy, and the next edit counts the
+#                  published nodes as published; a host left with the merged
+#                  map in TRUSTED_NODES_FILE's file and another copy is refused,
+#                  naming both, until trusted_nodes names the copy again;
 #   the budget     past 64 privileged peers the count is a warning, and every
 #                  entry is kept.
 #
@@ -55,7 +61,9 @@
 # systemctl, the committee guard, the epoch wait, the lock, tn_launch_runner and
 # the node's parse check are stand-ins too, and tn_as_service_user runs through
 # the setpriv, id and getent PATH stubs of that test. tn_network_config_render is
-# the library's own behind a wrapper that logs its arguments. The pins are the
+# the library's own behind a wrapper that logs its arguments (and, for the case
+# refresh-term, which installs main's EXIT and TERM traps first, sends the run
+# SIGTERM as the render ends). The pins are the
 # stand-ins of trusted_defaults_setup_test.sh: on mainnet tn_chain_config_pin,
 # tn_bootstrap_servers_pin, tn_trusted_nodes_pin and tn_committee_peers_pin
 # print the sha256 of the file of that name under pins/mainnet, and
@@ -209,9 +217,14 @@ resolve_target() {
     TARGET_LAUNCH_FILE="$ECA_DIR/fx/usr/local/libexec/telcoin/tn-start"
 }
 eval "real_render() $(declare -f tn_network_config_render | sed 1d)"
+# ECA_STOP=render: the run (the driver's shell, $$) is sent SIGTERM as the render
+# ends; the render itself runs in a command substitution
 tn_network_config_render() {
+    local rc=0
     rec "render $*"
-    real_render "$@"
+    real_render "$@" || rc=$?
+    if [ "${ECA_STOP:-}" = render ]; then kill -TERM $$; fi
+    return "$rc"
 }
 # the pins: on mainnet the sha256 of pins/mainnet/<file>, nothing when it is absent,
 # and the tag in pins/mainnet/TAG; on any other network the library's own
@@ -257,6 +270,15 @@ case "$1" in
     menu-trusted) edit_trusted_nodes ;;
     # a repository checkout, so menu 13 offers no clone
     refresh) mkdir -p "${TN_ROOT_PREFIX}${TN_SOURCE_DIR}/.git"; refresh_chain_configs ;;
+    # menu 13 under the EXIT and TERM traps main installs, sent SIGTERM as the
+    # render ends
+    refresh-term)
+        trap edit_on_exit EXIT
+        trap 'EDIT_SIGNAL=TERM; exit 143' TERM
+        ECA_STOP=render
+        mkdir -p "${TN_ROOT_PREFIX}${TN_SOURCE_DIR}/.git"
+        refresh_chain_configs
+        ;;
 esac
 DRV
 
@@ -761,6 +783,42 @@ check "menu 13: refused: the data dir keeps its chain configs, every file byte-i
     "$(same "$T/in/parameters.yaml" "$DD/parameters.yaml") $(changed)"
 check "menu 13: refused: nothing rendered, restarted or synced" "|" "$(calls)|$(fwcalls)"
 DRV_IN=""
+
+# -----------------------------------------------------------------------------
+# legacy, stopped: menu 13 on a host set up by an older release, stopped by SIGTERM
+# once the chain configs are copied, as network-config is written
+# -----------------------------------------------------------------------------
+reset ADMISSION_MODE=closed "TRUSTED_NODES_FILE=${DEST}"
+cp "$T/in/hubs.yaml" "$DEST"
+pin_move v1.0.1 bootstrap_servers.yaml "$T/in/servers-9.yaml"
+DRV_IN="$T/in/menu.txt"
+printf 'y\ny\n\n' > "$DRV_IN"
+drv refresh-term
+DRV_IN=""
+check "legacy, stopped: rc 143, nothing put back: the operator's copy and the merged map stay, network-config rendered" "143 no same 18 render ${DD} closed ${DEST} none;" \
+    "$RC $(has "$OUT" "rolled back") $(same "$T/in/hubs.yaml" "$LOCAL") $(nkeys "$DEST") $(calls)"
+check "legacy, stopped: .node-meta names the operator's copy already" \
+    "ADMISSION_MODE=closed TRUSTED_NODES_LOCAL_FILE=${LOCAL} TRUSTED_NODES_FILE=${DEST}" "$(records)"
+drv set admission=closed
+check "legacy, stopped: the next edit keeps the operator's two hubs as the copy" "0 same" "$RC $(same "$T/in/hubs.yaml" "$LOCAL")"
+check_has "legacy, stopped: the next edit counts the published nodes as published" \
+    "  [OK]  Trusted nodes: 18 installed in ${DEST}: 2 from ${LOCAL}, 7 from trusted_nodes.yaml and 9 bootstrap servers at v1.0.1" "$OUT"
+# a host a run without that record left behind: the merged map in trusted-nodes.yaml,
+# the operator's in the copy, and .node-meta without TRUSTED_NODES_LOCAL_FILE
+reset ADMISSION_MODE=closed "TRUSTED_NODES_LOCAL_FILE=" "TRUSTED_NODES_FILE="
+drv set "trusted_nodes=$T/in/hubs.yaml"
+grep -v '^TRUSTED_NODES_LOCAL_FILE=' "$META" > "$T/meta.tmp"
+cat "$T/meta.tmp" > "$META"
+snap
+drv set admission=closed
+check "legacy, left behind: the next edit is refused, naming both maps, every file byte-identical" "1 yes " \
+    "$RC $(has "$OUT" "TRUSTED_NODES_FILE in .node-meta names ${DEST} as your trusted nodes map (a host set up by an older release), but ${LOCAL} already exists and differs from it: an edit stopped after it merged the published nodes into ${DEST} leaves them that way, so neither is taken as yours. Check ${LOCAL}, then set trusted_nodes to your map again (${LOCAL} itself, if it is yours), or to default or none") $(changed)"
+check "legacy, left behind: refused: nothing rendered or restarted" "" "$(calls)"
+drv set "trusted_nodes=${LOCAL}"
+check "legacy, left behind: trusted_nodes=<the copy> takes it as the operator's map again" \
+    "0 same ADMISSION_MODE=closed TRUSTED_NODES_LOCAL_FILE=${LOCAL} TRUSTED_NODES_FILE=${DEST}" "$RC $(same "$T/in/hubs.yaml" "$LOCAL") $(records)"
+check_has "legacy, left behind: then the published nodes count as published" \
+    "  [OK]  Trusted nodes: 19 installed in ${DEST}: 2 from ${LOCAL}, 7 from trusted_nodes.yaml and 10 bootstrap servers at v1.0.0" "$OUT"
 
 # -----------------------------------------------------------------------------
 # the budget: past 64 privileged peers the count is a warning
