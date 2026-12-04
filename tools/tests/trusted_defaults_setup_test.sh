@@ -44,10 +44,14 @@
 #   the copy       a genesis validator whose chain-config directory lacks the
 #                  pinned committee_peers.yaml, holds another one or one others
 #                  cannot read stops before anything is copied; an observer does
-#                  not read it; a missing trusted_nodes.yaml stops the merge of
-#                  a closed install, and an open one does not read it; with no
-#                  chain configs found the hint names the pinned files a closed
-#                  install reads;
+#                  not read it; a missing or changed trusted_nodes.yaml or
+#                  bootstrap_servers.yaml stops a closed install there too, a
+#                  first install, a --json finalize and a re-run after a pin move
+#                  alike, and the refused run leaves the host's files as it found
+#                  them; open, grace, none and a file pinned to nothing read
+#                  neither; one replaced after that check is refused by the
+#                  merge's check of its copy; with no chain configs found the
+#                  hint names the pinned files a closed install reads;
 #   the read-back  with no mode, a recorded bootstrap map is kept where only
 #                  committee_peers.yaml is pinned;
 #   the bound      a published file past 64 KiB, or one with no end, is read 65537
@@ -73,8 +77,9 @@
 # ensure_chain_configs_available (which copies the pinned set from pins/<network>
 # into tn_chain_configs_dir) are stand-ins, with the setpriv, id and getent PATH stubs
 # of that test; tn_network_config_render is the library's own behind a wrapper that
-# logs its arguments, and mktemp the real one behind a wrapper that can swap the
-# bootstrap map's source first (SNM_GROW). With SNM_TRAPS the driver sets main's own
+# logs its arguments, mktemp the real one behind a wrapper that can swap the
+# bootstrap map's source first (SNM_GROW), and tn_chain_config_extra_check the real one
+# behind a wrapper that can swap the file after it (SNM_SWAP). With SNM_TRAPS the driver sets main's own
 # traps (its trap lines, from declare -f main), and SNM_KILL sends it TERM from the
 # check of the merge's copy or the write of the merged map. The pins are stand-ins too: on mainnet tn_chain_config_pin,
 # tn_bootstrap_servers_pin, tn_trusted_nodes_pin and tn_committee_peers_pin print
@@ -213,14 +218,17 @@ mktemp() {
     command mktemp "$@"
 }
 # a published file replaced in the chain-config directory right after it is checked
-# (SNM_SWAP=FILE:SOURCE): the real check of FILE, wherever it is, then SOURCE copied
-# over cc/FILE, as another account that can write the directory could
+# (SNM_SWAP=FILE:SOURCE): the real check of FILE, wherever it is (with SNM_SWAP_AT=copy
+# only the merge's check of its copy), then SOURCE linked over cc/FILE, as another
+# account that can write the directory could; a hard link, so a SOURCE past the case's
+# file-size limit (SNM_FSIZE) takes its place too
 eval "real_extra_check() $(declare -f tn_chain_config_extra_check | sed 1d)"
 tn_chain_config_extra_check() {
     local rc=0
     real_extra_check "$@" || rc=$?
-    if [ -n "${SNM_SWAP:-}" ] && [ "${3:-}" = "${SNM_SWAP%%:*}" ]; then
-        cp "${SNM_SWAP#*:}" "$SNM_DIR/cc/${3}"
+    if [ -n "${SNM_SWAP:-}" ] && [ "${3:-}" = "${SNM_SWAP%%:*}" ] && [ ! "${SNM_SWAP#*:}" -ef "$SNM_DIR/cc/${3}" ] \
+        && { [ "${SNM_SWAP_AT:-}" != copy ] || [ "${1:-}" = "${SETUP_MERGE_COPIES:-}" ]; }; then
+        ln -f "${SNM_SWAP#*:}" "$SNM_DIR/cc/${3}"
     fi
     # SNM_KILL=copies: the run gets TERM at the check of the merge's first copy
     if [ "${SNM_KILL:-}" = copies ] && [ -n "${SETUP_MERGE_COPIES:-}" ] && [ "${1:-}" = "$SETUP_MERGE_COPIES" ]; then
@@ -355,6 +363,29 @@ changed() {
         fi
     done
     printf '%s\n' "$out"
+}
+# host_files -- every file and link under the host's /etc and /var stand-ins (CFG,
+# .node-meta and the data dir among them), with its sha256 or its target, one a line;
+# .node-meta by its records in any order: meta_set writes a key it sets again at the
+# end, so a re-run that stops after the steps that record the admission settings again
+# (prepare_node_extra_flags, first) has them in another order, each with its value.
+# host_changed BEFORE -- the paths whose line differs from those in BEFORE, a file
+# host_files wrote (nothing when the host is as it was then)
+host_files() {
+    local f
+    (cd "$T/fx" && find etc var \( -type f -o -type l \) -print) | LC_ALL=C sort | while IFS= read -r f; do
+        if [[ -L "$T/fx/$f" ]]; then
+            printf '%s -> %s\n' "$f" "$(readlink "$T/fx/$f")"
+        elif [[ "$f" == */.node-meta ]]; then
+            printf '%s %s sorted\n' "$f" "$(LC_ALL=C sort "$T/fx/$f" | sha256sum | cut -d' ' -f1)"
+        else
+            printf '%s %s\n' "$f" "$(sha256sum < "$T/fx/$f" | cut -d' ' -f1)"
+        fi
+    done
+}
+host_changed() {
+    host_files > "$T/files-after"
+    diff "$1" "$T/files-after" | sed -n 's/^[<>] \([^ ]*\) .*/\1/p' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//'
 }
 
 # ---- inputs -------------------------------------------------------------------
@@ -857,18 +888,103 @@ ni_observer
 rm -f "$CC/committee_peers.yaml"
 SNM_MODE=closed drv install
 check "missing: a node outside the committee does not read it" "0 same" "$RC $(same "$FX/bootstrap_servers.yaml" "$CFG/bootstrap-peers.yaml")"
-# the published trusted nodes are read at the merge, from the same directory
+# The published trusted nodes and bootstrap servers, which the merge of a closed install
+# reads from the same directory, are checked with the chain configs: a missing or
+# changed one stops setup before anything is copied, so a refused run leaves every file
+# of the host as it found it (host_files): a first install as the steps before the copy
+# leave it (the driver's keygen case runs them alone), a --json finalize as keygen left
+# it, a re-run after a pin move as the installed node was.
+# w_early FILE [TAG] -- that stop, for FILE at TAG (v1.0.0)
+w_early() {
+    printf 'The mainnet chain configs at %s publish %s, whose nodes a closed install trusts, and %s has no pinned copy of it (see above). Put chain-configs/mainnet/%s of %s there and run setup again; nothing was copied.' \
+        "${2:-v1.0.0}" "$1" "$CC" "$1" "${2:-v1.0.0}"
+}
+# a first install of a node outside the committee, no trusted_nodes.yaml
+reset
+ni_observer
+SNM_MODE=closed SNM_TRUSTED="$T/in/hubs.yaml" drv keygen
+host_files > "$T/files-before"
 reset
 ni_observer
 rm -f "$CC/trusted_nodes.yaml"
+SNM_MODE=closed SNM_TRUSTED="$T/in/hubs.yaml" drv install
+check "early: no trusted_nodes.yaml: a closed first install stops at the chain-config check, naming the file" "1 yes yes" \
+    "$RC $(has "$OUT" "${CC}/trusted_nodes.yaml is missing or not a regular file.") $(has "$OUT" "$(w_early trusted_nodes.yaml)")"
+check "early: no trusted_nodes.yaml: the host's files are those the steps before the copy leave, byte for byte" "" \
+    "$(host_changed "$T/files-before")"
+check "early: no trusted_nodes.yaml: nothing merged, recorded or rendered" "no |" \
+    "$(exists "$CFG/trusted-nodes.yaml") $(metakey TRUSTED_NODES_FILE)|$(logf "$T/render.log")"
+# a first install of a genesis validator, whose bootstrap map is committee_peers.yaml:
+# bootstrap_servers.yaml, which only the merge reads, does not carry the pin
+reset
+ni_validator
+SNM_MODE=closed drv keygen
+host_files > "$T/files-before"
+reset
+ni_validator
+printf '# changed\n' >> "$CC/bootstrap_servers.yaml"
 SNM_MODE=closed drv install
-check "missing: a missing trusted_nodes.yaml stops the merge with the text; nothing merged or rendered" "1 yes yes no |" \
-    "$RC $(has "$OUT" "${CC}/trusted_nodes.yaml is missing or not a regular file.") $(has "$OUT" "The mainnet chain configs at v1.0.0 publish trusted_nodes.yaml, whose nodes a closed install trusts, and ${CC} has no pinned copy of it (see above). Put chain-configs/mainnet/trusted_nodes.yaml of v1.0.0 there and run setup again; the trusted nodes map was not merged.") $(exists "$CFG/trusted-nodes.yaml") $(metakey TRUSTED_NODES_FILE)|$(logf "$T/render.log")"
+check "early: a changed bootstrap_servers.yaml: a closed genesis validator's first install stops at the chain-config check" "1 yes yes" \
+    "$RC $(has "$OUT" "${CC}/bootstrap_servers.yaml: sha256 $(sha256sum < "$CC/bootstrap_servers.yaml" | cut -d' ' -f1), expected $(sha256sum < "$PIN/bootstrap_servers.yaml" | cut -d' ' -f1) (mainnet).") $(has "$OUT" "$(w_early bootstrap_servers.yaml)")"
+check "early: a changed bootstrap_servers.yaml: the host's files are those the steps before the copy leave, byte for byte" "" \
+    "$(host_changed "$T/files-before")"
+# --json: keygen, then a finalize whose trusted_nodes.yaml does not carry the pin
 reset
 ni_observer
+SNM_JSON=true SNM_PHASE=keygen SNM_MODE=closed SNM_TRUSTED="$T/in/hubs.yaml" drv keygen
+host_files > "$T/files-before"
+printf '# changed\n' >> "$CC/trusted_nodes.yaml"
+SNM_JSON=true SNM_PHASE=finalize drv finalize
+check "early, --json: a changed trusted_nodes.yaml: finalize stops at the chain-config check, with the error event" "1 yes" \
+    "$RC $(has "$(logf "$T/events")" "{\"event\":\"error\",\"msg\":\"$(w_early trusted_nodes.yaml)\"}")"
+check "early, --json: a changed trusted_nodes.yaml: the host's files are those keygen left, byte for byte" "" \
+    "$(host_changed "$T/files-before")"
+# a re-run over an installed genesis validator after the pins move to a tag whose
+# parameters.yaml differs: no trusted_nodes.yaml, then a changed bootstrap_servers.yaml
+reset
+ni_validator
+SNM_MODE=closed SNM_TRUSTED="$T/in/hubs.yaml" drv install
+check "early: re-run: first the install completes" 0 "$RC"
+host_files > "$T/files-before"
+chain_configs v1.0.1
+printf 'parameters: the mainnet fixture at v1.0.1\n' > "$CC/parameters.yaml"
+cp "$CC/parameters.yaml" "$PIN/parameters.yaml"
 rm -f "$CC/trusted_nodes.yaml"
-SNM_MODE=open SNM_TRUSTED="$T/in/hubs.yaml" drv install
-check "missing: an open install does not read it" "0 same" "$RC $(same "$T/in/hubs.yaml" "$CFG/trusted-nodes.yaml")"
+drv install
+check "early: re-run after a pin move, no trusted_nodes.yaml: stops at the chain-config check" "1 yes" \
+    "$RC $(has "$OUT" "$(w_early trusted_nodes.yaml v1.0.1)")"
+check "early: re-run after a pin move, no trusted_nodes.yaml: every file of the installed node as it was, byte for byte (.node-meta: its records)" "" \
+    "$(host_changed "$T/files-before")"
+cp "$PIN/trusted_nodes.yaml" "$CC/trusted_nodes.yaml"
+printf '# changed\n' >> "$CC/bootstrap_servers.yaml"
+drv install
+check "early: re-run after a pin move, a changed bootstrap_servers.yaml: stops at the chain-config check" "1 yes" \
+    "$RC $(has "$OUT" "$(w_early bootstrap_servers.yaml v1.0.1)")"
+check "early: re-run after a pin move, a changed bootstrap_servers.yaml: every file of the installed node as it was, byte for byte (.node-meta: its records)" "" \
+    "$(host_changed "$T/files-before")"
+# where the merge reads neither file the check does not either: open and grace (with
+# --bootstrap-peers, so no bootstrap default reads bootstrap_servers.yaml), none, and a
+# file the network pins nothing for (testnet, above, pins neither)
+for m in open grace; do
+    reset
+    ni_validator
+    rm -f "$CC/trusted_nodes.yaml" "$CC/bootstrap_servers.yaml"
+    SNM_MODE="$m" SNM_TRUSTED="$T/in/hubs.yaml" SNM_PEERS="$T/in/peers-own.yaml" drv install
+    check "early: ${m}, neither file in the directory: completes, the operator's map alone" "0 same" \
+        "$RC $(same "$T/in/hubs.yaml" "$CFG/trusted-nodes.yaml")"
+done
+reset
+ni_validator
+rm -f "$CC/trusted_nodes.yaml" "$CC/bootstrap_servers.yaml"
+SNM_MODE=closed SNM_TRUSTED=none drv install
+check "early: closed with --trusted-nodes none, neither file in the directory: completes with no trusted nodes map" "0 no" \
+    "$RC $(exists "$CFG/trusted-nodes.yaml")"
+reset
+ni_observer
+rm -f "$CC/trusted_nodes.yaml" "$PIN/trusted_nodes.yaml"
+SNM_MODE=closed drv install
+check "early: closed, trusted_nodes.yaml pinned to nothing and absent: completes with the bootstrap servers alone" \
+    "0 $(map_keys "$FX/bootstrap_servers.yaml" | tr '\n' ' ')" "$RC $(map_keys "$CFG/trusted-nodes.yaml" | tr '\n' ' ')"
 # no chain-config directory at all: the hint names the pinned files a closed install
 # reads (a --json run stops after it instead of asking)
 H_CLOSED="With --admission closed, copy trusted_nodes.yaml and committee_peers.yaml from there too: the node's trusted nodes, and a genesis validator's bootstrap peers, come from them."
@@ -913,14 +1029,21 @@ check "read-back: no mode: nothing merged or rendered" "no " "$(exists "$CFG/tru
 
 # -----------------------------------------------------------------------------
 # the swap: a published file replaced in the chain-config directory right after its
-# pin is checked (SNM_SWAP). The merge reads a root-only copy whose pin it checked;
-# the bootstrap map's copy must carry the pin when it is installed (the real
-# installer, SNM_REAL_INSTALL).
+# pin is checked (SNM_SWAP; SNM_SWAP_AT=copy: after the merge's check of its copy), or
+# as the bootstrap map's installer makes its temp file, after every check (SNM_GROW).
+# The merge reads a root-only copy whose pin it checked, so a file replaced after the
+# chain-config check is refused there; the bootstrap map's copy must carry the pin when
+# it is installed (the real installer, SNM_REAL_INSTALL).
 # -----------------------------------------------------------------------------
 reset
 ni_observer
 SNM_MODE=closed SNM_SWAP="trusted_nodes.yaml:$T/in/trusted-swapped.yaml" drv install
-check "swap: trusted_nodes.yaml replaced after its check: completes; the directory holds the other file now" "0 same" \
+check "swap: trusted_nodes.yaml replaced after the chain-config check: the merge's check of its copy stops setup, naming the file" "1 yes yes no" \
+    "$RC $(has "$OUT" "${CC}/trusted_nodes.yaml: sha256 $(sha256sum < "$T/in/trusted-swapped.yaml" | cut -d' ' -f1), expected $(sha256sum < "$PIN/trusted_nodes.yaml" | cut -d' ' -f1) (mainnet).") $(has "$OUT" "Put chain-configs/mainnet/trusted_nodes.yaml of v1.0.0 there and run setup again; the trusted nodes map was not merged.") $(exists "$CFG/trusted-nodes.yaml")"
+reset
+ni_observer
+SNM_MODE=closed SNM_SWAP="trusted_nodes.yaml:$T/in/trusted-swapped.yaml" SNM_SWAP_AT=copy drv install
+check "swap: trusted_nodes.yaml replaced after the merge's check of its copy: completes; the directory holds the other file now" "0 same" \
     "$RC $(same "$T/in/trusted-swapped.yaml" "$CC/trusted_nodes.yaml")"
 check "swap: the merged map is the checked file's: the 17 defaults, no added node, in network-config too" "${DEFAULTS}|${DEFAULTS}|0" \
     "$(map_keys "$CFG/trusted-nodes.yaml")|$(nc_keys trusted_nodes)|$(grep -c '203\.0\.113\.66' "$CFG/trusted-nodes.yaml")"
@@ -928,8 +1051,8 @@ check "swap: the merge's lines name the directory's files, and its copies are go
     "$(has "$OUT" "${CFG}/trusted-nodes.published.") $(leftovers)"
 reset
 ni_validator
-SNM_MODE=closed SNM_SWAP="bootstrap_servers.yaml:$T/in/servers-swapped.yaml" drv install
-check "swap: bootstrap_servers.yaml replaced after the merge's check: the merged map holds the checked servers" "0 ${S1_PA} 0" \
+SNM_MODE=closed SNM_SWAP="bootstrap_servers.yaml:$T/in/servers-swapped.yaml" SNM_SWAP_AT=copy drv install
+check "swap: bootstrap_servers.yaml replaced after the merge's check of its copy: the merged map holds the checked servers" "0 ${S1_PA} 0" \
     "$RC $(awk -v k="${S1_KEY}:" '$0 == k { f = 1; next } f && /network_address:/ { print $2; exit }' "$CFG/trusted-nodes.yaml") $(grep -c '203\.0\.113\.66' "$CFG/trusted-nodes.yaml")"
 reset
 ni_validator
@@ -945,22 +1068,21 @@ check "swap: committee_peers.yaml replaced: no bootstrap map installed or record
     "$(exists "$CFG/bootstrap-peers.yaml") $(metakey BOOTSTRAP_PEERS_FILE) $(exists "$CFG/trusted-nodes.yaml") $(same "$T/in/nc-before" "$NC") $(logf "$T/render.log")|$(leftovers)"
 reset
 ni_observer
-SNM_MODE=closed SNM_REAL_INSTALL=1 SNM_SWAP="bootstrap_servers.yaml:$T/in/servers-swapped.yaml" drv install
-check "swap: bootstrap_servers.yaml replaced after the bootstrap default's check: setup stops, naming the file and its pin; nothing installed" "1 yes no|" \
+SNM_MODE=closed SNM_REAL_INSTALL=1 SNM_GROW="$CC/bootstrap_servers.yaml:$T/in/servers-swapped.yaml" drv install
+check "swap: bootstrap_servers.yaml replaced after its checks, as the installer makes its temp file: setup stops, naming the file and its pin; nothing installed" "1 yes no|" \
     "$RC $(has "$OUT" "${CC}/bootstrap_servers.yaml changed after it was checked: sha256 $(sha256sum < "$T/in/servers-swapped.yaml" | cut -d' ' -f1), expected $(sha256sum < "$PIN/bootstrap_servers.yaml" | cut -d' ' -f1) (the mainnet pin of bootstrap_servers.yaml); the bootstrap peers map was not installed.") $(exists "$CFG/bootstrap-peers.yaml")|$(logf "$T/render.log")"
 # a published file past the 64 KiB cap, or one with no end (a sparse file of 1 GiB
-# stands in for /dev/zero; SNM_FSIZE stops a read that does not stop at 4 MiB): each
-# read of the chain-config directory copies 65537 bytes, one past the cap, and the
-# check of the copy refuses it
+# stands in for /dev/zero; SNM_FSIZE stops a read that does not stop at 4 MiB), in
+# place after the chain-config check or the installer's: each read of the chain-config
+# directory copies 65537 bytes, one past the cap, and the check of the copy refuses it
 sparse() { rm -f "$1"; truncate -s "$2" "$1" 2>/dev/null || dd if=/dev/null of="$1" bs=1 count=0 seek="$2" 2>/dev/null; }
 sparse "$T/in/endless" 1073741824
 sparse "$T/in/zeros-65537" 65537
 reset
 ni_observer
-sparse "$CC/trusted_nodes.yaml" 1073741824
-SNM_MODE=closed SNM_FSIZE=4096 drv install
-check "bound: a trusted_nodes.yaml of 1 GiB: the merge checks the pin of its first 65537 bytes, and setup stops" "1 yes yes" \
-    "$RC $(has "$OUT" "${CC}/trusted_nodes.yaml: sha256 $(sha256sum < "$T/in/zeros-65537" | cut -d' ' -f1), expected $(sha256sum < "$PIN/trusted_nodes.yaml" | cut -d' ' -f1) (mainnet).") $(has "$OUT" "The mainnet chain configs at v1.0.0 publish trusted_nodes.yaml, whose nodes a closed install trusts, and ${CC} has no pinned copy of it (see above).")"
+SNM_MODE=closed SNM_FSIZE=4096 SNM_SWAP="trusted_nodes.yaml:$T/in/endless" drv install
+check "bound: a trusted_nodes.yaml of 1 GiB after the chain-config check: the merge checks the pin of its first 65537 bytes, and setup stops" "1 yes yes" \
+    "$RC $(has "$OUT" "${CC}/trusted_nodes.yaml: sha256 $(sha256sum < "$T/in/zeros-65537" | cut -d' ' -f1), expected $(sha256sum < "$PIN/trusted_nodes.yaml" | cut -d' ' -f1) (mainnet).") $(has "$OUT" "The mainnet chain configs at v1.0.0 publish trusted_nodes.yaml, whose nodes a closed install trusts, and ${CC} has no pinned copy of it (see above). Put chain-configs/mainnet/trusted_nodes.yaml of v1.0.0 there and run setup again; the trusted nodes map was not merged.")"
 check "bound: the merge's copy is gone; nothing merged, recorded or rendered" "0 no |" \
     "$(leftovers) $(exists "$CFG/trusted-nodes.yaml") $(metakey TRUSTED_NODES_FILE)|$(logf "$T/render.log")"
 reset

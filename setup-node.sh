@@ -3119,6 +3119,16 @@ step_write_config() {
     tn_chain_configs_check "$found" "$NETWORK" setup_progress \
         || setup_fail "The chain configs in ${found} do not match the ${NETWORK} pins (see above); nothing was copied."
     setup_default_bootstrap_peers "$found"
+    # And the published files the merge of a closed install reads (the condition is
+    # setup_trusted_nodes_merge's): a missing or changed one would stop setup there,
+    # after the chain configs, the bootstrap peers map and .node-meta were written, so
+    # it stops setup here. The merge checks its own copies again.
+    if [[ "$ADMISSION_MODE" == "closed" && "$TRUSTED_NODES_SRC" != none ]]; then
+        for f in trusted_nodes.yaml bootstrap_servers.yaml; do
+            tn_chain_config_extra_check "$found" "$NETWORK" "$f" setup_progress \
+                || setup_fail "The ${NETWORK} chain configs at ${tag} publish ${f}, whose nodes a closed install trusts, and ${found} has no pinned copy of it (see above). Put chain-configs/${NETWORK}/${f} of ${tag} there and run setup again; nothing was copied."
+        done
+    fi
     # The service user copies them, so it reads only what it may read: a
     # chain-config directory it cannot read stops setup here.
     if ! tn_as_service_user cp -- "${found}/genesis.yaml" "${genesis_dir}/genesis.yaml" \
@@ -3589,7 +3599,9 @@ setup_merge_copies_rm() {
 # key. That directory may be one other accounts can write (--genesis-dir), so each
 # published file is copied into a directory only root can write (SETUP_MERGE_COPIES,
 # removed once the merge has run), its pin is checked on the copy, and the merge reads
-# the copy; the messages name the file the copy came from. The temp file the map is
+# the copy; the messages name the file the copy came from. step_write_config checked
+# both files in that directory under the same condition before it copied anything, so
+# a refusal here is of a file that changed since. The temp file the map is
 # merged into is SETUP_MERGE_TMP while it exists, and json_on_exit removes it and the
 # copies, so a signal does not leave them behind.
 # The bootstrap peers map is compared too when it is the pinned committee_peers.yaml (a
