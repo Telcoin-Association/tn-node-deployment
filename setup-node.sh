@@ -3614,7 +3614,8 @@ setup_merge_copies_rm() {
 # empty one removes the file. Records TRUSTED_NODES_FILE (the map, or empty), sets
 # SETUP_TRUSTED_MAP (the map, or none) and SETUP_TRUSTED_COUNTS, and says what went in;
 # on a closed install it then gives the number of privileged peers when it is past the
-# node's reserve (tn_privileged_peers_check), and on mainnet warns when no node is
+# node's reserve (tn_privileged_peers_check; a warning past the connections a swarm
+# holds, or when the count cannot be made), and on mainnet warns when no node is
 # trusted at all. Any refusal stops setup.
 setup_trusted_nodes_merge() {
     local dir="${SETUP_CHAIN_CONFIGS_DIR:-}" dest="${CONFIG_DIR}/trusted-nodes.yaml" tag f spec copy
@@ -3738,9 +3739,10 @@ setup_trusted_nodes_merge() {
     if [[ "$ADMISSION_MODE" == "closed" ]]; then
         rc=0
         msg="$(tn_privileged_peers_check "$DATA_DIR" "$SETUP_TRUSTED_MAP")" || rc=$?
+        # rc 2: past the connections a swarm holds; rc 4: the count could not be made
         case "$rc" in
             0) ;;
-            2) setup_warn "$msg" ;;
+            2|4) setup_warn "$msg" ;;
             *) setup_progress log "$msg" ;;
         esac
         if [[ "$NETWORK" == "mainnet" && "$SETUP_TRUSTED_MAP" == none ]]; then

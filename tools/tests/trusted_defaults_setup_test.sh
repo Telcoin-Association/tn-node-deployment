@@ -61,7 +61,9 @@
 #                  after the merged map is installed, leaves neither the copies nor
 #                  the merge's temp file;
 #   the budget     past 64 privileged peers the count is a warning, and every
-#                  entry is kept.
+#                  entry is kept; a count that cannot be made (node-info.yaml
+#                  with no bls_public_key, a committee with no validator) is a
+#                  warning too, in --json a log event that starts WARNING:.
 #
 #   bash tools/tests/trusted_defaults_setup_test.sh
 #   docker run --rm -v "$PWD:/w" -w /w bash:3.2 bash tools/tests/run.sh tools/tests/trusted_defaults_setup_test.sh
@@ -1134,12 +1136,39 @@ check "signal: a refusal in the merge with main's traps: rc 1, nothing left, no 
     "$RC $(leftovers) $(has "$OUT" "rm: ")"
 
 # -----------------------------------------------------------------------------
-# the budget: past 64 privileged peers the count is a warning
+# the budget: past 64 privileged peers the count is a warning, and so is a count
+# that cannot be made (tn_privileged_peers_check rc 4)
 # -----------------------------------------------------------------------------
 reset
 ni_validator
 SNM_MODE=closed SNM_TRUSTED="$T/in/hubs-50.yaml" drv install
 check "budget: 50 hubs of the operator's and the 17 defaults: completes, every entry kept" "0 67" "$RC $(nkeys "$CFG/trusted-nodes.yaml")"
 check_has "budget: 76 privileged peers is a warning" "  [WARN] $(priv_over 76 9 67 0)" "$OUT"
+# node-info.yaml with no bls_public_key: the network keys of ni_observer alone. The
+# merge reads that key for any map, so the run trusts no node (--trusted-nodes none).
+ni_nokey() {
+    ni_observer
+    grep -v '^bls_public_key:' "$DD/node-info.yaml" > "$T/ni-nokey"
+    mv "$T/ni-nokey" "$DD/node-info.yaml"
+}
+W_NOKEY="cannot count the privileged peers: cannot read this node's BLS key from ${DD}/node-info.yaml"
+reset
+ni_nokey
+SNM_MODE=closed SNM_TRUSTED=none drv install
+check "budget: no bls_public_key in node-info.yaml: completes; the count it cannot make is a warning, not an ordinary line" "0 yes no" \
+    "$RC $(has "$OUT" "  [WARN] ${W_NOKEY}") $(has "$OUT" "  ->  cannot count")"
+reset
+ni_nokey
+SNM_JSON=true SNM_PHASE=finalize SNM_MODE=closed SNM_TRUSTED=none drv install
+check "budget: no bls_public_key, --json: a log event starting WARNING:, as the other warnings" "0 yes no" \
+    "$RC $(has "$(logf "$T/events")" "{\"event\":\"log\",\"msg\":\"WARNING: ${W_NOKEY}\"}") $(has "$(logf "$T/events")" "\"msg\":\"cannot count")"
+# a genesis committee.yaml (pinned, so copied) that names no validator under authorities
+reset
+ni_observer
+printf 'epoch: 0\n' > "$CC/committee.yaml"
+cp "$CC/committee.yaml" "$PIN/committee.yaml"
+SNM_MODE=closed drv install
+check "budget: a committee.yaml with no validator: completes with the 17 defaults; the count it cannot make is a warning" "0 17 yes" \
+    "$RC $(nkeys "$CFG/trusted-nodes.yaml") $(has "$OUT" "  [WARN] cannot count the privileged peers: ${DD}/genesis/committee.yaml names no validator under authorities")"
 
 finish
