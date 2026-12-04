@@ -50,6 +50,9 @@
 #                  install reads;
 #   the read-back  with no mode, a recorded bootstrap map is kept where only
 #                  committee_peers.yaml is pinned;
+#   the bound      a published file past 64 KiB, or one with no end, is read 65537
+#                  bytes far at the merge and by the bootstrap map's installer, and
+#                  the copy is refused and removed;
 #   the budget     past 64 privileged peers the count is a warning, and every
 #                  entry is kept.
 #
@@ -67,7 +70,8 @@
 # ensure_chain_configs_available (which copies the pinned set from pins/<network>
 # into tn_chain_configs_dir) are stand-ins, with the setpriv, id and getent PATH stubs
 # of that test; tn_network_config_render is the library's own behind a wrapper that
-# logs its arguments. The pins are stand-ins too: on mainnet tn_chain_config_pin,
+# logs its arguments, and mktemp the real one behind a wrapper that can swap the
+# bootstrap map's source first (SNM_GROW). The pins are stand-ins too: on mainnet tn_chain_config_pin,
 # tn_bootstrap_servers_pin, tn_trusted_nodes_pin and tn_committee_peers_pin print
 # the sha256 of the file of that name under pins/mainnet (nothing when it is
 # absent), and tn_chain_configs_tag prints pins/mainnet/TAG; on testnet they are
@@ -140,6 +144,9 @@ chmod 0755 "$T/bin/id" "$T/bin/getent" "$T/bin/setpriv"
 cat > "$T/sn/drv.sh" <<'DRV'
 # drv.sh CASE -- source the copy of setup-node.sh, then run one case; the
 # variables the case ends with go to SNM_DIR/vars.
+# SNM_FSIZE=KIB: the case's file-size limit, so a read with no end fails at it instead
+# of filling the disk (and dumps no core)
+if [ -n "${SNM_FSIZE:-}" ]; then ulimit -c 0; ulimit -f "$SNM_FSIZE"; fi
 TN_ROOT_PREFIX="$SNM_DIR/root"
 source "$SNM_DIR/sn/setup-node.sh"
 set +e
@@ -185,6 +192,15 @@ install_bootstrap_peers() {
     fi
     [ "$2" = "$3" ] && return 0
     cp "$2" "$3" && chmod 0644 "$3"
+}
+# the source of the bootstrap map replaced right after install_bootstrap_peers checks
+# it (SNM_GROW=SOURCE:TARGET): as the installer makes its temp file, SOURCE becomes a
+# symlink to TARGET, as another account that can write its directory could make it
+mktemp() {
+    if [ -n "${SNM_GROW:-}" ] && [ "${1:-}" = "$CONFIG_DIR/bootstrap-peers.yaml.XXXXXX" ]; then
+        ln -sf "${SNM_GROW#*:}" "${SNM_GROW%%:*}"
+    fi
+    command mktemp "$@"
 }
 # a published file replaced in the chain-config directory right after it is checked
 # (SNM_SWAP=FILE:SOURCE): the real check of FILE, wherever it is, then SOURCE copied
@@ -914,6 +930,28 @@ ni_observer
 SNM_MODE=closed SNM_REAL_INSTALL=1 SNM_SWAP="bootstrap_servers.yaml:$T/in/servers-swapped.yaml" drv install
 check "swap: bootstrap_servers.yaml replaced after the bootstrap default's check: setup stops, naming the file and its pin; nothing installed" "1 yes no|" \
     "$RC $(has "$OUT" "${CC}/bootstrap_servers.yaml changed after it was checked: sha256 $(sha256sum < "$T/in/servers-swapped.yaml" | cut -d' ' -f1), expected $(sha256sum < "$PIN/bootstrap_servers.yaml" | cut -d' ' -f1) (the mainnet pin of bootstrap_servers.yaml); the bootstrap peers map was not installed.") $(exists "$CFG/bootstrap-peers.yaml")|$(logf "$T/render.log")"
+# a published file past the 64 KiB cap, or one with no end (a sparse file of 1 GiB
+# stands in for /dev/zero; SNM_FSIZE stops a read that does not stop at 4 MiB): each
+# read of the chain-config directory copies 65537 bytes, one past the cap, and the
+# check of the copy refuses it
+sparse() { rm -f "$1"; truncate -s "$2" "$1" 2>/dev/null || dd if=/dev/null of="$1" bs=1 count=0 seek="$2" 2>/dev/null; }
+sparse "$T/in/endless" 1073741824
+sparse "$T/in/zeros-65537" 65537
+reset
+ni_observer
+sparse "$CC/trusted_nodes.yaml" 1073741824
+SNM_MODE=closed SNM_FSIZE=4096 drv install
+check "bound: a trusted_nodes.yaml of 1 GiB: the merge checks the pin of its first 65537 bytes, and setup stops" "1 yes yes" \
+    "$RC $(has "$OUT" "${CC}/trusted_nodes.yaml: sha256 $(sha256sum < "$T/in/zeros-65537" | cut -d' ' -f1), expected $(sha256sum < "$PIN/trusted_nodes.yaml" | cut -d' ' -f1) (mainnet).") $(has "$OUT" "The mainnet chain configs at v1.0.0 publish trusted_nodes.yaml, whose nodes a closed install trusts, and ${CC} has no pinned copy of it (see above).")"
+check "bound: the merge's copy is gone; nothing merged, recorded or rendered" "0 no |" \
+    "$(leftovers) $(exists "$CFG/trusted-nodes.yaml") $(metakey TRUSTED_NODES_FILE)|$(logf "$T/render.log")"
+reset
+ni_observer
+SNM_MODE=closed SNM_REAL_INSTALL=1 SNM_FSIZE=4096 SNM_GROW="$CC/bootstrap_servers.yaml:$T/in/endless" drv install
+check "bound: bootstrap_servers.yaml made a link to 1 GiB after the installer's check: the copy is 65537 bytes and fails its check; setup stops" "1 yes yes" \
+    "$RC $(has "$OUT" "--bootstrap-peers: the copy of ${CC}/bootstrap_servers.yaml failed its check: ${CFG}/bootstrap-peers.yaml.") $(has "$OUT" " is 65537 bytes; a peers map may have at most 65536 (64 KiB).")"
+check "bound: the installer's temp file is gone; no bootstrap map installed, nothing rendered" "0 no|" \
+    "$(leftovers) $(exists "$CFG/bootstrap-peers.yaml")|$(logf "$T/render.log")"
 
 # -----------------------------------------------------------------------------
 # the budget: past 64 privileged peers the count is a warning

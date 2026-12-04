@@ -3402,7 +3402,9 @@ install_bootstrap_peers() {
     local spec="$1" src="$2" dest="$3" pinned="${4:-}" tmp msg="" rc=0 got
     msg="$(peers_file_ok "$src")" || setup_fail "--bootstrap-peers: ${msg}."
     tmp="$(mktemp "${dest}.XXXXXX" 2>/dev/null)" || setup_fail "Could not create a temp file next to ${dest}."
-    if ! { cat "$src" > "$tmp" && chmod 0644 "$tmp"; } 2>/dev/null; then
+    # One byte past the 64 KiB a map may hold, which the check of the copy refuses: SRC
+    # may be another file by now, one with no end.
+    if ! { head -c 65537 -- "$src" > "$tmp" && chmod 0644 "$tmp"; } 2>/dev/null; then
         rm -f "$tmp"
         setup_fail "Could not copy ${src} to ${tmp}."
     fi
@@ -3616,9 +3618,11 @@ setup_trusted_nodes_merge() {
                         || { SETUP_MERGE_COPIES=""; setup_fail "Could not create a temporary directory in ${CONFIG_DIR}."; }
                 fi
                 # A file that is missing, not a regular file or unreadable gives no copy,
-                # and the check below says so of the file in dir.
+                # and the check below says so of the file in dir. The read stops one byte
+                # past the 64 KiB a map may hold, so a file swapped in after the tests (one
+                # with no end, say) cannot fill CONFIG_DIR; a copy that long fails its pin.
                 copy="${SETUP_MERGE_COPIES}/${f}"
-                if [[ -L "${dir}/${f}" || ! -f "${dir}/${f}" ]] || ! cat -- "${dir}/${f}" > "$copy" 2>/dev/null; then
+                if [[ -L "${dir}/${f}" || ! -f "${dir}/${f}" ]] || ! head -c 65537 -- "${dir}/${f}" > "$copy" 2>/dev/null; then
                     rm -f -- "$copy"
                 fi
                 if ! tn_chain_config_extra_check "$SETUP_MERGE_COPIES" "$NETWORK" "$f" setup_progress "${dir}/"; then
