@@ -77,7 +77,8 @@ trusts the 17 published nodes there, 7 trusted nodes and 10 bootstrap servers.
   `bootstrap_servers.yaml`, and when that is its map an ordinary line says that `committee_peers`
   is not written, in place of the warning that the map lacks the genesis validators.
 - A closed install prints the number of privileged peers per swarm past the 25 the node's
-  connection reserve is sized for, as a warning past 64; nothing is dropped for the count.
+  connection reserve is sized for, as a warning past 64, and a count that cannot be made is a
+  warning too; nothing is dropped for the count.
 - The mainnet warning for a closed install with no trusted node comes after the merge and names
   `--trusted-nodes default`, so a `--json` keygen no longer prints it.
 - Open and grace installs, and a network that pins neither published file (testnet), get the
@@ -105,8 +106,10 @@ trusts the 17 published nodes there, 7 trusted nodes and 10 bootstrap servers.
   one missing or changed is refused and names menu 13. Open and grace keep the operator's map
   alone.
 - On a host set up by an older release, the first edit that merges keeps the map
-  `TRUSTED_NODES_FILE` named as the copy, and does not restart the node when it changes nothing
-  the node reads.
+  `TRUSTED_NODES_FILE` named as the copy and records `TRUSTED_NODES_LOCAL_FILE` before it writes
+  the merged map, and does not restart the node when it changes nothing the node reads. A menu 13
+  run stopped once the chain configs are copied leaves that record in place, and the edit is
+  refused when a copy with other bytes is already there.
 - The refresh merges before it copies the chain configs into the data dir, so a refused merge
   leaves them unchanged; once they are copied it puts nothing back. A new pin for one of the
   published files alone is now something to refresh.
@@ -165,11 +168,15 @@ trusts the 17 published nodes there, 7 trusted nodes and 10 bootstrap servers.
   `The <network> chain configs at <tag> publish the genesis validators' peer map in
   committee_peers.yaml, and <dir> has no pinned copy of it (see above). ...`
 - From edit-config, `the pinned <file> is missing or changed in <dir>; run menu 13 (Refresh Chain
-  Configs) first` and `TRUSTED_NODES_LOCAL_FILE in .node-meta names <file>, which is missing; set
-  trusted_nodes to the map again, or to none, first`; from menu 13, `The trusted nodes map was not
-  merged again (see above). Chain configs unchanged.`
+  Configs) first`, `TRUSTED_NODES_LOCAL_FILE in .node-meta names <file>, which is missing; set
+  trusted_nodes to the map again, or to none, first` and, on a host set up by an older release,
+  `TRUSTED_NODES_FILE in .node-meta names <file> as your trusted nodes map (a host set up by an
+  older release), but /etc/telcoin/trusted-nodes.local.yaml already exists and differs from it:
+  ...`; from menu 13, `The trusted nodes map was not merged again (see above). Chain configs
+  unchanged.`
 - The warning `<P> privileged peers on each swarm: ... At two connections each that is more than
   the 128 connections a swarm holds, so the node cannot keep all of them connected at once. ...`
+- From setup and edit-config, the warning `cannot count the privileged peers: <reason>`.
 - On mainnet, the warning `Admission closed with no trusted nodes: ... Mainnet validators are
   expected to trust the published trusted nodes and bootstrap servers: run with --trusted-nodes
   default, or --trusted-nodes <hubs>.`, which edit-config words with `--set trusted_nodes=default`.
@@ -183,3 +190,6 @@ trusts the 17 published nodes there, 7 trusted nodes and 10 bootstrap servers.
 - Testnet publishes neither `trusted_nodes.yaml` nor `committee_peers.yaml` at `v0.16.0-adiri`
   and its two pins are empty, so a closed testnet install trusts the operator's map alone. A
   testnet tag that publishes either file is refused until these scripts pin it.
+- An account that can write the chain-config directory setup reads (a `--genesis-dir`, say) can
+  hold setup: a file it replaces there with a named pipe between setup's test that it is a regular
+  file and its read makes setup wait on the pipe.

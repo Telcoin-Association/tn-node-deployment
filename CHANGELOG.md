@@ -47,7 +47,8 @@ one, and edit-config never changes the map on its own. Every other node keeps
 `bootstrap_servers.yaml`, and when that is its map an ordinary line says that `committee_peers` is
 not written, in place of the warning that the map lacks the genesis validators. A closed install
 prints the number of privileged peers per swarm past the 25 the node's connection reserve is sized
-for, as a warning past 64; nothing is dropped for the count. The mainnet warning for a closed
+for, as a warning past 64, and a count that cannot be made is a warning too; nothing is dropped
+for the count. The mainnet warning for a closed
 install with no trusted node comes after the merge and names `--trusted-nodes default`, so a
 `--json` keygen no longer prints it. Open and grace installs, and a network that pins neither
 published file (testnet), get the operator's map alone as before. An operator may now see these
@@ -64,7 +65,8 @@ from edit-config `the pinned <file> is missing or changed in <dir>; run menu 13 
 Configs) first`, and from menu 13 `The trusted nodes map was not merged again (see above). Chain
 configs unchanged.`; the warning `<P> privileged peers on each swarm: ... At two connections each
 that is more than the 128 connections a swarm holds, so the node cannot keep all of them connected
-at once. ...`; and on mainnet the warning `Admission closed with no trusted nodes: ... Mainnet
+at once. ...`; from setup and edit-config the warning `cannot count the privileged peers: <reason>`;
+and on mainnet the warning `Admission closed with no trusted nodes: ... Mainnet
 validators are expected to trust the published trusted nodes and bootstrap servers: run with
 --trusted-nodes default, or --trusted-nodes <hubs>.`, which edit-config words with `--set
 trusted_nodes=default`. On mainnet the merge and the genesis validators' peer map are in effect: a

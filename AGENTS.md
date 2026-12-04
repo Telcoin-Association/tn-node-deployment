@@ -283,6 +283,9 @@ Code that runs as root keeps it that way:
   a here-string in a temporary file, which would put the passphrase on disk.
 - A script that owns its EXIT trap calls `tn_remove_inflight_tmp` from it, so an interrupted
   write leaves no temp file behind (`TN_INFLIGHT_TMP` names it until the rename).
+  A temp file of a script's own that outlives a call to `tn_write_root_file` has a variable of
+  its own that the EXIT trap removes (setup-node's `SETUP_MERGE_TMP`, edit-config's `EDIT_TMP`),
+  since the primitive takes `TN_INFLIGHT_TMP` for its own temp file.
 - On a host with `HOST_BASELINE=true` in `.node-meta` (`setup-node.sh --host-baseline`), the
   AIDE database `/var/lib/aide/telcoin-node.db` (config `/etc/aide/telcoin-node.conf`) hashes
   `/opt/telcoin`, `/usr/local/libexec/telcoin`, `/etc/telcoin` and the node unit. A script that
@@ -441,7 +444,8 @@ Rules for any code that touches them:
   `TRUSTED_NODES_LOCAL_FILE` names it, or is `none` (no trusted node at all: nothing is merged and both maps go) or empty (no entries of the operator's: `default`).
   A `.node-meta` without the key, from an older release, has the map `TRUSTED_NODES_FILE` names taken as the operator's copy and merged, in both scripts.
   edit-config keeps it with `edit_trusted_keep <map> installed`: a node check of that map that cannot run (rc 4) is a warning, as for the merged map, since the node already runs with it; a map of the operator's given with `trusted_nodes=` is still refused then.
-- After a merge in mode closed, `tn_privileged_peers_check` counts the privileged peers: rc 1 is an ordinary progress line, rc 2 a warning, and nothing is dropped or refused for the count.
+  edit-config records `TRUSTED_NODES_LOCAL_FILE` as soon as it has kept the copy, while the edit is still pending (menu 13 is not, once the chain configs are copied), and refuses, naming both files, when a `trusted-nodes.local.yaml` with other bytes is already there.
+- After a merge in mode closed, `tn_privileged_peers_check` counts the privileged peers: rc 1 is an ordinary progress line, rc 2 a warning, rc 4 (the count could not be made) a warning with the reason, and nothing is dropped or refused for the count.
   On mainnet a closed node whose merged map is empty warns (`edit_admission_closed_warn`, and setup after its merge); it does not refuse.
 - edit-config never changes the bootstrap peers map on an admission or trusted nodes edit; `edit_admission_genesis_hint` tells a genesis validator whose node does not load the pinned `committee_peers.yaml` which `--set bootstrap_peers=` gives it one.
   A chain-config refresh sets `EDIT_CC_REFRESHED` and clears `EDIT_PENDING` once the chain configs are copied, so `apply_changes` never puts its restart back, a run stopped after the copy puts nothing back (`edit_backup` leaves `EDIT_PENDING` false while `EDIT_CC_REFRESHED` is true), and `edit_committee_resync` syncs the allowlist after it (with `P2P_COMMITTEE` on), whatever its merge recorded.
