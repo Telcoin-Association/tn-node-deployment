@@ -322,6 +322,22 @@ run "mainnet_release_tag_on_testnet" {
   expect_failures = [var.node_release_tag]
 }
 
+run "testnet_release_tag_on_mainnet" {
+  command = plan
+
+  variables {
+    network          = "mainnet"
+    node_release_tag = "v0.18.0-adiri"
+  }
+
+  override_data {
+    target = data.google_compute_machine_types.validator
+    values = { machine_types = [{ name = "c3d-standard-16", guest_cpus = 16, memory_mb = 65536, accelerators = [], architecture = "", deprecated = [], description = "", is_shared_cpus = false, maximum_persistent_disks = 0, maximum_persistent_disks_size_gb = 0, self_link = "" }] }
+  }
+
+  expect_failures = [var.node_release_tag]
+}
+
 run "redirect_not_a_url" {
   command = plan
 

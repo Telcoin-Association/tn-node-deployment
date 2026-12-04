@@ -47,7 +47,7 @@ Two more things exist only when you ask for them, on all three clouds: a store f
 - An account allowed to create a network, VMs, disks, static IPs and firewall rules, plus an IAM role and instance profile on AWS, a service account and instance IAM bindings on Google Cloud, and Azure Bastion when you turn it on.
 - A checkout of this repository at a release tag that holds `opentofu/`.
   The roots read `first-boot/` and `modules/host-plan/` from the checkout, so the first-boot scripts are those of that tag.
-- For a validator: its execution address (on mainnet its Safe), the trusted hubs map from the Telcoin Association, and on mainnet a `telcoin-network` binary built as OPERATOR.md section 2.12 says.
+- For a validator: its execution address (on mainnet its Safe) and the trusted hubs map from the Telcoin Association.
 - An RPC name for the worker gateway: on mainnet the validator's default name or a name of your own, on testnet a name of your own in a domain you control.
 
 ## Deploy
@@ -91,8 +91,8 @@ Run the commands of `next_steps` in order, as printed, and paste one numbered st
 On AWS and Google Cloud the first step is `sudo -iu ubuntu`, which makes you `ubuntu`, the user who owns the node scripts, in a bash shell.
 Run it first in every new session on the host.
 Azure has no such step.
-On testnet the steps after it are key generation, finalize (which writes the configuration and starts the node), the host firewall and `edit-config.sh --set gateway_upstream=<gateway private IP>`.
-On mainnet they are installing the binary and key generation; finalize, the host firewall and `gateway_upstream` follow under `==== At launch ====`, once the script release that enables mainnet is out.
+On both networks the steps after it are key generation, finalize (which writes the configuration and starts the node), the host firewall and `edit-config.sh --set gateway_upstream=<gateway private IP>`.
+Key generation installs the signed node release that `node_release_tag` names (`--install-method release`), so `update-node.sh` updates the node later (see [Updating](#updating)); finalize fetches the network's pinned chain configs itself.
 The firewall step comes after finalize because `firewall-setup.sh` opens the node's P2P ports, UDP 49590 and 49594, only once finalize has set up the node, and before `gateway_upstream`, which is refused until the host firewall admits the gateway.
 A validator set up from an earlier `next_steps`, which printed the firewall step before finalize, has no 49590/udp and 49594/udp in `sudo ufw status`: run the printed firewall step again.
 
@@ -105,7 +105,8 @@ If nothing happens after you paste the step, press Enter.
 Back up `node-keys/` and `node-info.yaml` offline right after it, as [Back up the keys](#back-up-the-keys) says.
 Without `trusted_nodes_file`, copy the hubs map to `/etc/telcoin-first-boot/trusted-nodes.yaml` on the host (root-owned, mode 0644, at most 64 KiB) before key generation.
 Without `validator_address`, the printed command holds a placeholder that `setup-node.sh` refuses; set the variable and apply again, which changes only the output.
-On testnet the same goes for `node_release_tag`, whose placeholder is `vX.Y.Z-adiri`.
+The same goes for `node_release_tag`, whose placeholder is `vX.Y.Z-adiri` on testnet and `vX.Y.Z` on mainnet.
+On mainnet the key-generation step also points at OPERATOR.md section 6 for the validator's approval, stake and activation.
 
 ### 3. The RPC name and the second apply
 
@@ -128,7 +129,7 @@ On mainnet, the `gateway` step asks the query URL (`redirect_queries_url`, or ma
 `tofu output -raw next_steps` now fills in the name.
 On testnet, run its last step: `install-caddy.sh --phase=rpc-advertise --rpc-domain <rpc_domain>`, which makes `node-info.yaml` advertise the gateway, then `check-node.sh`.
 Run `sudo bash /home/<login user>/telcoin-node-scripts/check-node.sh` on the gateway host too.
-On mainnet that step sits under `==== At launch ====` with finalize, and `rpc-advertise` is needed only for a name of your own, since key generation already advertises the default one; before the node exists it records the name with a warning that it is not verified yet (OPERATOR.md section 4.15).
+On mainnet run the same step; `rpc-advertise` is needed only for a name of your own, since key generation already advertises the default one (OPERATOR.md section 4.15).
 
 ## Back up the keys
 
@@ -341,7 +342,7 @@ All three roots take these:
 | `node_keys_backup` | disabled | An object, `{ enabled, writers, readers, retention_days }`: a store for the node-keys archive, created only with `enabled = true`. `writers` and `readers` are the principals that may upload and read it (AWS IAM ARNs, Google Cloud IAM members, Azure Microsoft Entra object IDs), and `retention_days` is 365 by default. See [Optional backups](#optional-backups). |
 | `data_disk_snapshots` | disabled | An object, `{ enabled, daily_retention, monthly_retention }`: scheduled snapshots of the data disk, created only with `enabled = true`, keeping 14 daily and 12 monthly by default. See [Optional backups](#optional-backups). |
 | `validator_address` | `""` | The execution address (on mainnet the Safe) in the printed key generation command; empty prints a placeholder. |
-| `node_release_tag` | `""` | The testnet release the printed key generation installs (`--release-tag`), such as `v0.18.0-adiri`; empty prints `vX.Y.Z-adiri`. Mainnet key generation takes an existing binary and does not use it. |
+| `node_release_tag` | `""` | The node release the printed key generation installs (`--release-tag`): on testnet `vX.Y.Z-adiri`, such as `v0.18.0-adiri`; on mainnet `vX.Y.Z`, such as `v1.0.0`. Empty prints `vX.Y.Z-adiri` or `vX.Y.Z`. A tag of the other network, or a release candidate on mainnet, is refused at plan. |
 | `min_scripts_release` | `scripts-v2.3.0` | The oldest node-scripts release first boot accepts on either host. |
 | `trusted_nodes_file` | `""` | A local path to the trusted hubs map, written to the validator as `/etc/telcoin-first-boot/trusted-nodes.yaml` through its user data. At most 64 KiB, and it must fit the cloud's user data limit, which the plan checks: 16 KiB gzipped on AWS, one 256 KiB metadata value on Google Cloud, 65535 bytes gzipped on Azure. Empty means you copy it by hand. |
 | `redirect_queries_url` | `""` | Where the gateway sends queries. An empty value selects `https://rpc.adiri.tel` on testnet or `https://rpc.telcoin.network` on mainnet. On mainnet, `setup-gateway.sh --enable` and `--refresh` ask this URL for its chain ID and refuse until it answers chain 731. The plan refuses a URL that points at the validator's RPC or readiness port (8545, 43174), or at the gateway's own ports on a loopback name. |

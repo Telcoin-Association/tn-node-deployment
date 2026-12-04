@@ -31,7 +31,8 @@ inputs = {
   # key generation command.
   # validator_address = "0x0000000000000000000000000000000000000001"
 
-  # Testnet only: the node release key generation installs.
+  # The node release key generation installs: vX.Y.Z-adiri on testnet, vX.Y.Z
+  # on mainnet, such as v1.0.0.
   # node_release_tag = "v0.18.0-adiri"
 
   # First apply: leave rpc_domain empty. Point an A record for your RPC name at

@@ -143,6 +143,25 @@ run "release_tag_of_another_network" {
   expect_failures = [var.node_release_tag]
 }
 
+run "testnet_release_tag_on_mainnet" {
+  command = plan
+  variables {
+    network          = "mainnet"
+    node_release_tag = "v0.18.0-adiri"
+  }
+  expect_failures = [var.node_release_tag]
+}
+
+# Mainnet takes final releases only, as setup-node.sh does.
+run "release_candidate_on_mainnet" {
+  command = plan
+  variables {
+    network          = "mainnet"
+    node_release_tag = "v1.0.1-rc1"
+  }
+  expect_failures = [var.node_release_tag]
+}
+
 # What first-boot-lib.sh refuses at boot is refused here first
 # (first_boot_rules.tftest.hcl holds the rest).
 run "domain_over_253_characters" {

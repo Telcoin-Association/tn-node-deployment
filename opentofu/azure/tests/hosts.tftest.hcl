@@ -404,18 +404,18 @@ run "next_steps_mainnet" {
   }
 
   assert {
-    condition     = strcontains(output.next_steps, "--admission closed") && length(split("==== At launch ====", output.next_steps)) == 2
-    error_message = "The mainnet steps take --admission closed and have one At launch block."
+    condition     = strcontains(output.next_steps, "--admission closed") && strcontains(output.next_steps, "ARGS=(--network mainnet --install-method release --release-tag vX.Y.Z\n") && !strcontains(output.next_steps, "At launch")
+    error_message = "The mainnet steps take --admission closed, install the signed release and have no At launch block."
   }
 
   assert {
-    condition     = !strcontains(split("==== At launch ====", output.next_steps)[0], "--phase=finalize") && strcontains(split("==== At launch ====", output.next_steps)[1], "--phase=finalize")
-    error_message = "On mainnet finalize comes only under the At launch block."
+    condition     = length(split("--phase=keygen", output.next_steps)[0]) < length(split("--phase=finalize", output.next_steps)[0]) && !strcontains(output.next_steps, "--install-method existing")
+    error_message = "On mainnet finalize follows key generation, and no step records an existing install."
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Install,2 Generate,3 Write,4 Turn,5 Let,6 After"
-    error_message = "The mainnet steps are 1 binary, 2 keys, 3 finalize, 4 firewall, 5 gateway upstream, 6 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Write,3 Turn,4 Let,5 After"
+    error_message = "The mainnet steps are 1 keys, 2 finalize, 3 firewall, 4 gateway upstream, 5 advertise and check."
   }
 }
 

@@ -337,7 +337,7 @@ variable "validator_address" {
 }
 
 variable "node_release_tag" {
-  description = "The testnet node release the printed key generation installs, such as v0.18.0-adiri. Empty prints a placeholder. Mainnet key generation takes an existing binary and does not use it."
+  description = "The node release the printed key generation installs (--release-tag): on testnet vX.Y.Z-adiri, such as v0.18.0-adiri; on mainnet vX.Y.Z, such as v1.0.0. Empty prints a placeholder."
   type        = string
   default     = ""
   nullable    = false
@@ -350,6 +350,11 @@ variable "node_release_tag" {
   validation {
     condition     = var.node_release_tag == "" || var.network != "testnet" || can(regex("-adiri(-rc[0-9]+)?$", var.node_release_tag))
     error_message = "On testnet node_release_tag must be a testnet release, vX.Y.Z-adiri (or a release candidate, vX.Y.Z-adiri-rcN)."
+  }
+
+  validation {
+    condition     = var.node_release_tag == "" || var.network != "mainnet" || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+$", var.node_release_tag))
+    error_message = "On mainnet node_release_tag must be a mainnet release, vX.Y.Z (release candidates are testnet only)."
   }
 }
 

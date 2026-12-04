@@ -325,8 +325,8 @@ run "next_steps_mainnet" {
   }
 
   assert {
-    condition     = !strcontains(split("==== At launch ====", output.next_steps)[0], "--phase=finalize") && strcontains(split("==== At launch ====", output.next_steps)[1], "--phase=finalize")
-    error_message = "On mainnet finalize may appear only under the At launch heading."
+    condition     = strcontains(output.next_steps, "ARGS=(--network mainnet --install-method release --release-tag vX.Y.Z\n") && !strcontains(output.next_steps, "--install-method existing") && !strcontains(output.next_steps, "At launch")
+    error_message = "Mainnet key generation installs the signed release, and the steps have no At launch block."
   }
 
   assert {
@@ -335,8 +335,8 @@ run "next_steps_mainnet" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Write,5 Turn,6 Let,7 After"
-    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 finalize, 5 firewall, 6 gateway upstream, 7 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Write,4 Turn,5 Let,6 After"
+    error_message = "The mainnet steps are 1 switch user, 2 keys, 3 finalize, 4 firewall, 5 gateway upstream, 6 advertise and check."
   }
 
   assert {

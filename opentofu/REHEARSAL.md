@@ -223,17 +223,21 @@ Tear down:
 
 - [ ] Confirm Caddy gets the certificate by itself when the A record appears late: with a name whose record you create only after the gateway has booted, the `dns` step logs its warning after 30 minutes and the boot goes on, `https://<name>/health` answers once the record resolves, and `sudo systemctl reload caddy` starts a new attempt at once.
 
-## Mainnet today
+## Mainnet
 
-Until the script release that enables mainnet is out, a mainnet deployment goes this far, and no further:
+A mainnet deployment prints the testnet steps with mainnet's values: key generation installs a signed mainnet release (`vX.Y.Z`, `node_release_tag`), finalize fetches the mainnet chain configs at their pinned tag, and the firewall, `gateway_upstream` and the check follow as on testnet.
+No mainnet deployment has been rehearsed with these steps yet: the "Confirm" lines below are unchecked.
 
 - [ ] The installer serves `min_scripts_release` or newer, as above.
-- [ ] `network = "mainnet"`, `validator_address` set to the Safe, the default machine types (8 cores, 64 GiB); on AWS the plan's TPM check passes, or `allow_no_tpm` or `ami_id` is set.
+- [ ] `network = "mainnet"`, `validator_address` set to the Safe, `node_release_tag` set to the current mainnet release (OPERATOR.md section 2.3), the default machine types (8 cores, 64 GiB); on AWS the plan's TPM check passes, or `allow_no_tpm` or `ami_id` is set.
 - [ ] The first apply and the validator's first boot end `done`.
-- [ ] The binary is at `/usr/local/bin/telcoin-network` (OPERATOR.md section 2.12), and key generation ends `"ok":true` and prints the default name, `https://v<label>.telcoin.network/`.
-- [ ] `node-keys/` and `node-info.yaml` are backed up offline, and `node-info.yaml` is sent as OPERATOR.md section 2.12 says.
+- [ ] Confirm key generation installs the release (`INSTALL_METHOD=release` in `/etc/telcoin/.node-meta`), ends `"ok":true` and prints the default name, `https://v<label>.telcoin.network/`.
+- [ ] `node-keys/` and `node-info.yaml` are backed up offline.
+- [ ] Confirm finalize gets the mainnet chain configs by itself, with no `--genesis-dir`, and starts the node; after the firewall step `sudo ufw status` lists 49590/udp and 49594/udp, and `gateway_upstream` is accepted.
 - [ ] `v<label>.telcoin.network` and `tao_handoff.ipv4` went to the TAO, or a name of your own points at `gateway_public_ip`.
 - [ ] Once the name resolves, `rpc_domain` is set and the second apply creates the gateway host, whose first boot ends `done` once the query URL (`redirect_queries_url`, or mainnet's default) answers chain 731; until then the `gateway` step is refused and first boot ends `failed` (README.md, Deploy, step 3). Its log may hold `setup-gateway.sh`'s warning that the network could not be confirmed, since no node answers yet.
 - [ ] `sudo bash <dir>/setup-gateway.sh --status` on the gateway host shows the image `lib/gateway.sh` pins for mainnet (`GW_MAINNET_IMAGE_PIN`, the worker gateway of telcoin-network `v1.0.0`).
-- [ ] The name and the certificate check out before genesis: `curl -sS https://<name>/health` from your own machine answers 200, and `check-node.sh` on the gateway host reports DNS and the https probe as OK and `/ready` not 200 as an issue, because no validator runs yet.
-- [ ] Finalize, the firewall step, `gateway_upstream` and the validator's `check-node.sh` wait under `==== At launch ====` for the release that enables mainnet.
+- [ ] The name and the certificate check out: `curl -sS https://<name>/health` from your own machine answers 200, and `check-node.sh` on the gateway host reports DNS and the https probe as OK.
+- [ ] The last printed step on the validator: `rpc-advertise` only for a name of your own, then `check-node.sh` shows the node catching up.
+- [ ] Confirm `update-node.sh` (OPERATOR.md section 4.2) takes the validator as a release install: it does not stop with its refusal of an `existing` install.
+- [ ] The validator's approval, stake and activation follow OPERATOR.md section 6.

@@ -115,13 +115,10 @@ locals {
     runcmd = [["${local.libexec_dir}/first-boot-gateway.sh"]]
   })])
 
-  # The steps before key generation. On AWS and Google Cloud a session starts
+  # The step before key generation. On AWS and Google Cloud a session starts
   # as a user other than the login user (on AWS, in sh), so the first step
-  # switches to the login user, in bash. Mainnet then installs the binary by
-  # hand.
-  switch_step       = var.cloud != "azure" ? 1 : 0
-  binary_step       = var.network == "mainnet" ? 1 : 0
-  steps_before_keys = local.switch_step + local.binary_step
+  # switches to the login user, in bash.
+  switch_step = var.cloud != "azure" ? 1 : 0
   next_steps = templatefile("${path.module}/next_steps.tftpl", {
     network           = var.network
     mainnet           = var.network == "mainnet"
@@ -151,12 +148,11 @@ locals {
     # ports only for a node whose unit exists, which finalize writes. It
     # precedes gateway_upstream, which is refused until ufw admits the gateway.
     step = {
-      binary   = 1 + local.switch_step
-      keygen   = 1 + local.steps_before_keys
-      finalize = 2 + local.steps_before_keys
-      firewall = 3 + local.steps_before_keys
-      upstream = 4 + local.steps_before_keys
-      check    = (var.role_set.gateway ? 5 : 4) + local.steps_before_keys
+      keygen   = 1 + local.switch_step
+      finalize = 2 + local.switch_step
+      firewall = 3 + local.switch_step
+      upstream = 4 + local.switch_step
+      check    = (var.role_set.gateway ? 5 : 4) + local.switch_step
     }
     # The OPERATOR.md placeholders, which setup-node.sh refuses before it
     # changes anything.

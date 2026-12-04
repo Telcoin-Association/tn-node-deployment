@@ -1050,7 +1050,8 @@ Terraform >= 1.9 still runs the roots, but you lose three things:
 - (c) Support: CI and the tests run with OpenTofu only.
 
 OpenTofu never sees the BLS passphrase.
-The validator's first boot mounts the data disk and installs the scripts, and stops there; you run key generation yourself in a shell on the host (section 2.12 on mainnet), from the commands the deployment prints.
+The validator's first boot mounts the data disk and installs the scripts, and stops there; you run key generation and finalize yourself in a shell on the host, from the commands the deployment prints.
+On testnet and mainnet alike they install the signed node release that `node_release_tag` names (`--install-method release`, section 2.3), which `update-node.sh` updates later; on mainnet the key-generation step then points at section 6 for the validator's approval, stake and activation.
 Once you give it the RPC name, a second apply creates the gateway host, which sets the gateway up unattended (section 4.15).
 Both hosts install the scripts release the installer serves, and the deployment needs `scripts-v2.3.0` or newer: until the installer serves it, the first boot of both hosts stops at its `scripts-release` step and names the command that runs it again.
 Nothing updates the hosts on their own: update the scripts and the node on each host as sections 4.1 and 4.2 say.

@@ -162,17 +162,17 @@ run "mainnet_steps" {
   }
 
   assert {
-    condition     = length(split("==== At launch ====", output.next_steps)) == 2
-    error_message = "The mainnet steps have one At launch heading."
+    condition     = strcontains(output.next_steps, "ARGS=(--network mainnet --install-method release --release-tag vX.Y.Z\n") && !strcontains(output.next_steps, "--install-method existing") && !strcontains(output.next_steps, "At launch")
+    error_message = "Mainnet key generation installs the signed release, and the steps have no At launch heading."
   }
 
   assert {
-    condition     = !strcontains(split("==== At launch ====", output.next_steps)[0], "--phase=finalize") && strcontains(split("==== At launch ====", output.next_steps)[1], "--phase=finalize")
-    error_message = "On mainnet finalize is printed under At launch only."
+    condition     = length(split("--phase=keygen", output.next_steps)[0]) < length(split("--phase=finalize", output.next_steps)[0])
+    error_message = "On mainnet finalize is printed after key generation."
   }
 
   assert {
-    condition     = strcontains(split("==== At launch ====", output.next_steps)[0], "--admission closed --trusted-nodes /etc/telcoin-first-boot/trusted-nodes.yaml") && strcontains(output.next_steps, "--gateway-from 10.42.1.20")
+    condition     = strcontains(output.next_steps, "--admission closed --trusted-nodes /etc/telcoin-first-boot/trusted-nodes.yaml") && strcontains(output.next_steps, "--gateway-from 10.42.1.20")
     error_message = "Mainnet key generation runs with closed admission, and the firewall admits the gateway."
   }
 
