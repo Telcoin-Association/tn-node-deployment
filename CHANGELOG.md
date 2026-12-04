@@ -8,7 +8,8 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 ## Unreleased
 
 ### Default trusted nodes and the genesis validators' peer map on closed installs, December 2026 -- setup-node 2.1.9, edit-config 2.2.5, lib/common 2.2.13
-Not yet in a scripts release.
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md).
 `trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files of a
 network's pinned chain configs, under `TESTNET_TRUSTED_NODES_SHA256`,
 `MAINNET_TRUSTED_NODES_SHA256`, `TESTNET_COMMITTEE_PEERS_SHA256` and

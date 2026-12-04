@@ -14,7 +14,7 @@ When you need every option of a script, follow the links into the [README](READM
 > On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today, there is no `setup-backup.sh`: back up the keys by hand as sections 2.5 and 4.12 describe.
 > Once you have it, [docs/key-backup.md](docs/key-backup.md) sets up automatic encrypted backups.
 > `setup-node.sh` 2.1.9, `edit-config.sh` 2.2.5 and `lib/common.sh` 2.2.13 are on `main` only, and this runbook already describes them: sections 2.4, 2.7, 2.9, 2.12 and 4.3.
-> The entry "Default trusted nodes and the genesis validators' peer map on closed installs" under Unreleased in [CHANGELOG.md](CHANGELOG.md) lists the changes.
+> [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md) lists these changes too.
 > On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today:
 >
 > - A closed install trusts only the trusted nodes file you give: the trusted nodes and bootstrap servers the network publishes are not merged in, there is no `/etc/telcoin/trusted-nodes.local.yaml`, `--trusted-nodes` takes no `default` or `none` and `--set trusted_nodes=` no `default`, and a genesis validator does not take `committee_peers.yaml` as its bootstrap peers map (section 2.9).
