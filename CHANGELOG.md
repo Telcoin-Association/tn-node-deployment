@@ -9,7 +9,7 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ### tools/pin-p2p-allow.sh, December 2026 -- a maintainer helper moves the tn-p2p-allow-sync pin to a verified release
 Not in a script release yet; see
-[CHANGELOG/scripts-v2.3.1.md](CHANGELOG/scripts-v2.3.1.md). `bash tools/pin-p2p-allow.sh TAG`
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `bash tools/pin-p2p-allow.sh TAG`
 checks that the `tn-p2p-allow-sync` release is published with a green `verify-release` run,
 verifies its signed `SHA256SUMS` against `lib/release-keys`, writes `TN_P2P_ALLOW_VERSION` and
 `TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh`, and prints the `chore(lib)` commit message;
