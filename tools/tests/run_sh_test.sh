@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# =============================================================================
+# tools/tests/run_sh_test.sh -- the fixture runner tools/tests/run.sh
+#
+#   bash tools/tests/run_sh_test.sh
+#
+# Runs run.sh on small test files written under TN_TEST_TMP and checks: the
+# exit status and summary for passing and failing files, that a file's lines
+# print as one block when files run side by side, largest file first, the
+# TN_TEST_SHARD slices, closed standard input, the rc 2 refusals, and that the
+# runner leaves no tn_run.* directory behind. bash 3.2 safe.
+# =============================================================================
+
+set -u
+
+# shellcheck source=tools/tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+RUN="$TN_TEST_REPO/tools/tests/run.sh"
+T="$TN_TEST_TMP"
+D="$T/t"
+mkdir -p "$D"
+
+# Each file prints five lines, 0.1 s apart, then exits with the given status.
+# big_test.sh carries a long comment so it sorts first by size.
+mk() {
+    local name="$1" tag="$2" rc="$3" pad="${4:-}"
+    {
+        printf '#!/usr/bin/env bash\n%s\n' "$pad"
+        printf 'for i in 1 2 3 4 5; do printf "%%s%%s\\n" "%s" "$i"; sleep 0.1; done\n' "$tag"
+        printf 'exit %s\n' "$rc"
+    } > "$D/$name"
+}
+mk a_test.sh a 0
+mk b_test.sh b 0 "# a little longer than a_test.sh"
+mk big_test.sh big 0 "# $(printf '%0400d' 0)"
+mk fail_test.sh f 3
+printf '#!/usr/bin/env bash\nread -r line; printf "read rc=%%s\\n" "$?"\n' > "$D/stdin_test.sh"
+
+# block FILE TEXT -- the lines TEXT holds between FILE's header and exit lines.
+block() {
+    printf '%s\n' "$2" | awk -v f="$1" '
+        index($0, "== " f " (bash ") == 1 { s = 1; next }
+        index($0, "== " f ": exit ") == 1 { s = 0 }
+        s { out = out $0 " " }
+        END { sub(/ $/, "", out); print out }'
+}
+# headers TEXT -- the file names of the header lines, in print order.
+headers() {
+    printf '%s\n' "$1" | awk '/^== .* \(bash / { sub(/^== /, ""); sub(/ \(bash .*$/, ""); out = out $0 " " } END { sub(/ $/, "", out); print out }'
+}
+# has_prefix PREFIX TEXT -- 1 when a line of TEXT starts with PREFIX, else 0.
+has_prefix() {
+    printf '%s\n' "$2" | awk -v p="$1" 'index($0, p) == 1 { n++ } END { print n + 0 }'
+}
+tn_run_dirs() {
+    ls -d "${TMPDIR:-/tmp}"/tn_run.* 2>/dev/null | wc -l | tr -d ' '
+}
+
+before="$(tn_run_dirs)"
+
+# --- two passing files side by side ---------------------------------------
+rc=0
+OUT="$(TN_TEST_JOBS=2 "$BASH" "$RUN" "$D/a_test.sh" "$D/b_test.sh" 2>&1)" || rc=$?
+check_rc "two passing files: rc 0" 0 "$rc"
+check_has "two passing files: start line" "run.sh: 2 test file(s), 2 at a time (bash $BASH_VERSION)" "$OUT"
+check "two passing files: a's lines form one block" "a1 a2 a3 a4 a5" "$(block "$D/a_test.sh" "$OUT")"
+check "two passing files: b's lines form one block" "b1 b2 b3 b4 b5" "$(block "$D/b_test.sh" "$OUT")"
+check "two passing files: a's exit line" 1 "$(has_prefix "== $D/a_test.sh: exit 0 (" "$OUT")"
+check "two passing files: b's exit line" 1 "$(has_prefix "== $D/b_test.sh: exit 0 (" "$OUT")"
+check_has "two passing files: summary line a" "$(printf '%-36s exit 0' "$D/a_test.sh")" "$OUT"
+check_has "two passing files: summary line b" "$(printf '%-36s exit 0' "$D/b_test.sh")" "$OUT"
+check_has "two passing files: final line" "2 test file(s), 0 failed (bash $BASH_VERSION)" "$OUT"
+
+# --- a failing file -----------------------------------------------------------
+rc=0
+OUT="$(TN_TEST_JOBS=1 "$BASH" "$RUN" "$D/a_test.sh" "$D/fail_test.sh" 2>&1)" || rc=$?
+check_rc "failing file: rc 1" 1 "$rc"
+check "failing file: its exit line" 1 "$(has_prefix "== $D/fail_test.sh: exit 3 (" "$OUT")"
+check_has "failing file: summary line" "$(printf '%-36s exit 3' "$D/fail_test.sh")" "$OUT"
+check_has "failing file: final line" "2 test file(s), 1 failed (bash $BASH_VERSION)" "$OUT"
+
+# --- largest first, summary in the given order --------------------------------
+rc=0
+OUT="$(TN_TEST_JOBS=1 "$BASH" "$RUN" "$D/a_test.sh" "$D/big_test.sh" 2>&1)" || rc=$?
+check_rc "largest first: rc 0" 0 "$rc"
+check "largest first: big runs before a" "$D/big_test.sh $D/a_test.sh" "$(headers "$OUT")"
+check "largest first: summary keeps the given order" "a_test.sh big_test.sh" \
+    "$(printf '%s\n' "$OUT" | awk -v d="$D/" 'index($0, d) == 1 && / exit [0-9]+$/ { sub(d, ""); sub(/ .*$/, ""); out = out $0 " " } END { sub(/ $/, "", out); print out }')"
+
+# --- shards ---------------------------------------------------------------------
+rc=0
+OUT="$(TN_TEST_SHARD=1/2 TN_TEST_JOBS=1 "$BASH" "$RUN" "$D/a_test.sh" "$D/b_test.sh" "$D/big_test.sh" 2>&1)" || rc=$?
+check_rc "shard 1/2: rc 0" 0 "$rc"
+check "shard 1/2: the first and third by size" "$D/big_test.sh $D/a_test.sh" "$(headers "$OUT")"
+check_has "shard 1/2: final line counts the slice" "2 test file(s), 0 failed (bash $BASH_VERSION)" "$OUT"
+OUT="$(TN_TEST_SHARD=2/2 TN_TEST_JOBS=1 "$BASH" "$RUN" "$D/a_test.sh" "$D/b_test.sh" "$D/big_test.sh" 2>&1)" || rc=$?
+check "shard 2/2: the second by size only" "$D/b_test.sh" "$(headers "$OUT")"
+check_lacks "shard 2/2: no summary line for big" "big_test.sh " "$OUT"
+rc=0
+OUT="$(TN_TEST_SHARD=3/3 "$BASH" "$RUN" "$D/a_test.sh" "$D/b_test.sh" 2>&1)" || rc=$?
+check_rc "shard with no file: rc 1" 1 "$rc"
+check_has "shard with no file: message" "run.sh: shard 3/3 holds no test file" "$OUT"
+
+# --- standard input is closed ------------------------------------------------------
+OUT="$(printf 'typed\n' | TN_TEST_JOBS=1 "$BASH" "$RUN" "$D/stdin_test.sh" 2>&1)"
+check_has "stdin closed: read gets EOF" "read rc=1" "$OUT"
+
+# --- refusals ----------------------------------------------------------------------
+rc=0; OUT="$("$BASH" "$RUN" "$D/none_test.sh" 2>&1)" || rc=$?
+check_rc "missing file: rc 2" 2 "$rc"
+check_has "missing file: message" "run.sh: no such test file: $D/none_test.sh" "$OUT"
+for bad in 0/2 3/2 1/2/3 x/2 2 ""; do
+    rc=0; OUT="$(TN_TEST_SHARD="$bad" "$BASH" "$RUN" "$D/a_test.sh" 2>&1)" || rc=$?
+    if [ -z "$bad" ]; then
+        check_rc "empty TN_TEST_SHARD runs everything: rc 0" 0 "$rc"
+    else
+        check_rc "TN_TEST_SHARD=$bad: rc 2" 2 "$rc"
+        check_has "TN_TEST_SHARD=$bad: message" "run.sh: TN_TEST_SHARD must be i/n with 1 <= i <= n, not \"$bad\"" "$OUT"
+    fi
+done
+for bad in 0 x 01 -1; do
+    rc=0; OUT="$(TN_TEST_JOBS="$bad" "$BASH" "$RUN" "$D/a_test.sh" 2>&1)" || rc=$?
+    check_rc "TN_TEST_JOBS=$bad: rc 2" 2 "$rc"
+    check_has "TN_TEST_JOBS=$bad: message" "run.sh: TN_TEST_JOBS must be a whole number above 0, not \"$bad\"" "$OUT"
+done
+
+# --- more workers than files, and the temp directory ---------------------------------
+rc=0
+OUT="$(TN_TEST_JOBS=8 "$BASH" "$RUN" "$D/a_test.sh" 2>&1)" || rc=$?
+check_rc "8 workers, 1 file: rc 0" 0 "$rc"
+check_has "8 workers, 1 file: final line" "1 test file(s), 0 failed (bash $BASH_VERSION)" "$OUT"
+check "no tn_run.* directory left behind" "$before" "$(tn_run_dirs)"
+
+finish
