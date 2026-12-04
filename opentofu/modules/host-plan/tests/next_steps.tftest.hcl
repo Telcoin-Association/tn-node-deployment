@@ -53,13 +53,18 @@ run "testnet" {
 
   assert {
     condition = (
-      length(split("--phase=keygen", output.next_steps)[0]) < length(split("firewall-setup.sh --enable", output.next_steps)[0]) &&
-      length(split("firewall-setup.sh --enable", output.next_steps)[0]) < length(split("--phase=finalize", output.next_steps)[0]) &&
-      length(split("--phase=finalize", output.next_steps)[0]) < length(split("gateway_upstream=", output.next_steps)[0]) &&
+      length(split("--phase=keygen", output.next_steps)[0]) < length(split("--phase=finalize", output.next_steps)[0]) &&
+      length(split("--phase=finalize", output.next_steps)[0]) < length(split("firewall-setup.sh --enable", output.next_steps)[0]) &&
+      length(split("firewall-setup.sh --enable", output.next_steps)[0]) < length(split("gateway_upstream=", output.next_steps)[0]) &&
       length(split("gateway_upstream=", output.next_steps)[0]) < length(split("--phase=rpc-advertise", output.next_steps)[0]) &&
       length(split("--phase=rpc-advertise", output.next_steps)[0]) < length(split("check-node.sh", output.next_steps)[0])
     )
-    error_message = "The steps must run key generation, firewall, finalize, gateway_upstream, rpc-advertise and check-node in that order."
+    error_message = "The steps must run key generation, finalize, firewall, gateway_upstream, rpc-advertise and check-node in that order: firewall-setup.sh opens the P2P ports only once finalize has written the node's unit, and gateway_upstream needs the firewall's gateway rules."
+  }
+
+  assert {
+    condition     = strcontains(output.next_steps, "--phase=finalize \"$${ARGS[@]}\"\n#\n# 4. Turn on the host firewall: the node's P2P ports; SSH from 10.42.0.0/16;\n#    the node's RPC and health port from the worker gateway only.\nsudo bash /home/ubuntu/telcoin-node-scripts/firewall-setup.sh --enable --gateway-from 10.42.1.20 --ssh-from 10.42.0.0/16\n#\n# 5. Let the worker gateway")
+    error_message = "The firewall step comes right after finalize and right before gateway_upstream, and says that it opens the node's P2P ports."
   }
 
   assert {
@@ -78,8 +83,8 @@ run "testnet" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
-    error_message = "The testnet steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Write,4 Turn,5 Let,6 After"
+    error_message = "The testnet steps are 1 switch user, 2 keys, 3 finalize, 4 firewall, 5 gateway upstream, 6 advertise and check."
   }
 
   assert {
@@ -112,8 +117,8 @@ run "testnet_no_domain_yet" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
-    error_message = "Before rpc_domain is set the steps keep their numbers: 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Write,4 Turn,5 Let,6 After"
+    error_message = "Before rpc_domain is set the steps keep their numbers: 1 switch user, 2 keys, 3 finalize, 4 firewall, 5 gateway upstream, 6 advertise and check."
   }
 }
 
@@ -149,19 +154,18 @@ run "mainnet" {
       "--address 0x1111111111111111111111111111111111111111\n",
       "--admission closed --trusted-nodes /etc/telcoin-first-boot/trusted-nodes.yaml)\n",
       "--phase=keygen --passphrase-stdin",
-      "firewall-setup.sh --enable --gateway-from 10.42.1.20 --ssh-from 198.51.100.7/32,198.51.100.8/32,10.42.0.0/16\n",
     ] : strcontains(split("==== At launch ====", output.next_steps)[0], want)])
-    error_message = "Before the launch heading the mainnet steps hold key generation with an existing binary and the firewall."
+    error_message = "Before the launch heading the mainnet steps hold key generation with an existing binary."
   }
 
   assert {
-    condition     = !strcontains(split("==== At launch ====", output.next_steps)[0], "--phase=finalize") && !strcontains(split("==== At launch ====", output.next_steps)[0], "gateway_upstream=")
-    error_message = "On mainnet no finalize and no gateway_upstream may come before the At launch heading."
+    condition     = !strcontains(split("==== At launch ====", output.next_steps)[0], "--phase=finalize") && !strcontains(split("==== At launch ====", output.next_steps)[0], "firewall-setup.sh") && !strcontains(split("==== At launch ====", output.next_steps)[0], "gateway_upstream=")
+    error_message = "On mainnet no finalize, no firewall and no gateway_upstream may come before the At launch heading."
   }
 
   assert {
-    condition     = strcontains(split("==== At launch ====", output.next_steps)[1], "--phase=finalize \"$${ARGS[@]}\"\n") && strcontains(split("==== At launch ====", output.next_steps)[1], "--set gateway_upstream=10.42.1.20\n")
-    error_message = "Finalize and gateway_upstream belong under the At launch heading."
+    condition     = strcontains(split("==== At launch ====", output.next_steps)[1], "--phase=finalize \"$${ARGS[@]}\"\n#\n# 5. Turn on the host firewall") && strcontains(split("==== At launch ====", output.next_steps)[1], "firewall-setup.sh --enable --gateway-from 10.42.1.20 --ssh-from 198.51.100.7/32,198.51.100.8/32,10.42.0.0/16\n") && strcontains(split("==== At launch ====", output.next_steps)[1], "--set gateway_upstream=10.42.1.20\n")
+    error_message = "Finalize, then the firewall, then gateway_upstream belong under the At launch heading."
   }
 
   assert {
@@ -175,8 +179,8 @@ run "mainnet" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Let,7 After"
-    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 gateway upstream, 7 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Write,5 Turn,6 Let,7 After"
+    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 finalize, 5 firewall, 6 gateway upstream, 7 advertise and check."
   }
 
   assert {
@@ -214,7 +218,7 @@ run "aws" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Write,4 Turn,5 Let,6 After"
     error_message = "The aws testnet steps are numbered as on gcp."
   }
 
@@ -241,8 +245,8 @@ run "mainnet_no_gateway" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Check"
-    error_message = "Mainnet with no gateway: 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Write,5 Turn,6 Check"
+    error_message = "Mainnet with no gateway: 1 switch user, 2 binary, 3 keys, 4 finalize, 5 firewall, 6 check."
   }
 }
 
@@ -262,8 +266,8 @@ run "aws_mainnet_no_gateway" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Check"
-    error_message = "AWS mainnet with no gateway: 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Write,5 Turn,6 Check"
+    error_message = "AWS mainnet with no gateway: 1 switch user, 2 binary, 3 keys, 4 finalize, 5 firewall, 6 check."
   }
 }
 
@@ -286,8 +290,8 @@ run "azure" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Let,5 After"
-    error_message = "The azure testnet steps are 1 keys, 2 firewall, 3 finalize, 4 gateway upstream, 5 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Write,3 Turn,4 Let,5 After"
+    error_message = "The azure testnet steps are 1 keys, 2 finalize, 3 firewall, 4 gateway upstream, 5 advertise and check."
   }
 
   assert {
@@ -319,8 +323,8 @@ run "azure_mainnet" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Install,2 Generate,3 Turn,4 Write,5 Let,6 After"
-    error_message = "The azure mainnet steps are 1 binary, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Install,2 Generate,3 Write,4 Turn,5 Let,6 After"
+    error_message = "The azure mainnet steps are 1 binary, 2 keys, 3 finalize, 4 firewall, 5 gateway upstream, 6 advertise and check."
   }
 
   assert {
@@ -344,8 +348,8 @@ run "azure_no_gateway" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Check"
-    error_message = "Azure testnet with no gateway: 1 keys, 2 firewall, 3 finalize, 4 check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Write,3 Turn,4 Check"
+    error_message = "Azure testnet with no gateway: 1 keys, 2 finalize, 3 firewall, 4 check."
   }
 }
 
@@ -365,8 +369,8 @@ run "azure_mainnet_no_gateway" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Install,2 Generate,3 Turn,4 Write,5 Check"
-    error_message = "Azure mainnet with no gateway: 1 binary, 2 keys, 3 firewall, 4 finalize, 5 check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Install,2 Generate,3 Write,4 Turn,5 Check"
+    error_message = "Azure mainnet with no gateway: 1 binary, 2 keys, 3 finalize, 4 firewall, 5 check."
   }
 }
 
@@ -390,8 +394,8 @@ run "mainnet_no_tpm_no_address" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Let,7 After"
-    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 gateway upstream, 7 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Write,5 Turn,6 Let,7 After"
+    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 finalize, 5 firewall, 6 gateway upstream, 7 advertise and check."
   }
 }
 
@@ -418,8 +422,8 @@ run "no_gateway" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Check"
-    error_message = "With no gateway the steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Write,4 Turn,5 Check"
+    error_message = "With no gateway the steps are 1 switch user, 2 keys, 3 finalize, 4 firewall, 5 check."
   }
 
   assert {
@@ -457,8 +461,8 @@ run "hubs_by_hand" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
-    error_message = "With the hubs map by hand the steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Write,4 Turn,5 Let,6 After"
+    error_message = "With the hubs map by hand the steps are 1 switch user, 2 keys, 3 finalize, 4 firewall, 5 gateway upstream, 6 advertise and check."
   }
 }
 
@@ -480,8 +484,8 @@ run "release_tag_given" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
-    error_message = "With a release tag the steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Write,4 Turn,5 Let,6 After"
+    error_message = "With a release tag the steps are 1 switch user, 2 keys, 3 finalize, 4 firewall, 5 gateway upstream, 6 advertise and check."
   }
 }
 
@@ -499,7 +503,7 @@ run "release_tag_ignored_on_mainnet" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Turn,5 Write,6 Let,7 After"
-    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 firewall, 5 finalize, 6 gateway upstream, 7 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Install,3 Generate,4 Write,5 Turn,6 Let,7 After"
+    error_message = "The mainnet steps are 1 switch user, 2 binary, 3 keys, 4 finalize, 5 firewall, 6 gateway upstream, 7 advertise and check."
   }
 }

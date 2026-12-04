@@ -145,11 +145,14 @@ locals {
     done_marker       = local.done_marker
     fail_marker       = local.fail_marker
     log_path          = local.log_path
+    # The firewall step follows finalize: firewall-setup.sh opens the P2P
+    # ports only for a node whose unit exists, which finalize writes. It
+    # precedes gateway_upstream, which is refused until ufw admits the gateway.
     step = {
       binary   = 1 + local.switch_step
       keygen   = 1 + local.steps_before_keys
-      firewall = 2 + local.steps_before_keys
-      finalize = 3 + local.steps_before_keys
+      finalize = 2 + local.steps_before_keys
+      firewall = 3 + local.steps_before_keys
       upstream = 4 + local.steps_before_keys
       check    = (var.role_set.gateway ? 5 : 4) + local.steps_before_keys
     }

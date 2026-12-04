@@ -142,8 +142,8 @@ run "testnet_hosts" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
-    error_message = "The testnet steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Write,4 Turn,5 Let,6 After"
+    error_message = "The testnet steps are 1 switch user, 2 keys, 3 finalize, 4 firewall, 5 gateway upstream, 6 advertise and check."
   }
 
   assert {
@@ -280,7 +280,7 @@ run "min_scripts_release" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Turn,4 Write,5 Let,6 After"
-    error_message = "The testnet steps are 1 switch user, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Become,2 Generate,3 Write,4 Turn,5 Let,6 After"
+    error_message = "The testnet steps are 1 switch user, 2 keys, 3 finalize, 4 firewall, 5 gateway upstream, 6 advertise and check."
   }
 }

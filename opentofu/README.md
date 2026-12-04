@@ -91,8 +91,10 @@ Run the commands of `next_steps` in order, as printed, and paste one numbered st
 On AWS and Google Cloud the first step is `sudo -iu ubuntu`, which makes you `ubuntu`, the user who owns the node scripts, in a bash shell.
 Run it first in every new session on the host.
 Azure has no such step.
-On testnet the steps after it are key generation, the host firewall, finalize (which writes the configuration and starts the node) and `edit-config.sh --set gateway_upstream=<gateway private IP>`.
-On mainnet they are installing the binary, key generation and the host firewall; finalize and `gateway_upstream` follow under `==== At launch ====`, once the script release that enables mainnet is out.
+On testnet the steps after it are key generation, finalize (which writes the configuration and starts the node), the host firewall and `edit-config.sh --set gateway_upstream=<gateway private IP>`.
+On mainnet they are installing the binary and key generation; finalize, the host firewall and `gateway_upstream` follow under `==== At launch ====`, once the script release that enables mainnet is out.
+The firewall step comes after finalize because `firewall-setup.sh` opens the node's P2P ports, UDP 49590 and 49594, only once finalize has set up the node, and before `gateway_upstream`, which is refused until the host firewall admits the gateway.
+A validator set up from an earlier `next_steps`, which printed the firewall step before finalize, has no 49590/udp and 49594/udp in `sudo ufw status`: run the printed firewall step again.
 
 The key-generation step first checks that it runs in bash.
 In any other shell, such as the `sh` that Session Manager opens, it prints `Not bash: type nothing more. Reconnect, run sudo -iu ubuntu, then this step.` and ends the session, before anything asks for the passphrase; on Azure the message says `run bash` instead.

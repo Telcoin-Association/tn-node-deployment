@@ -321,8 +321,8 @@ run "session_commands" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Let,5 After"
-    error_message = "The testnet steps are 1 keys, 2 firewall, 3 finalize, 4 gateway upstream, 5 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Write,3 Turn,4 Let,5 After"
+    error_message = "The testnet steps are 1 keys, 2 finalize, 3 firewall, 4 gateway upstream, 5 advertise and check."
   }
 }
 
@@ -361,8 +361,8 @@ run "session_commands_bastion_rsa_key" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Let,5 After"
-    error_message = "The testnet steps are 1 keys, 2 firewall, 3 finalize, 4 gateway upstream, 5 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Write,3 Turn,4 Let,5 After"
+    error_message = "The testnet steps are 1 keys, 2 finalize, 3 firewall, 4 gateway upstream, 5 advertise and check."
   }
 }
 
@@ -390,8 +390,8 @@ run "next_steps_testnet" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Let,5 After"
-    error_message = "The testnet steps are 1 keys, 2 firewall, 3 finalize, 4 gateway upstream, 5 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Write,3 Turn,4 Let,5 After"
+    error_message = "The testnet steps are 1 keys, 2 finalize, 3 firewall, 4 gateway upstream, 5 advertise and check."
   }
 }
 
@@ -414,8 +414,8 @@ run "next_steps_mainnet" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Install,2 Generate,3 Turn,4 Write,5 Let,6 After"
-    error_message = "The mainnet steps are 1 binary, 2 keys, 3 firewall, 4 finalize, 5 gateway upstream, 6 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Install,2 Generate,3 Write,4 Turn,5 Let,6 After"
+    error_message = "The mainnet steps are 1 binary, 2 keys, 3 finalize, 4 firewall, 5 gateway upstream, 6 advertise and check."
   }
 }
 
@@ -440,7 +440,7 @@ run "min_scripts_release" {
   }
 
   assert {
-    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Turn,3 Write,4 Let,5 After"
-    error_message = "The testnet steps are 1 keys, 2 firewall, 3 finalize, 4 gateway upstream, 5 advertise and check."
+    condition     = join(",", [for m in regexall("\\n# ([0-9]+)\\. ([A-Za-z]+)", output.next_steps) : join(" ", m)]) == "1 Generate,2 Write,3 Turn,4 Let,5 After"
+    error_message = "The testnet steps are 1 keys, 2 finalize, 3 firewall, 4 gateway upstream, 5 advertise and check."
   }
 }

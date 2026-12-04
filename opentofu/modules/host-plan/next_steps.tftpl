@@ -64,9 +64,6 @@ ARGS=(--network testnet --install-method release --release-tag ${release_tag != 
   --listener-worker  /ip4/${vpriv}/udp/49594/quic-v1
   --admission closed --trusted-nodes ${hubs}${allow_no_tpm ? " --allow-no-tpm" : ""})
 ( trap '' TSTP; while IFS= read -rs -t 0.3 _; do :; done; IFS= read -rsp 'Key passphrase (not shown): ' PASS; trap - TSTP; echo; printf '%s\n' "$PASS" | sudo bash ${dir}/setup-node.sh --json --phase=keygen --passphrase-stdin "$${ARGS[@]}" )
-#
-# ${step.firewall}. Turn on the host firewall: SSH from ${ssh_from}${gateway ? ";\n#    the node's RPC and health port from the worker gateway only" : ""}.
-sudo bash ${dir}/firewall-setup.sh --enable${gateway ? " --gateway-from ${gpriv}" : ""} --ssh-from ${ssh_from}
 %{ if mainnet ~}
 #
 # ==== At launch ====
@@ -79,6 +76,9 @@ sudo bash ${dir}/firewall-setup.sh --enable${gateway ? " --gateway-from ${gpriv}
 # ${step.finalize}. Write the configuration and start the node, with ARGS as above
 #    (define it again in a new shell).
 sudo bash ${dir}/setup-node.sh --json --phase=finalize "$${ARGS[@]}"
+#
+# ${step.firewall}. Turn on the host firewall: the node's P2P ports; SSH from ${ssh_from}${gateway ? ";\n#    the node's RPC and health port from the worker gateway only" : ""}.
+sudo bash ${dir}/firewall-setup.sh --enable${gateway ? " --gateway-from ${gpriv}" : ""} --ssh-from ${ssh_from}
 %{ if gateway ~}
 #
 # ${step.upstream}. Let the worker gateway reach the node's RPC and health port.
