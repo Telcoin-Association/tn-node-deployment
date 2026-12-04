@@ -23,12 +23,14 @@ six files; the testnet pins are empty, as `v0.16.0-adiri` carries neither file. 
 whose network pins `trusted_nodes.yaml` or `bootstrap_servers.yaml`, setup and edit-config write as
 `trusted_nodes` the operator's entries, then the entries of the pinned `trusted_nodes.yaml`, then
 those of the pinned `bootstrap_servers.yaml`, each BLS key once with the entry of the first file
-that names it and each published file checked against its pin first. This node's own key is left
-out, a published entry that lists more workers than the node runs keeps the ones it runs, one that
-lists fewer is left out with a warning, and maps that give one key two network keys, one network key
-two keys, or another key one of this node's network keys stop the run before anything is written,
-since the node would refuse them at start (`scripts-v2.3.0` leaves a network key of this node or of
-another entry to that refusal). The merged map is checked as the operator's is, by its size, its
+that names it and each published file checked against its pin first (setup checks them before it
+copies the chain configs). This node's own key is left out, a published entry that lists more
+workers than the node runs keeps the ones it runs, one that lists fewer is left out with a warning,
+and maps that give one key two network keys, one network key two keys, or another key one of this
+node's network keys stop the run, since the node would refuse them at start (`scripts-v2.3.0`
+leaves a network key of this node or of another entry to that refusal): setup writes neither the
+merged map nor `network-config` and does not start or restart the node, and edit-config puts back
+every file the edit wrote. The merged map is checked as the operator's is, by its size, its
 shape and the release that runs the node, and installed as `/etc/telcoin/trusted-nodes.yaml`;
 `TRUSTED_NODES_FILE` names it, or is empty when nothing goes in. The operator's map is kept apart as
 `/etc/telcoin/trusted-nodes.local.yaml` (`TRUSTED_NODES_LOCAL_FILE`), so a setup re-run, the

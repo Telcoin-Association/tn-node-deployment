@@ -52,13 +52,14 @@ trusts the 17 published nodes there, 7 trusted nodes and 10 bootstrap servers.
 - On a closed install whose network pins `trusted_nodes.yaml` or `bootstrap_servers.yaml`, setup
   writes as `trusted_nodes` the operator's entries, then the entries of the pinned
   `trusted_nodes.yaml` they do not name, then those of the pinned `bootstrap_servers.yaml`, each
-  file read from the chain-config directory and checked against its pin first (this repository's
-  #105 and #106).
+  file read from the chain-config directory and checked against its pin before the chain configs
+  are copied (this repository's #105 and #106).
 - The merge leaves out this node's own key and keeps the operator's entry for a key named twice.
   A published entry that lists more workers than the node runs keeps the ones it runs; one that
   lists fewer is left out with a warning. Maps that give one key two network keys, one network
-  key two keys, or another key one of this node's network keys stop setup before anything is
-  written, since the node refuses them at start.
+  key two keys, or another key one of this node's network keys stop setup, since the node
+  refuses them at start: the merged map and `network-config` are not written, and the node is
+  not started or restarted.
 - The merged map is checked as the operator's is, by its size, its shape and the release that
   runs the node, and installed as `/etc/telcoin/trusted-nodes.yaml`; `TRUSTED_NODES_FILE` names
   it, or is empty when nothing goes in.
@@ -191,5 +192,8 @@ trusts the 17 published nodes there, 7 trusted nodes and 10 bootstrap servers.
   and its two pins are empty, so a closed testnet install trusts the operator's map alone. A
   testnet tag that publishes either file is refused until these scripts pin it.
 - An account that can write the chain-config directory setup reads (a `--genesis-dir`, say) can
-  hold setup: a file it replaces there with a named pipe between setup's test that it is a regular
-  file and its read makes setup wait on the pipe.
+  hold setup: a file it replaces there, between setup's test that it is a regular file and its
+  read, with a named pipe makes setup wait on the pipe, and with a link to an endless device such
+  as `/dev/zero` makes setup run without end, since the pin and size checks read the whole file
+  (CPU only; nothing is written). The older checks of the other chain configs read their files
+  the same way.
