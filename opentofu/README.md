@@ -418,7 +418,8 @@ The three roots give the same outputs.
 
 ## State
 
-The roots have no backend block, so the state is a local `terraform.tfstate` unless you add a backend of your own beside the root, or use the Terragrunt layer.
+The roots have no backend block, so the state is a local `terraform.tfstate` in the root's directory unless you add a backend of your own beside the root.
+Through the Terragrunt layer it is a local `terraform.tfstate` in each validator directory, beside its `terragrunt.hcl` and outside `.terragrunt-cache`, unless `state.hcl` (below) puts it in a bucket; a copy of a validator directory is a copy of its state.
 Where to keep it is your choice.
 It holds resource IDs, addresses and the rendered first-boot input, the hubs map included: all public, nothing secret.
 Keep it anyway: without it OpenTofu no longer knows the resources it made, and they stay in the cloud.

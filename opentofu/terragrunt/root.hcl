@@ -6,8 +6,8 @@
 #   }
 #
 # Nothing here holds a secret, and nothing here chooses a remote backend for
-# you: the OpenTofu roots have no backend block, so the state stays a local
-# terraform.tfstate unless a state.hcl exists in a parent folder.
+# you: unless a state.hcl exists in a parent folder, the state is a local
+# terraform.tfstate in the validator directory, beside its terragrunt.hcl.
 
 # OpenTofu is the supported binary. To run Terraform instead, set
 # TG_TF_PATH=terraform in the environment (see the README of this directory
@@ -38,9 +38,15 @@ locals {
     gcs     = { prefix = path_relative_to_include() }
     azurerm = { key = local.state_key }
   }
-  backend = local.use_state ? local.state.locals.backend : ""
+  # Without state.hcl the backend is local and the state file sits in the
+  # validator directory, not in its .terragrunt-cache: Terragrunt deletes and
+  # rebuilds the cache (--source-update, or by hand), and a state in it would
+  # go with it.
+  local_state_path = "${get_terragrunt_dir()}/terraform.tfstate"
+
+  backend = local.use_state ? local.state.locals.backend : "local"
   # An unsupported backend fails here: the lookup finds no key.
-  backend_config = local.use_state ? merge(local.default_backend_keys[local.backend], local.state.locals.config) : {}
+  backend_config = local.use_state ? merge(local.default_backend_keys[local.backend], local.state.locals.config) : { path = local.local_state_path }
   backend_body   = join("\n", [for k, v in local.backend_config : "    ${k} = ${jsonencode(v)}"])
 
   # ---------------------------------------------------------------------------
@@ -93,10 +99,7 @@ locals {
 generate "backend" {
   path      = "backend.tf"
   if_exists = "overwrite_terragrunt"
-  disable   = !local.use_state
-  # A backend.tf left from an earlier run is removed, so state stays local.
-  if_disabled = "remove"
-  contents    = <<-EOT
+  contents  = <<-EOT
     terraform {
       backend "${local.backend}" {
     ${local.backend_body}

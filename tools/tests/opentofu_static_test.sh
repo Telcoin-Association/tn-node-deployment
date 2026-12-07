@@ -30,7 +30,9 @@
 #   - no file under the tree holds password, secret or token outside a
 #     comment, but for the phrases in SECRET_ALLOW;
 #   - terragrunt/root.hcl keeps what TG_NO_COPY lists out of the copy of the
-#     tree that Terragrunt makes for each validator directory.
+#     tree that Terragrunt makes for each validator directory, and without a
+#     state.hcl it keeps a validator's state in the validator directory, not
+#     in that copy.
 # Each rule is also run against small fixtures in a temporary directory, one
 # that passes and one that fails, so the rules are proven before the cloud
 # roots exist; and the whole test runs once more with TN_OPENTOFU_DIR set to
@@ -852,6 +854,27 @@ tg_no_copy() {
     done <<< "$TG_NO_COPY"
 }
 
+# tg_local_state TREE -- where TREE/terragrunt/root.hcl keeps the state of a
+# validator directory with no state.hcl above it. The backend must be generated
+# every time (no disable in generate "backend"), and the local backend's path
+# must be the validator directory's own terraform.tfstate: with no backend, or
+# a relative path, the state lands in .terragrunt-cache, which Terragrunt
+# deletes and rebuilds. Comments and heredoc bodies do not count.
+tg_local_state() {
+    local lex
+    lex="$(tf_lex "$1/terragrunt/root.hcl" | cut -f2-)"
+    awk '
+        /^generate[[:space:]]+"backend"[[:space:]]*\{$/ { inb = 1; depth = 0 }
+        inb {
+            if ($0 ~ /\{$/) depth++
+            if (depth == 1 && $0 ~ /^disable[[:space:]]*=/)
+                print "terragrunt/root.hcl: generate \"backend\" sets disable"
+            if ($0 ~ /^\}/ && --depth == 0) inb = 0
+        }' <<< "$lex"
+    grep -qF '"${get_terragrunt_dir()}/terraform.tfstate"' <<< "$lex" ||
+        printf '%s\n' 'terragrunt/root.hcl: no local state path "${get_terragrunt_dir()}/terraform.tfstate"'
+}
+
 # -----------------------------------------------------------------------------
 # The tree
 # -----------------------------------------------------------------------------
@@ -913,6 +936,13 @@ if [[ -f "$TF/terragrunt/root.hcl" ]]; then
         "$(tg_no_copy "$TF")"
 else
     skip "terragrunt: no state, variable file or backend.tf is copied into a validator's cache" \
+        "${show}/terragrunt/root.hcl does not exist yet"
+fi
+if [[ -f "$TF/terragrunt/root.hcl" ]]; then
+    check "terragrunt: without state.hcl a validator's state is a file in its directory, not in its cache" "" \
+        "$(tg_local_state "$TF")"
+else
+    skip "terragrunt: without state.hcl a validator's state is a file in its directory, not in its cache" \
         "${show}/terragrunt/root.hcl does not exist yet"
 fi
 
@@ -1878,6 +1908,51 @@ check "fixture bad: patterns left out of exclude_from_copy, or only in comments 
     'terragrunt/root.hcl: exclude_from_copy leaves out "**/*.tfvars.json"
 terragrunt/root.hcl: exclude_from_copy leaves out "**/backend.tf"' "$(tg_no_copy "$BAD")"
 
+# The local state: a backend always generated, with the validator directory's
+# path, in the passing tree; in the failing one a disabled backend, and the
+# path only in a comment and in a heredoc.
+cat >> "$OK/terragrunt/root.hcl" <<'EOF'
+
+locals {
+  local_state_path = "${get_terragrunt_dir()}/terraform.tfstate"
+}
+
+generate "backend" {
+  path      = "backend.tf"
+  if_exists = "overwrite_terragrunt"
+  contents  = <<-EOT
+    terraform {
+      backend "local" {
+        path = "${local.local_state_path}"
+      }
+    }
+  EOT
+}
+EOF
+cat >> "$BAD/terragrunt/root.hcl" <<'EOF'
+
+locals {
+  # local_state_path = "${get_terragrunt_dir()}/terraform.tfstate"
+  local_state_path = "terraform.tfstate"
+}
+
+generate "backend" {
+  path    = "backend.tf"
+  disable = !local.use_state
+  contents = <<-EOT
+    terraform {
+      backend "local" {
+        path = "${get_terragrunt_dir()}/terraform.tfstate"
+      }
+    }
+  EOT
+}
+EOF
+check "fixture ok: root.hcl keeps the local state in the validator directory" "" "$(tg_local_state "$OK")"
+check "fixture bad: a disabled backend, and a path only in a comment or a heredoc, are found" \
+    'terragrunt/root.hcl: generate "backend" sets disable
+terragrunt/root.hcl: no local state path "${get_terragrunt_dir()}/terraform.tfstate"' "$(tg_local_state "$BAD")"
+
 # The whole test against each fixture tree, through TN_OPENTOFU_DIR.
 _TN_TF_STATIC_NESTED=1 TN_OPENTOFU_DIR="$OK" "${BASH:-bash}" "$TN_TEST_DIR/opentofu_static_test.sh" > "$T/nested-ok" 2>&1
 rc=$?
@@ -1895,6 +1970,7 @@ FAIL  azure: the validator VM ignores what would replace it, and new user data r
 FAIL  the per-network public RPC defaults equal TESTNET_RPC_URL and MAINNET_RPC_URL
 FAIL  no .tf rule opens 22, 8545 or 43174 to the world
 FAIL  no password, secret or token outside comments under ${BAD}
-FAIL  terragrunt: no state, variable file or backend.tf is copied into a validator's cache" "$(grep '^FAIL' "$T/nested-bad")"
+FAIL  terragrunt: no state, variable file or backend.tf is copied into a validator's cache
+FAIL  terragrunt: without state.hcl a validator's state is a file in its directory, not in its cache" "$(grep '^FAIL' "$T/nested-bad")"
 
 finish

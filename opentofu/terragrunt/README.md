@@ -51,13 +51,37 @@ terragrunt run --all apply
 
 ## State
 
-The roots have no backend block, so with nothing else the state of each validator is a local `terraform.tfstate`.
-To keep it in a bucket instead, copy a cloud's `state.hcl.example` to `state.hcl` in any folder above your validator directories and edit it.
+With nothing else, `root.hcl` generates a local backend for each validator directory, and the state is `terraform.tfstate` in that directory, beside its `terragrunt.hcl`, with `terraform.tfstate.backup`, the state before the last change, next to it.
+It is not in `.terragrunt-cache`, so `--source-update` or a deleted cache leaves it alone, and a validator directory that is moved or renamed takes its state along.
+It holds what [../README.md](../README.md#state) says a state holds, nothing secret, and without it OpenTofu no longer knows the resources it made.
+`.gitignore` keeps it out of git, so `git clean -x` deletes it like any ignored file.
+A copy of a validator directory is a copy of its state.
+Keep one outside the checkout as a backup, and start another validator from an example directory, never from a copy of a directory you applied: its plan would change the first validator's resources.
+
+To keep the state in a bucket instead, copy a cloud's `state.hcl.example` to `state.hcl` in any folder above your validator directories and edit it.
 It sets `backend` to `s3`, `gcs` or `azurerm` and `config` to that backend's arguments.
-`root.hcl` then generates a `backend.tf` for every validator below it, with a state key per directory.
+`root.hcl` then generates that backend in `backend.tf` for every validator below it, with a state key per directory.
 The bucket or container must exist already, and Terragrunt creates none.
-Deleting `state.hcl` removes the generated `backend.tf` on the next run but moves no state: it stays in the bucket until you copy it back with `terragrunt init -migrate-state`.
+Deleting `state.hcl` brings back the local backend on the next run but moves no state: it stays in the bucket until you copy it into the validator directory with `terragrunt init -migrate-state`.
 Adding `state.hcl` to a validator that already has local state works the other way: `terragrunt init -migrate-state` copies the local state into the bucket.
+
+### State kept in the cache by an earlier root.hcl
+
+An earlier `root.hcl` generated no backend without `state.hcl`, and OpenTofu kept the state inside the cache, in `.terragrunt-cache/<hash>/<hash>/<root>/terraform.tfstate`.
+After you update the checkout, carry it over in each validator directory that has no `state.hcl` above it, before any other command (with `encryption.hcl`, export `TN_STATE_PASSPHRASE` first, as for every run):
+
+```bash
+cd opentofu/terragrunt/validator-1
+terragrunt init -migrate-state     # answer yes: it copies the state out of the cache
+ls terraform.tfstate
+terragrunt plan                    # No changes
+```
+
+Without a terminal, `terragrunt init -migrate-state -force-copy` copies it without asking.
+A first `terragrunt plan` or `apply` asks the same question, "Do you want to copy existing state to the new backend?": answer yes.
+Without a terminal (`--non-interactive`, `TF_INPUT=0`) it stops there and changes nothing.
+Answer no and OpenTofu starts from an empty state, and the plan creates the whole deployment again; the old state is then `.terragrunt-cache/<hash>/<hash>/<root>/terraform.tfstate.backup`, and copying it to `terraform.tfstate` in the validator directory brings it back.
+Do not run `--source-update`, delete `.terragrunt-cache` or run `git clean -x` before the state is carried over: each of them deletes a state that is still in the cache.
 
 ## State encryption
 
