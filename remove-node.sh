@@ -666,6 +666,9 @@ remove_keys() {
         echo ""
         print_info "Keys location:      ${keys_dir}"
         print_info "Passphrase location: ${config_dir}/bls-passphrase"
+        if [[ -f "${config_dir}/backup/rclone.conf" ]]; then
+            print_info "Backup remote file: ${config_dir}/backup/rclone.conf (it goes too)"
+        fi
         echo ""
         print_warn "Back up your keys before proceeding if you may need them again."
         echo ""
@@ -1014,8 +1017,9 @@ rm_leftovers_present() {
 
 # remove_leftovers -- the menu with no node unit installed: list what a node
 # install left behind (an earlier removal stopped part way, or kept the keys or
-# the data), ask once, then remove it all. The private alerts and the worker
-# gateway go first (remove_alerts, remove_gateway): the gateway is listed and
+# the data), ask once, then remove it all. The private alerts, the encrypted key
+# backup (when it reads these data dirs) and the worker gateway go first
+# (remove_alerts, remove_key_backup, remove_gateway): the gateway is listed and
 # removed only beside a node's leftovers; a host whose only files are the
 # gateway's gets rc 3 (show_detected then points at setup-gateway.sh --remove).
 # The node keys under the data dirs are shredded as the
@@ -1122,6 +1126,11 @@ remove_leftovers() {
     if [[ ${#dirs[@]} -eq 0 && ${#shown[@]} -eq 0 ]]; then
         return 3
     fi
+    # The key backup alone is no node's leftover; beside them it goes when it
+    # reads their files (remove_key_backup).
+    if rm_key_backup_present && rm_key_backup_ours "${r}/var/lib/telcoin" "$dd"; then
+        shown+=("/etc/systemd/system/telcoin-key-backup.timer (encrypted key backups: their units, runner and tools; uploaded archives are not touched)")
+    fi
 
     print_warn "No complete node installation found, but leftover files detected:"
     for item in ${dirs[@]+"${dirs[@]}"}; do
@@ -1137,6 +1146,7 @@ remove_leftovers() {
     fi
     rm_take_lock || return 1
     remove_alerts
+    remove_key_backup "" "${r}/var/lib/telcoin" "$dd"
     remove_gateway
 
     # The keys first: every file under a node-keys dir in the data dirs (as the
@@ -1561,6 +1571,105 @@ remove_alerts() {
 }
 
 # =============================================================================
+# REMOVE THE ENCRYPTED KEY BACKUP (telcoin-key-backup of setup-backup.sh)
+# =============================================================================
+
+# rm_key_backup_present -- rc 0 when a unit of the encrypted key backup
+# (telcoin-key-backup.service, .path or .timer) is installed here; rc 1 when
+# none is. Reads only.
+rm_key_backup_present() {
+    local u f
+    for u in service path timer; do
+        f="${TN_RM_ROOT}/etc/systemd/system/telcoin-key-backup.${u}"
+        if [[ -e "$f" || -L "$f" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# rm_key_backup_ours DIR... -- rc 0 when the key backup reads files this removal
+# takes: /etc/telcoin/backup/backup.env says ROLE validator or observer and its
+# DATA_DIR (default /var/lib/telcoin) is one of the data dirs DIR... or lies
+# under one, or ROLE gateway while a worker gateway is installed (remove_gateway
+# takes it with the node). A backup.env that is missing, a symlink, or without
+# exactly one known ROLE counts as ours: the backup cannot run without it. rc 1
+# otherwise, with RM_KB_KEPT set to the reason. Reads only.
+RM_KB_KEPT=""
+rm_key_backup_ours() {
+    local env role dir d rc=0
+    RM_KB_KEPT=""
+    env="${TN_RM_ROOT}/etc/telcoin/backup/backup.env"
+    [[ -f "$env" && ! -L "$env" ]] || return 0
+    role="$(meta_get ROLE "$env" 2>/dev/null)" || return 0
+    case "$role" in
+        validator|observer) ;;
+        gateway)
+            rm_gateway_present && return 0
+            RM_KB_KEPT="it backs up a worker gateway (role gateway), and none is installed here"
+            return 1
+            ;;
+        *) return 0 ;;
+    esac
+    dir="$(meta_get DATA_DIR "$env" 2>/dev/null)" || rc=$?
+    [[ $rc -ne 2 ]] || return 0
+    [[ -n "$dir" ]] || dir=/var/lib/telcoin
+    dir="${dir%/}"
+    for d in "$@"; do
+        d="${d%/}"
+        [[ -n "$d" ]] || continue
+        case "${TN_RM_ROOT}${dir}" in
+            "$d"|"$d"/*) return 0 ;;
+        esac
+    done
+    RM_KB_KEPT="it backs up ${dir} (role ${role}), not this node's data dir"
+    return 1
+}
+
+# remove_key_backup SELF DIR... -- turn off the encrypted key backup
+# setup-backup.sh installs, before the files it reads go: what setup-backup.sh
+# disable does (its bk_disable, from lib/backup.sh beside this script, in a
+# subshell; setup-backup.sh itself would wait for the update lock this run
+# holds). Uploaded archives are not touched, and rclone.conf stays as disable
+# leaves it (the key removal takes it with /etc/telcoin). SELF is the node unit
+# removed in this run ("" for none), DIR... the data dirs it removes. Nothing
+# is said or done without a backup unit (rm_key_backup_present). The backup
+# stays, said, while a node unit other than SELF remains or when it reads other
+# files (rm_key_backup_ours). Without setup-backup.sh or its library here the
+# output gives the command. Always returns 0.
+remove_key_backup() {
+    local self="${1:-}" lib="${SCRIPT_DIR}/lib" rc=0
+    [[ $# -gt 0 ]] && shift
+    rm_key_backup_present || return 0
+    if [[ -n "$(other_node_unit_files "$self")" ]]; then
+        rm_baseline_say log "Encrypted key backup kept: another node unit remains here"
+        return 0
+    fi
+    if ! rm_key_backup_ours "$@"; then
+        rm_baseline_say log "Encrypted key backup kept: ${RM_KB_KEPT}"
+        return 0
+    fi
+    if [[ -f "${SCRIPT_DIR}/setup-backup.sh" && -f "${lib}/backup.sh" && -f "${lib}/tn-key-backup.sh" ]]; then
+        if [[ "$RM_JSON" == "true" ]]; then
+            json_event step "Removing the encrypted key backup (telcoin-key-backup)"
+        fi
+        # shellcheck source=lib/backup.sh
+        ( source "${lib}/backup.sh" && declare -F bk_disable >/dev/null 2>&1 || exit 3
+          bk_disable && exit 0
+          rm_baseline_say warn "The encrypted key backup was not removed completely (${BK_ERR}); finish with: sudo bash setup-backup.sh disable --yes"
+          exit 2 ) || rc=$?
+    else
+        rc=3
+    fi
+    if [[ $rc -eq 3 ]]; then
+        rm_baseline_say warn "setup-backup.sh or its library is not beside this script, so the encrypted key backup stays on and fails on every run once this node's keys are gone; run update-scripts.sh, then: sudo bash setup-backup.sh disable --yes"
+    elif [[ $rc -eq 0 && "$RM_JSON" == "true" ]]; then
+        json_event log "Encrypted key backup removed; the uploaded archives are not touched"
+    fi
+    return 0
+}
+
+# =============================================================================
 # REMOVE THE WORKER GATEWAY (telcoin-gateway.service of setup-gateway.sh)
 # =============================================================================
 
@@ -1683,8 +1792,8 @@ remove_gateway() {
 # =============================================================================
 
 # Tear down a SINGLE installed node unit and everything tied to it: the private
-# alerts and the worker gateway (before the node stops; the gateway's image is
-# kept), the systemd unit, the docker container (when
+# alerts, the encrypted key backup (the last node's) and the worker gateway
+# (before the node stops; the gateway's image is kept), the systemd unit, the docker container (when
 # the install method is docker), chain data, keys/config, the host-wide testnet
 # add-ons, shared components, and the service user. $1 is the unit base name
 # (the new "telcoin" unit or a legacy unit name) discovered by
@@ -1714,8 +1823,10 @@ remove_node_unit() {
 
     # The private alerts go before the node stops, so the heartbeat does not
     # push the stop as a failure; the worker gateway goes with them, before its
-    # upstream stops.
+    # upstream stops. The encrypted key backup goes before the gateway and the
+    # keys it reads, so no run of it starts on their removal.
     remove_alerts
+    remove_key_backup "$unit" "$(detect_data_dir 2>/dev/null)"
     remove_gateway node
 
     # Stop service
@@ -2064,7 +2175,9 @@ main_menu() {
 # Used by the Telcoin Node Manager UI through the root-owned telcoin-ui-helper.
 # DESTRUCTIVE: requires --yes, and the server gates it behind a typed "DELETE"
 # confirmation. Scope is cumulative:
-#   service -> remove the private alerts and the worker gateway (remove_alerts,
+#   service -> remove the private alerts, the encrypted key backup (when no
+#              other node unit remains and it reads this node's files) and the
+#              worker gateway (remove_alerts, remove_key_backup,
 #              remove_gateway, before the node stops; the gateway image is
 #              kept), then stop+disable+rm unit, its old backups (shredded) and
 #              drop-in dir (+ docker container)
@@ -2192,9 +2305,11 @@ json_remove() {
         return 1
     fi
 
-    # The private alerts and the worker gateway first, before the node stops
-    # (every scope; with no node unit left, only a same-host gateway).
+    # The private alerts, the encrypted key backup and the worker gateway first,
+    # before the node stops (every scope; with no node unit left, only a
+    # same-host gateway).
     remove_alerts
+    remove_key_backup "$svc" "$data_dir"
     remove_gateway ${svc:+node}
 
 
