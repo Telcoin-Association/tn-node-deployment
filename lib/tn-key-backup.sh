@@ -14,9 +14,10 @@
 #
 # run reads /etc/telcoin/backup/backup.env (KEY=value lines, read key by key and
 # never sourced) and /etc/telcoin/backup/recipients, then:
-#   1. hashes the role's files, the recipients, the destination and the Object
-#      Lock settings; when the hash equals the one of the last successful upload
-#      it records an unchanged check and exits 0;
+#   1. hashes the role's files, the recipients, the destination, the Object
+#      Lock settings and the rclone.conf the run uses; when the hash equals the
+#      one of the last successful upload and that upload is younger than the
+#      refresh period (KB_REFRESH_DAYS) it records an unchanged check and exits 0;
 #   2. refuses (exit 1, nothing uploaded) on fewer recipients than
 #      MIN_RECIPIENTS, a recipient that is not a native age key (post-quantum
 #      age1pq1 or X25519 age1), a list that mixes the two kinds, or a refusal
@@ -85,6 +86,12 @@ KB_CADDY_DATA_DIR="/var/lib/caddy/.local/share/caddy"
 KB_DEFAULT_DATA_DIR="/var/lib/telcoin"
 KB_DEFAULT_MIN_RECIPIENTS=2
 KB_MAX_RECIPIENTS=32
+# With unchanged inputs a run uploads again once the last upload is this many
+# days old (half the Object Lock days, at least 1, when that is less). The runs
+# never read the destination, so this is how a store that lost the archive
+# (emptied, recreated, a lifecycle rule) gets one again, and with a lock the
+# next archive is locked before the last one's retention ends.
+KB_REFRESH_DAYS=30
 KB_ENV_KEYS="ROLE NODE_NAME DATA_DIR DESTINATION MIN_RECIPIENTS S3_OBJECT_LOCK_MODE S3_OBJECT_LOCK_RETAIN_DAYS"
 # No read, list or head: the destination is never checked, the bucket or
 # container is never checked or created, and an uploaded object is not read
@@ -381,14 +388,19 @@ _kb_hash_each() {
     done
 }
 
-# kb_inputs_hash covers the role, node name, destination, Object Lock policy,
+# kb_inputs_hash [CONF] covers the role, node name, destination, Object Lock
+# policy, the content of CONF (the rclone.conf the run uses, if any),
 # recipients and every archived file. Returns 1 when a file cannot be read.
 kb_inputs_hash() {
-    local list
+    local list conf=""
     list="$(cd "$KB_TAR_BASE" && find "${KB_TAR_MEMBERS[@]}" -type f -print0 | LC_ALL=C sort -z | _kb_hash_each)" || return 1
+    if [[ -n "${1:-}" ]]; then
+        conf="$(kb_sha256 < "$1")" || return 1
+    fi
     {
         printf 'role=%s\nnode=%s\ndestination=%s\n' "$KB_ROLE" "$KB_NODE_NAME" "$KB_DESTINATION"
         printf 's3_object_lock_mode=%s\ns3_object_lock_days=%s\n' "$KB_LOCK_MODE" "$KB_LOCK_DAYS"
+        printf 'rclone_conf=%s\n' "$conf"
         printf 'recipient=%s\n' "${KB_RECIPIENTS[@]}"
         printf '%s\n' "$list"
     } | kb_sha256
@@ -519,7 +531,7 @@ kb_status_write() {
 
 # kb_run -- one backup run from the installed config (see the header).
 kb_run() {
-    local etc="${TN_ROOT_PREFIX:-}${KB_ETC_DIR}" state hash last age rclone conf f tmp
+    local etc="${TN_ROOT_PREFIX:-}${KB_ETC_DIR}" state hash last age rclone conf f tmp up now period days
     state="${STATE_DIRECTORY:-${TN_ROOT_PREFIX:-}${KB_STATE_DIR}}"
     if [[ ! -d "$state" ]] && ! mkdir -p -- "$state"; then
         kb_log 3 "failed: the state dir ${state} cannot be made"
@@ -538,17 +550,37 @@ kb_run() {
         kb_status_write "$state" failed "$KB_ERR"
         return 2
     fi
-    if ! hash="$(kb_inputs_hash)" || [[ -z "$hash" ]]; then
-        KB_ERR="the ${KB_ROLE} files cannot be read"
+    conf=""
+    if [[ -f "${etc}/rclone.conf" ]]; then
+        conf="${etc}/rclone.conf"
+    fi
+    if ! hash="$(kb_inputs_hash "$conf")" || [[ -z "$hash" ]]; then
+        KB_ERR="the ${KB_ROLE} files${conf:+ or ${conf}} cannot be read"
         kb_log 3 "failed: ${KB_ERR}"
         kb_status_write "$state" failed "$KB_ERR"
         return 2
     fi
     last="$(cat "${state}/uploaded" 2>/dev/null)" || last=""
     if [[ "$hash" == "$last" ]]; then
-        kb_log 6 "unchanged since the last upload ($(kb_state_get last_archive "${state}/status"))"
-        kb_status_write "$state" unchanged
-        return 0
+        # A last upload that is missing, unreadable or in the future is due.
+        up="$(kb_state_get last_upload "${state}/status")"
+        now="$(date -u +%s)"
+        period="$KB_REFRESH_DAYS"
+        if [[ -n "$KB_LOCK_MODE" ]] && (( KB_LOCK_DAYS / 2 < period )); then
+            period=$(( KB_LOCK_DAYS / 2 ))
+            (( period >= 1 )) || period=1
+        fi
+        if [[ "$up" =~ ^[0-9]{1,12}$ && "$now" =~ ^[0-9]+$ ]] && (( 10#$up <= now )); then
+            days=$(( (now - 10#$up) / 86400 ))
+            if (( now - 10#$up < period * 86400 )); then
+                kb_log 6 "unchanged since the last upload ($(kb_state_get last_archive "${state}/status")), which is ${days} days old"
+                kb_status_write "$state" unchanged
+                return 0
+            fi
+            kb_log 6 "the inputs are unchanged and the last upload is ${days} days old; uploading again (every ${period} days)"
+        else
+            kb_log 6 "the inputs are unchanged and the time of the last upload is missing or in the future; uploading again"
+        fi
     fi
     tmp="${TMPDIR:-/tmp}"
     if ! KB_SCRATCH="$(mktemp -d "${tmp%/}/tn-key-backup.XXXXXXXX")"; then
@@ -562,10 +594,6 @@ kb_run() {
         kb_log 3 "failed: ${KB_ERR}"
         kb_status_write "$state" failed "$KB_ERR"
         return 2
-    fi
-    conf=""
-    if [[ -f "${etc}/rclone.conf" ]]; then
-        conf="${etc}/rclone.conf"
     fi
     for f in "$KB_ARCHIVE" "${KB_ARCHIVE}.sha256"; do
         if ! kb_upload "$f" "$rclone" "$conf"; then

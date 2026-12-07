@@ -20,7 +20,10 @@
 # STATE_DIRECTORY and TMPDIR private): the first run uploads the archive, then
 # its .sha256, with the write-only rclone flags and an in-memory config; an
 # unchanged second run uploads nothing; a changed key or recipient list uploads
-# again; Object Lock flags and rclone.conf reach rclone; a failed upload exits
+# again; Object Lock flags and rclone.conf reach rclone; unchanged inputs upload
+# again once the last upload is 30 days old (half the lock days when that is
+# less, at least 1) or its time is missing or ahead; a new, changed or removed
+# rclone.conf uploads again; a failed upload exits
 # 2, keeps the last good upload in the status file and is retried next run; a
 # refusal and every bad backup.env (unknown key, a destination that starts with
 # "-" or carries a credential, lock mode without days) exit 1 and upload nothing;
@@ -406,6 +409,99 @@ check_rc "rclone.conf: exits 0" 0 "$?"
 check "rclone.conf: used as the config" "pinned|copyto|SCRATCH/NAME|${DEST}/NAME|--config|$R/etc/telcoin/backup/rclone.conf|${WRITE_ONLY}" \
     "$(rclone_tail 2 | head -n1)"
 rm -f "$R/etc/telcoin/backup/rclone.conf"
+
+# --- refresh: unchanged inputs upload again once the last upload is old -------
+
+# last_upload_back DAYS -- move the status file's last_upload DAYS days back
+# (a negative DAYS puts it ahead of now).
+last_upload_back() {
+    local t
+    t=$(( $(date -u +%s) - $1 * 86400 ))
+    sed "s/^last_upload=.*/last_upload=${t}/" "$T/state/status" > "$T/state/status.new" \
+        && mv "$T/state/status.new" "$T/state/status"
+}
+# err_has NAME TEXT -- the run's journal lines hold TEXT.
+err_has() {
+    case "$(cat "$T/err")" in *"$2"*) check_rc "$1" 0 0 ;; *) check "$1" "*$2*" "$(cat "$T/err")" ;; esac
+}
+
+printf 'primary4r\n' > "$T/data/node-keys/primary.key"
+run
+check_rc "refresh: a changed key uploads" 0 "$?"
+n_rc="$(lines "$T/rclone.argv")"
+last_upload_back 29
+run
+check_rc "refresh: 29 days after the last upload: exits 0" 0 "$?"
+check "refresh: 29 days after the last upload: nothing uploaded" "$n_rc" "$(lines "$T/rclone.argv")"
+check "refresh: 29 days after the last upload: status result unchanged" "unchanged" "$(status_get result)"
+err_has "refresh: 29 days after the last upload: the journal says how old it is" "29 days old"
+last_upload_back 31
+run
+check_rc "refresh: 31 days after the last upload: exits 0" 0 "$?"
+check "refresh: 31 days after the last upload: a new archive and its .sha256" \
+    "$(printf '%s\n' "pinned|copyto|SCRATCH/NAME|${DEST}/NAME|--config||${WRITE_ONLY}" \
+        "pinned|copyto|SCRATCH/NAME.sha256|${DEST}/NAME.sha256|--config||${WRITE_ONLY}")" \
+    "$(rclone_tail 2)"
+check "refresh: 31 days after the last upload: two uploads" "$((n_rc + 2))" "$(lines "$T/rclone.argv")"
+check "refresh: 31 days after the last upload: status result uploaded" "uploaded" "$(status_get result)"
+err_has "refresh: 31 days after the last upload: the journal says why" "the inputs are unchanged and the last upload is 31 days old"
+n_rc="$(lines "$T/rclone.argv")"
+run
+check "refresh: right after the refresh: nothing uploaded" "$n_rc" "$(lines "$T/rclone.argv")"
+sed '/^last_upload=/d' "$T/state/status" > "$T/state/status.new" && mv "$T/state/status.new" "$T/state/status"
+run
+check "refresh: no last_upload in the status file: uploads" "$((n_rc + 2))" "$(lines "$T/rclone.argv")"
+n_rc="$(lines "$T/rclone.argv")"
+rm -f "$T/state/status"
+run
+check "refresh: no status file: uploads" "$((n_rc + 2))" "$(lines "$T/rclone.argv")"
+n_rc="$(lines "$T/rclone.argv")"
+last_upload_back -2
+run
+check "refresh: a last_upload in the future: uploads" "$((n_rc + 2))" "$(lines "$T/rclone.argv")"
+
+# A lock of 20 days: a new archive every 10 days, before the last one's
+# retention ends. A lock of 1 day: every day, not every run.
+write_env S3_OBJECT_LOCK_MODE=GOVERNANCE S3_OBJECT_LOCK_RETAIN_DAYS=20
+run
+n_rc="$(lines "$T/rclone.argv")"
+last_upload_back 9
+run
+check "refresh: lock 20 days, 9 days after the last upload: nothing uploaded" "$n_rc" "$(lines "$T/rclone.argv")"
+last_upload_back 11
+run
+check "refresh: lock 20 days, 11 days after the last upload: uploads" "$((n_rc + 2))" "$(lines "$T/rclone.argv")"
+check "refresh: lock 20 days: the new archive gets the lock" \
+    "pinned|copyto|SCRATCH/NAME|${DEST}/NAME|--config||${WRITE_ONLY}--s3-object-lock-mode|GOVERNANCE|--s3-object-lock-retain-until-date|20d|" \
+    "$(rclone_tail 2 | head -n1)"
+write_env S3_OBJECT_LOCK_MODE=GOVERNANCE S3_OBJECT_LOCK_RETAIN_DAYS=1
+run
+n_rc="$(lines "$T/rclone.argv")"
+run
+check "refresh: lock 1 day, right after the last upload: nothing uploaded" "$n_rc" "$(lines "$T/rclone.argv")"
+last_upload_back 1
+run
+check "refresh: lock 1 day, a day after the last upload: uploads" "$((n_rc + 2))" "$(lines "$T/rclone.argv")"
+write_env
+
+# The rclone.conf the run uses is part of what decides an upload: a remote
+# moved to another store under the same name gets an archive at the next run.
+run
+n_rc="$(lines "$T/rclone.argv")"
+printf '[store]\ntype = s3\nendpoint = https://store-a.example\n' > "$R/etc/telcoin/backup/rclone.conf"
+run
+check "rclone.conf: a new rclone.conf uploads" "$((n_rc + 2))" "$(lines "$T/rclone.argv")"
+n_rc="$(lines "$T/rclone.argv")"
+run
+check "rclone.conf: the same rclone.conf uploads nothing" "$n_rc" "$(lines "$T/rclone.argv")"
+printf '[store]\ntype = s3\nendpoint = https://store-b.example\n' > "$R/etc/telcoin/backup/rclone.conf"
+run
+check_rc "rclone.conf: a changed rclone.conf exits 0" 0 "$?"
+check "rclone.conf: a changed rclone.conf uploads" "$((n_rc + 2))" "$(lines "$T/rclone.argv")"
+n_rc="$(lines "$T/rclone.argv")"
+rm -f "$R/etc/telcoin/backup/rclone.conf"
+run
+check "rclone.conf: removing rclone.conf uploads" "$((n_rc + 2))" "$(lines "$T/rclone.argv")"
 
 good="$(status_get last_archive)"
 good_hash="$(cat "$T/state/uploaded")"
