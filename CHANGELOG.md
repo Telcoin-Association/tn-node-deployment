@@ -7,7 +7,7 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
-### The pin helper checks the tarball it pins, trusted nodes advice names trusted_nodes=default, a root fixture job, and Terragrunt state beside each validator, December 2026 -- check-node 2.4.1, firewall-setup 2.4.1
+### The pin helper checks the tarball it pins, trusted nodes advice names trusted_nodes=default, a root fixture job, Terragrunt state beside each validator, and key backups that refresh and go with their node, December 2026 -- check-node 2.4.1, firewall-setup 2.4.1, lib/tn-key-backup 1.2.0, lib/backup 1.1.0, setup-backup 1.0.2, remove-node 2.3.0, update-scripts 2.2.4
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `tools/pin-p2p-allow.sh` accepts a
 release workflow run only when it verified the tag being pinned, takes a run's attempt or job URL
@@ -18,15 +18,25 @@ manifest job and the publish workflow run its `--check`. check-node's admission 
 staked mainnet validator names `edit-config.sh --set admission=closed`, which alone trusts the
 published trusted nodes and bootstrap servers, adds `--set trusted_nodes=default` when trusted
 nodes are set to none and menu 13 first when a pinned chain-config file it needs is missing or
-changed, and never asks for a hubs file. firewall-setup's repair for a `trusted-nodes.yaml` that is not a regular file says to
-remove it first and offers `trusted_nodes=default`, and its warning for an empty allowlist floor
-names `trusted_nodes=default` for a closed mainnet node. CI also runs the fixture suite as root in
-`ubuntu:24.04`, every job of `ci.yml` times out, `tools/tests/run.sh` fails a file that exits 0
-without its summary line and names the failing files on the run's summary page, and a
-`.gitattributes` change runs the suite. Without a `state.hcl`, the Terragrunt layer keeps a
+changed, and never asks for a hubs file. firewall-setup's repair for a `trusted-nodes.yaml` that is
+not a regular file says to remove it first and offers `trusted_nodes=default`, and its warning for
+an empty allowlist floor names `trusted_nodes=default` for a closed mainnet node. CI also runs the
+fixture suite as root in `ubuntu:24.04`, every job of `ci.yml` times out, `tools/tests/run.sh` fails
+a file that exits 0 without its summary line and names the failing files on the run's summary page,
+and a `.gitattributes` change runs the suite. Without a `state.hcl`, the Terragrunt layer keeps a
 validator's state in the validator's own directory instead of `.terragrunt-cache`, and copies no
-state or variable file from `opentofu/` into the cache.
-<!-- backups: the key backup, remove-node and update-scripts lines go here -->
+state or variable file from `opentofu/` into the cache. setup-backup's `enable` downloads age and
+rclone into `/usr/local/lib/telcoin/backup` instead of `/tmp`, refuses a recipient that age refuses
+by its line number, and always uploads in its first run; a run uploads again every 30 days with
+unchanged keys (half the Object Lock days when that is shorter) and when `rclone.conf` or the Object
+Lock settings change, and uses only the age and rclone that `enable` installed. A local path as the
+destination works, and `enable` refuses one the backup service cannot use and a remote in
+`rclone.conf` that writes to a local path. The destination may hold no option that rclone marks as a
+password or as sensitive, other than `account`, `sse_kms_key_id`, `host`, `user` and `url`;
+Object Lock settings work only with S3. `status` names the runner's version. remove-node turns the
+key backup off when it removes the node or worker gateway the backup reads, also while another node
+unit remains, and update-scripts prints the `setup-backup.sh enable` command when the runner or its
+library changes.
 
 ### OpenTofu deployment, the gateway checks and a mainnet gateway's query URL check, December 2026 -- check-node 2.4.0, firewall-setup 2.4.0, lib/gateway 2.5.0
 Not yet in a scripts release; part of the pending note
