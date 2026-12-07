@@ -1025,7 +1025,7 @@ warn_expired() {
 }
 
 run_update() {
-    local keys nohint="" choice i ui_changed=false alerts_changed=false gateway_changed=false svc
+    local keys nohint="" choice i ui_changed=false alerts_changed=false gateway_changed=false backup_changed=false svc
 
     print_info "Checking for a signed script release..."
     print_info "Repository: ${TN_REPO_RAW}"
@@ -1119,6 +1119,7 @@ run_update() {
         case "${UPD_PATHS[i]}" in
             lib/tn-heartbeat.sh|lib/alerts.sh) alerts_changed=true ;;
             setup-gateway.sh|lib/gateway.sh) gateway_changed=true ;;
+            lib/tn-key-backup.sh|lib/backup.sh) backup_changed=true ;;
         esac
     done
     install_pass || exit 1
@@ -1156,6 +1157,16 @@ run_update() {
     if [[ "$gateway_changed" == "true" && -e "${TN_ROOT_PREFIX:-}/etc/systemd/system/telcoin-gateway.service" ]]; then
         print_info "The worker gateway script or its library changed. Render the gateway again on the host:"
         print_info "  sudo bash ${SCRIPT_DIR}/setup-gateway.sh --refresh"
+        echo ""
+    fi
+    # The key backup's units run a root-owned copy of the runner
+    # (/usr/local/libexec/telcoin/tn-key-backup, from lib/tn-key-backup.sh) and
+    # the age and rclone lib/backup.sh pins, so new copies of them take effect
+    # only once setup-backup.sh enable runs again with the same options (it has
+    # no refresh action). Printed, never run.
+    if [[ "$backup_changed" == "true" && -e "${TN_ROOT_PREFIX:-}/etc/systemd/system/telcoin-key-backup.service" ]]; then
+        print_info "The key backup runner or its library changed, and this host still runs the old runner and tools. Run enable again with the same options (they are in /etc/telcoin/backup/backup.env):"
+        print_info "  sudo bash ${SCRIPT_DIR}/setup-backup.sh enable ... --yes"
         echo ""
     fi
 }
