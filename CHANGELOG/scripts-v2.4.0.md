@@ -232,33 +232,51 @@ by hand (#110):
    conclusion `success` and a green `verify-release` job. A release published with
    `GITHUB_TOKEN` starts no such run; the helper then prints the
    `gh workflow run release.yaml ... -f mode=verify` dispatch and takes the green run's URL as
-   `--run-url URL`. `--no-run-check` skips `gh`, and the commit message then says the run was
-   not checked.
+   `--run-url URL` (the run, or one of its attempts or jobs). The run must have verified `TAG`:
+   the release-event run of `TAG`, or a `verify` dispatch from `main` whose `verify-release` log
+   shows `RELEASE_TAG: TAG`; a run of another tag, of another workflow or of another repository
+   is refused. `--no-run-check` skips `gh`, and the commit message then says the run was not
+   checked.
 2. Downloads `SHA256SUMS` and `SHA256SUMS.asc` from the release over https and verifies the
    signature against `lib/release-keys` with the functions a host runs (`_tn_release_keyring`,
    `_tn_release_sig_ok`), so a key that is not in the repository cannot pin.
 3. Checks that `SHA256SUMS` has the shape the installer takes, one tarball line and nothing
    else, and that it names the `x86_64-unknown-linux-musl` tarball.
-4. Rewrites the two `readonly` lines `TN_P2P_ALLOW_VERSION` and `TN_P2P_ALLOW_TARBALL_SHA256`
+4. Downloads that tarball the same way, within the limits a host sets (64 MiB, 600 s), and
+   checks that its sha256 is the one of its line and that it holds exactly `tn-p2p-allow-sync`,
+   `LICENSE-APACHE`, `LICENSE-MIT` and `NOTICE` (`tn_release_extract_binary`, the host's member
+   check). A release without the tarball cannot be checked (exit 2); other bytes or other files
+   are refused. The binary is not run; each host still checks its `--version`.
+5. Rewrites the two `readonly` lines `TN_P2P_ALLOW_VERSION` and `TN_P2P_ALLOW_TARBALL_SHA256`
    of `lib/common.sh` and nothing else. A pin that already holds both values is left alone;
-   `TAG` pinned with another hash is refused.
-5. Lists the lines of `README.md`, `OPERATOR.md` and `CHANGELOG.md` that name the old tag,
+   `TAG` pinned with another hash is refused. The new content goes into a file beside
+   `lib/common.sh` that is renamed over it, so a full disk or an interrupt leaves the file as it
+   was.
+6. Lists the lines of `README.md`, `OPERATOR.md` and `CHANGELOG.md` that name the old tag,
    reminds about the `COMMON_VERSION` bump, and prints the
    `chore(lib): pin tn-p2p-allow-sync TAG` commit message with the release URL and the run URL.
 
 `--check` verifies the pin `lib/common.sh` holds (steps 2 and 3) and writes nothing, the first
-step of a review. `--release-dir DIR` reads `DIR/TAG/SHA256SUMS` and its `.asc` offline,
-`--base-url URL` names another https host, and `--common FILE` edits the pin lines of another
-file. The helper leaves `lib/common.sh.sha256` alone: the `chore(release)` commit refreshes the
+step of a review. `--release-dir DIR` reads `DIR/TAG/SHA256SUMS`, its `.asc` and the tarball
+offline, `--base-url URL` names another https host, and `--common FILE` edits the pin lines of
+another file. With `TN_RELEASE_KEYS_DIR` set (the test hook), the published release is refused
+in any spelling of its URL, and the commit message names the keys directory used. The helper
+leaves `lib/common.sh.sha256` alone: the `chore(release)` commit refreshes the
 sidecars with `tools/gen-checksums.sh`. bash 3.2 safe; nothing under `tools/` is
 updater-tracked.
+
+CI's release manifest job and the publish workflow run `tools/pin-p2p-allow.sh --check`, so a
+pin whose hash is not the signed release tarball's fails the pull request and the release
+instead of every host's install.
 
 `tools/tests/pin_p2p_allow_test.sh` runs the helper under `tools/tests/run.sh` against a
 synthetic release and keys under `TN_TEST_TMP`: the usage refusals, an offline move and its
 re-run, `--check`, a bad signature, a key that is not in the keyring, an extra `SHA256SUMS`
-line, a release with no x86_64 tarball, a missing release, a `gh` stand-in for the draft, the
-missing run, the unfinished run, the failed run and the missing `verify-release` job, and the
-https path through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
+line, a release with no x86_64 tarball, a tarball with other bytes or another file, a missing
+release, a `gh` stand-in for the draft, the missing run, the unfinished run, the failed run, the
+missing `verify-release` job and a run of another tag, workflow or repository, the spellings of
+the published URL under `TN_RELEASE_KEYS_DIR`, a write that stops part way, and the https path
+through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
 
 ## New keys, flags and exit codes
 
