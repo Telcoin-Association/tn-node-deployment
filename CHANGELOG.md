@@ -7,6 +7,35 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### OpenTofu deployment, the gateway checks and a mainnet gateway's query URL check, December 2026 -- check-node 2.4.0, firewall-setup 2.4.0, lib/gateway 2.5.0
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `opentofu/` builds a validator host
+and a worker-gateway host in one private network on AWS, Google Cloud or Azure
+([opentofu/README.md](opentofu/README.md)). The validator's first boot mounts the data disk and
+installs the scripts, the operator runs key generation by hand from the printed `next_steps`, so
+the BLS passphrase never enters OpenTofu, and a second apply with `rpc_domain` set creates the
+gateway host, which sets the gateway up unattended. First boot keeps a data disk that holds ext4
+and refuses one with another filesystem. It formats a disk on which `blkid -p` finds nothing only
+when it has shown it readable and empty (zeros in its first and last MiB, and at 128 MiB on a
+larger disk, and nothing found by `wipefs -n`), and otherwise stops at its `data-disk` step with
+the disk untouched. On AWS and Google Cloud the printed steps start with `sudo -iu ubuntu`, which
+makes the operator `ubuntu`, the user who owns the scripts, in a bash shell; the key-generation
+step ends a shell that is not bash before it asks for the passphrase at the prompt
+`Key passphrase (not shown):`. "Back up the keys" in `opentofu/README.md` has a copy recipe for
+each cloud, since OPERATOR.md section 2.5's `scp` does not reach these hosts by default. Both hosts
+need `scripts-v2.3.0` or newer from the installer and stop at their `scripts-release` step on an
+older release. `opentofu/` is not shipped to hosts. On mainnet, `setup-gateway.sh --enable` and
+`--refresh` ask the `--redirect-queries` URL for `eth_chainId` and refuse the run unless it answers
+chain 731; with `--no-redirect-queries` there is no URL to ask. check-node checks a Caddy-fronted
+gateway host's `/ready`, DNS, certificate and `ufw`, takes a mainnet validator's `--healthcheck` as
+its gateway's readiness port when `GATEWAY_UPSTREAM` is set, counts an advertisement other than the
+gateway's `https` URL behind a mainnet gateway as an issue, and warns a staked mainnet validator
+whose admission mode is not closed. `firewall-setup.sh --p2p-committee auto` exits 1 instead of 0
+when the installed `tn-p2p-allow-sync` is not the pin at its end, it records the checkout it ran
+from in `/var/lib/telcoin-p2p-committee/checkout` so the commands a timer run prints name that
+checkout, and an operator's `off` with the mode off already makes the host baseline again when the
+runner or the engine copy went.
+
 ### Post-quantum backup recipients, December 2026 -- lib/tn-key-backup 1.1.0, lib/backup 1.0.1, setup-backup 1.0.1
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). The backups take post-quantum age

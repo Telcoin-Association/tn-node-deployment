@@ -9,4 +9,17 @@ __pycache__/
 # Partner document scratch output (tools/build-partner-pdf.sh)
 docs/partner/*/build/
 
+# OpenTofu and Terragrunt working directories (.terraform/, .terragrunt-cache/),
+# saved plans, state, local variable files and crash logs (.terraform.lock.hcl and
+# terraform.tfvars.example are committed). The patterns match under opentofu/.
+.terraform/
+.terragrunt-cache/
+*.tfplan
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+*.auto.tfvars
+crash.log
+crash.*.log
+
 **/.DS_Store

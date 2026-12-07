@@ -1,0 +1,25 @@
+# Optional client-side encryption of the state and of saved plans. OpenTofu
+# only: Terraform has no such feature, and with TG_TF_PATH=terraform nothing
+# is generated.
+#
+# To turn it on, copy this file to encryption.hcl in a folder above your
+# validator directories (for example opentofu/terragrunt/encryption.hcl) and
+# export a passphrase of at least 16 characters, from your password manager,
+# before every Terragrunt run:
+#
+#   export TN_STATE_PASSPHRASE='...'
+#
+# The passphrase is passed to OpenTofu in the TF_ENCRYPTION environment
+# variable and is never written to a file. Lose it and the state cannot be
+# read: keep it apart from the repository and the state.
+#
+# Existing unencrypted state: set the local below to true, run one apply, then
+# set it back to false (or delete the line) and apply again. While it is true
+# OpenTofu still reads unencrypted data and writes encrypted data; once it is
+# false OpenTofu refuses unencrypted state and plans. Changing the passphrase
+# later takes a fallback block for the old key, which this layer does not
+# generate: see https://opentofu.org/docs/language/state/encryption/.
+#
+# locals {
+#   migrate_from_unencrypted = false
+# }
