@@ -28,7 +28,9 @@
 #     0.0.0.0/0, ::/0, *, Internet or Any (a text scan that fails when it
 #     cannot tell);
 #   - no file under the tree holds password, secret or token outside a
-#     comment, but for the phrases in SECRET_ALLOW.
+#     comment, but for the phrases in SECRET_ALLOW;
+#   - terragrunt/root.hcl keeps what TG_NO_COPY lists out of the copy of the
+#     tree that Terragrunt makes for each validator directory.
 # Each rule is also run against small fixtures in a temporary directory, one
 # that passes and one that fails, so the rules are proven before the cloud
 # roots exist; and the whole test runs once more with TN_OPENTOFU_DIR set to
@@ -120,6 +122,20 @@ readonly GZ_BUDGET_VALIDATOR=10000
 #   disable_password_authentication  Azure: the VM setting that turns password
 #                                    login off; it holds no password
 readonly SECRET_ALLOW="http_tokens disable_password_authentication"
+
+# What Terragrunt must not copy into a validator directory's cache. Its source
+# is the whole tree, and a root applied without Terragrunt keeps its state, its
+# variable files and perhaps a backend.tf there; copied, they would make one
+# validator plan against another's state and inputs. The list belongs in
+# terragrunt/root.hcl: once root.hcl has a terraform block, Terragrunt 1.2.3
+# ignores an exclude_from_copy in a validator's own terragrunt.hcl.
+readonly TG_NO_COPY="
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfvars
+**/*.tfvars.json
+**/backend.tf
+"
 
 # -----------------------------------------------------------------------------
 # HCL as text
@@ -816,6 +832,26 @@ secret_words() {
     done < <(cd "$tree" && find . -name .terraform -prune -o -type f -print | sort)
 }
 
+# tg_no_copy TREE -- each pattern of TG_NO_COPY that the exclude_from_copy list
+# of TREE/terragrunt/root.hcl leaves out (comments do not count).
+tg_no_copy() {
+    local have p
+    have="$(tf_lex "$1/terragrunt/root.hcl" | cut -f2- | awk '
+        /^exclude_from_copy[[:space:]]*=/ { on = 1 }
+        on {
+            s = $0
+            while (match(s, /"[^"]*"/)) {
+                print substr(s, RSTART + 1, RLENGTH - 2)
+                s = substr(s, RSTART + RLENGTH)
+            }
+            if (index($0, "]")) exit
+        }')"
+    while IFS= read -r p; do
+        [[ -n "$p" ]] || continue
+        in_list "$p" "$have" || printf 'terragrunt/root.hcl: exclude_from_copy leaves out "%s"\n' "$p"
+    done <<< "$TG_NO_COPY"
+}
+
 # -----------------------------------------------------------------------------
 # The tree
 # -----------------------------------------------------------------------------
@@ -871,6 +907,14 @@ done
 
 check "no .tf rule opens 22, 8545 or 43174 to the world" "" "$(open_rules "$TF")"
 check "no password, secret or token outside comments under ${show}" "" "$(secret_words "$TF")"
+
+if [[ -f "$TF/terragrunt/root.hcl" ]]; then
+    check "terragrunt: no state, variable file or backend.tf is copied into a validator's cache" "" \
+        "$(tg_no_copy "$TF")"
+else
+    skip "terragrunt: no state, variable file or backend.tf is copied into a validator's cache" \
+        "${show}/terragrunt/root.hcl does not exist yet"
+fi
 
 # -----------------------------------------------------------------------------
 # The rules on fixtures: one tree that keeps every rule, one that breaks each.
@@ -1804,6 +1848,36 @@ check "fixture: a checked key that FB_KEYS leaves out" \
 check "fixture: an FB_KEYS key that no role checks" "FB_KEYS holds TN_FB_SPARE, which no role checks" \
     "$(contract_with first-boot/first-boot-lib.sh '/^readonly FB_KEYS=/s/"$/ TN_FB_SPARE"/')"
 
+# The Terragrunt copy exclusions: every pattern in the passing tree, written
+# across lines; two left out of the failing one, one of them only in comments.
+mkdir -p "$OK/terragrunt" "$BAD/terragrunt"
+cat > "$OK/terragrunt/root.hcl" <<'EOF'
+terraform {
+  exclude_from_copy = ["**/*.tfstate", "**/*.tfstate.*",
+    "**/*.tfvars", # the variable files
+    "**/*.tfvars.json",
+    "**/backend.tf",
+  ]
+}
+EOF
+cat > "$BAD/terragrunt/root.hcl" <<'EOF'
+terraform {
+  # exclude_from_copy = ["**/backend.tf"]
+  exclude_from_copy = [
+    "**/*.tfstate",
+    "**/*.tfstate.*",
+    "**/*.tfvars", // "**/backend.tf"
+  ]
+  extra_arguments "x" {
+    commands = ["**/*.tfvars.json"]
+  }
+}
+EOF
+check "fixture ok: root.hcl excludes every pattern from the copy" "" "$(tg_no_copy "$OK")"
+check "fixture bad: patterns left out of exclude_from_copy, or only in comments or another list, are found" \
+    'terragrunt/root.hcl: exclude_from_copy leaves out "**/*.tfvars.json"
+terragrunt/root.hcl: exclude_from_copy leaves out "**/backend.tf"' "$(tg_no_copy "$BAD")"
+
 # The whole test against each fixture tree, through TN_OPENTOFU_DIR.
 _TN_TF_STATIC_NESTED=1 TN_OPENTOFU_DIR="$OK" "${BASH:-bash}" "$TN_TEST_DIR/opentofu_static_test.sh" > "$T/nested-ok" 2>&1
 rc=$?
@@ -1820,6 +1894,7 @@ FAIL  gcp: the validator VM ignores what would replace it, and new user data rep
 FAIL  azure: the validator VM ignores what would replace it, and new user data replaces the gateway VM
 FAIL  the per-network public RPC defaults equal TESTNET_RPC_URL and MAINNET_RPC_URL
 FAIL  no .tf rule opens 22, 8545 or 43174 to the world
-FAIL  no password, secret or token outside comments under ${BAD}" "$(grep '^FAIL' "$T/nested-bad")"
+FAIL  no password, secret or token outside comments under ${BAD}
+FAIL  terragrunt: no state, variable file or backend.tf is copied into a validator's cache" "$(grep '^FAIL' "$T/nested-bad")"
 
 finish

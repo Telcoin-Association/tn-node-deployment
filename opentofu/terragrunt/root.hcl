@@ -129,6 +129,22 @@ generate "encryption" {
 }
 
 terraform {
+  # A validator directory's source is the whole opentofu/ tree, which
+  # Terragrunt copies into the directory's .terragrunt-cache, files ignored by
+  # git included, and then the directory's own files on top. A root applied
+  # directly keeps its state, its variable files and perhaps a backend.tf
+  # there; none of them is copied, so each validator plans against its own
+  # state and its own inputs only. Inputs go in terragrunt.hcl, not in a
+  # .tfvars file. The list must stay here: once this block exists, Terragrunt
+  # ignores an exclude_from_copy in a validator's terragrunt.hcl.
+  exclude_from_copy = [
+    "**/*.tfstate",
+    "**/*.tfstate.*",
+    "**/*.tfvars",
+    "**/*.tfvars.json",
+    "**/backend.tf",
+  ]
+
   extra_arguments "state_encryption" {
     commands = [
       "init", "validate", "plan", "apply", "destroy", "refresh", "import",

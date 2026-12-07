@@ -24,6 +24,10 @@ They are the variables of the root's `terraform.tfvars.example`, with the same p
 Each validator directory has its own state and its own deployment: give each its own `name_prefix` (and on Google Cloud its own `project` or prefix) when they share an account.
 Keep the directories inside the checkout: the `source` path starts at the repository root.
 
+Terragrunt copies the whole `opentofu/` tree into each validator directory's `.terragrunt-cache`, then the directory's own files, and runs OpenTofu there.
+`root.hcl` keeps state files, variable files (`*.tfvars`, `*.tfvars.json`) and `backend.tf` out of that copy: a root you also applied directly lends neither its state nor its `terraform.tfvars` to a validator here, and a variable file in a validator directory is not read.
+Inputs come from `inputs` alone.
+
 ## Run
 
 In one validator directory:

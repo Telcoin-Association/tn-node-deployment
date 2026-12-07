@@ -70,6 +70,7 @@ cd opentofu/terragrunt/validator-1
 terragrunt apply
 ```
 
+A state or a `terraform.tfvars` that a direct apply left in the root's directory is not copied into a validator directory's run: each plans against its own state and its own inputs.
 In the rest of this page, `terragrunt` takes the place of `tofu` there: `terragrunt output -raw next_steps`, `terragrunt apply`.
 
 Either way, the first apply creates the network, both static IPs, every firewall rule and the validator host; no gateway VM yet.
