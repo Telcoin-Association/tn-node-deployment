@@ -17,6 +17,16 @@
 # runs only the i-th of n round-robin slices of the ordered list (i counts from
 # 1), for a job matrix.
 #
+# A file with the line "# run.sh: alone" (more text may follow after a space)
+# among its first 40 lines runs alone: it starts only when every other file
+# has finished, and the marked files then run one at a time, in the order of
+# the run (a shard runs its own marked files after its own others). A test
+# needs the mark when it creates, changes or removes something outside its own
+# temporary directory that another test file also uses: as root in a
+# container, several tests work on the real /opt/telcoin, /etc/telcoin,
+# /run/telcoin and service accounts instead of a fixture root, and two of them
+# side by side collide or skip a case.
+#
 # A file passes when it exits 0 and its output holds the line that finish in
 # lib.sh prints ("<n> checks, <f> failures, <s> skipped"); a file that exits 0
 # without it ran no check to the end and fails as "exit 0, no summary line".
@@ -113,7 +123,32 @@ if [ -n "$shard" ]; then
     fi
     ordered=("${picked[@]}")
 fi
+
+# --- the files that run alone, after the others ------------------------------
+# alone FILE -- 0 when one of FILE's first 40 lines is the marker line.
+alone() {
+    local line n=0
+    while [ "$n" -lt 40 ] && IFS= read -r line; do
+        case "$line" in
+            '# run.sh: alone' | '# run.sh: alone '*) return 0 ;;
+        esac
+        n=$((n + 1))
+    done < "$1"
+    return 1
+}
+free=()
+solo=()
+for f in "${ordered[@]}"; do
+    if alone "$f"; then
+        solo+=("$f")
+    else
+        free+=("$f")
+    fi
+done
+# ${a[@]+"${a[@]}"}: bash 3.2 under set -u calls an empty "${a[@]}" unbound.
+ordered=(${free[@]+"${free[@]}"} ${solo[@]+"${solo[@]}"})
 total="${#ordered[@]}"
+nfree="${#free[@]}"
 
 # --- the pool ----------------------------------------------------------------
 # $logdir/next holds the index of the next file to start. Workers take it under
@@ -170,7 +205,8 @@ run_one() {
     drop_lock
 }
 
-# worker -- take the next index off the queue and run it, until none is left.
+# worker -- take the next index off the queue and run it, until none of the
+# files that do not run alone is left.
 worker() {
     local i
     while :; do
@@ -178,18 +214,24 @@ worker() {
         i="$(cat "$logdir/next")"
         printf '%s\n' "$((i + 1))" > "$logdir/next"
         drop_lock
-        [ "$i" -lt "$total" ] || return 0
+        [ "$i" -lt "$nfree" ] || return 0
         run_one "$i"
     done
 }
 
 printf 'run.sh: %s test file(s), %s at a time (bash %s)\n' "$total" "$jobs" "$BASH_VERSION"
+[ "${#solo[@]}" -eq 0 ] || printf 'run.sh: %s of them run alone, one at a time, after the others\n' "${#solo[@]}"
 n=0
 while [ "$n" -lt "$jobs" ]; do
     worker &
     n=$((n + 1))
 done
 wait
+i="$nfree"
+while [ "$i" -lt "$total" ]; do
+    run_one "$i"
+    i=$((i + 1))
+done
 
 # esc TEXT -- TEXT with the escapes the message of a workflow command needs.
 esc() {

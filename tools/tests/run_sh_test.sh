@@ -8,9 +8,10 @@
 # exit status and summary for passing and failing files, the ::error:: lines
 # for failing files under GitHub Actions (ten at most), that a file's lines
 # print as one block when files run side by side, largest file first, the
-# TN_TEST_SHARD slices, closed standard input, the rc 2 refusals, that the lock
-# holds under a mkdir that exits 0 in two processes at once (uutils), and that
-# the runner leaves no tn_run.* directory behind. bash 3.2 safe.
+# TN_TEST_SHARD slices, that a file marked "# run.sh: alone" runs after the
+# others and with no other file, closed standard input, the rc 2 refusals, that
+# the lock holds under a mkdir that exits 0 in two processes at once (uutils),
+# and that the runner leaves no tn_run.* directory behind. bash 3.2 safe.
 # =============================================================================
 
 set -u
@@ -171,6 +172,81 @@ rc=0
 OUT="$(TN_TEST_SHARD=3/3 "$BASH" "$RUN" "$D/a_test.sh" "$D/b_test.sh" 2>&1)" || rc=$?
 check_rc "shard with no file: rc 1" 1 "$rc"
 check_has "shard with no file: message" "run.sh: shard 3/3 holds no test file" "$OUT"
+
+# --- files marked to run alone ------------------------------------------------------
+# Each file appends "+<tag>" to $RS_EV when it starts and "-<tag>" when it ends,
+# 0.4 s later. s1, s2 and s3 carry the marker line and are the largest, so
+# without it they would start first and side by side; s3 fails. ov lists, for
+# each marked tag, the tags that ran at the same time as it, then "max <n>":
+# the most files that ran at once.
+mkev() {
+    local name="$1" tag="$2" mark="$3" pad="$4"
+    {
+        printf '#!/usr/bin/env bash\n# fixture %s\n' "$tag"
+        [ -z "$mark" ] || printf '%s\n' "$mark"
+        printf '%s\n' "$pad"
+        printf 'echo "+%s" >> "$RS_EV"\nsleep 0.4\necho "-%s" >> "$RS_EV"\n' "$tag" "$tag"
+        if [ "$tag" = s3 ]; then
+            printf 'echo "FAIL  s3 broke"\necho "2 checks, 1 failures, 1 skipped"\nexit 1\n'
+        else
+            printf 'echo "1 checks, 0 failures, 0 skipped"\nexit 0\n'
+        fi
+    } > "$D/$name"
+}
+mkev p1_test.sh p1 "" ""
+mkev p2_test.sh p2 "" "#"
+mkev p3_test.sh p3 "" "##"
+mkev s1_test.sh s1 "# run.sh: alone" "# $(printf '%0300d' 0)"
+mkev s2_test.sh s2 "# run.sh: alone (it uses /opt/telcoin)" "# $(printf '%0200d' 0)"
+mkev s3_test.sh s3 "# run.sh: alone" "# $(printf '%0100d' 0)"
+ov() {
+    awk -v m="s1 s2 s3" '
+        /^\+/ { t = substr($0, 2); for (u in run) { ov[t] = ov[t] " " u; ov[u] = ov[u] " " t }
+                run[t] = 1; n++; if (n > max) max = n; next }
+        /^-/  { delete run[substr($0, 2)]; n--; next }
+        END   { k = split(m, a, " "); for (j = 1; j <= k; j++) printf "%s:%s ", a[j], ov[a[j]]; print "max " max + 0 }' "$1"
+}
+rm -f "$T/ev"
+rc=0
+OUT="$(GITHUB_ACTIONS=true RS_EV="$T/ev" TN_TEST_JOBS=3 "$BASH" "$RUN" "$D/p1_test.sh" "$D/s1_test.sh" \
+    "$D/p2_test.sh" "$D/s2_test.sh" "$D/p3_test.sh" "$D/s3_test.sh" 2>&1)" || rc=$?
+check "alone: no marked file runs at the same time as another file" "s1: s2: s3:" \
+    "$(ov "$T/ev" | sed 's/ max .*$//')"
+check "alone: the unmarked files still run side by side" 1 \
+    "$(ov "$T/ev" | awk '{ print ($NF >= 2) ? 1 : 0 }')"
+check "alone: the marked files start last, in the order of the run" "+s1 +s2 +s3" \
+    "$(grep '^+' "$T/ev" | tail -n 3 | tr '\n' ' ' | sed 's/ $//')"
+check "alone: the start lines" "run.sh: 6 test file(s), 3 at a time (bash $BASH_VERSION)
+run.sh: 3 of them run alone, one at a time, after the others" "$(printf '%s\n' "$OUT" | sed -n 1,2p)"
+check_rc "alone: rc 1 for the failing marked file" 1 "$rc"
+check "alone: the failing marked file's exit line" 1 "$(has_prefix "== $D/s3_test.sh: exit 1 (" "$OUT")"
+check "alone: the summary keeps the given order" "p1 s1 p2 s2 p3 s3" \
+    "$(printf '%s\n' "$OUT" | awk -v d="$D/" 'index($0, d) == 1 && / exit [0-9]+$/ { sub(d, ""); sub(/_test\.sh .*$/, ""); out = out $0 " " } END { sub(/ $/, "", out); print out }')"
+check_has "alone: the failing marked file in the summary" "$(printf '%-36s exit 1' "$D/s3_test.sh")" "$OUT"
+check "alone: the sums, the final line and the ::error:: line" \
+    "all files: 7 checks, 1 failures, 1 skipped
+6 test file(s), 1 failed (bash $BASH_VERSION)
+${A}$D/s3_test.sh: exit 1%0AFAIL  s3 broke" "$(printf '%s\n' "$OUT" | sed -n '/^all files: /,$p')"
+rc=0
+OUT="$(RS_EV="$T/ev" TN_TEST_SHARD=1/2 TN_TEST_JOBS=1 "$BASH" "$RUN" "$D/p1_test.sh" "$D/p2_test.sh" \
+    "$D/p3_test.sh" "$D/s1_test.sh" 2>&1)" || rc=$?
+check "alone, shard 1/2: its marked file after its other one" "$D/p2_test.sh $D/s1_test.sh" "$(headers "$OUT")"
+OUT="$(RS_EV="$T/ev" TN_TEST_SHARD=2/2 TN_TEST_JOBS=1 "$BASH" "$RUN" "$D/p1_test.sh" "$D/p2_test.sh" \
+    "$D/p3_test.sh" "$D/s1_test.sh" 2>&1)" || rc=$?
+check "alone, shard 2/2: the slice is the same" "$D/p3_test.sh $D/p1_test.sh" "$(headers "$OUT")"
+check_rc "alone, shards: rc 0" 0 "$rc"
+OUT="$(RS_EV="$T/ev" TN_TEST_JOBS=2 "$BASH" "$RUN" "$D/s1_test.sh" "$D/s2_test.sh" 2>&1)" || rc=$?
+check "alone, only marked files: rc 0, both run" "0|$D/s1_test.sh $D/s2_test.sh" "$rc|$(headers "$OUT")"
+{
+    printf '#!/usr/bin/env bash\n'
+    for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39; do
+        printf '# line %s\n' "$k"
+    done
+    printf '# run.sh: alone\necho "1 checks, 0 failures, 0 skipped"\n'
+} > "$D/late_test.sh"
+OUT="$(RS_EV="$T/ev" TN_TEST_JOBS=1 "$BASH" "$RUN" "$D/p1_test.sh" "$D/late_test.sh" 2>&1)"
+check "alone: a marker past line 40 does not count" "$D/late_test.sh $D/p1_test.sh" "$(headers "$OUT")"
+rm -f "$D"/p?_test.sh "$D"/s?_test.sh "$D/late_test.sh" "$T/ev"
 
 # --- standard input is closed ------------------------------------------------------
 OUT="$(printf 'typed\n' | TN_TEST_JOBS=1 "$BASH" "$RUN" "$D/stdin_test.sh" 2>&1)"
