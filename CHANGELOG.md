@@ -7,6 +7,27 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### The pin helper checks the tarball it pins, trusted nodes advice names trusted_nodes=default, a root fixture job, and Terragrunt state beside each validator, December 2026 -- check-node 2.4.1, firewall-setup 2.4.1
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `tools/pin-p2p-allow.sh` accepts a
+release workflow run only when it verified the tag being pinned, takes a run's attempt or job URL
+as `--run-url`, downloads the `x86_64` tarball and checks its hash and files the way a host does,
+writes the new `lib/common.sh` beside the old one and renames it over it, and with
+`TN_RELEASE_KEYS_DIR` set refuses the published release in any spelling of its URL; CI's release
+manifest job and the publish workflow run its `--check`. check-node's admission warning on a
+staked mainnet validator names `edit-config.sh --set admission=closed`, which alone trusts the
+published trusted nodes and bootstrap servers, adds `--set trusted_nodes=default` when trusted
+nodes are set to none and menu 13 first when a pinned chain-config file it needs is missing or
+changed, and never asks for a hubs file. firewall-setup's repair for a `trusted-nodes.yaml` that is not a regular file says to
+remove it first and offers `trusted_nodes=default`, and its warning for an empty allowlist floor
+names `trusted_nodes=default` for a closed mainnet node. CI also runs the fixture suite as root in
+`ubuntu:24.04`, every job of `ci.yml` times out, `tools/tests/run.sh` fails a file that exits 0
+without its summary line and names the failing files on the run's summary page, and a
+`.gitattributes` change runs the suite. Without a `state.hcl`, the Terragrunt layer keeps a
+validator's state in the validator's own directory instead of `.terragrunt-cache`, and copies no
+state or variable file from `opentofu/` into the cache.
+<!-- backups: the key backup, remove-node and update-scripts lines go here -->
+
 ### OpenTofu deployment, the gateway checks and a mainnet gateway's query URL check, December 2026 -- check-node 2.4.0, firewall-setup 2.4.0, lib/gateway 2.5.0
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `opentofu/` builds a validator host

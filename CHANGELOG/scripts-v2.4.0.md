@@ -64,6 +64,8 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 
 - `update-scripts.sh` updates `setup-backup.sh`, `lib/backup.sh` and `lib/tn-key-backup.sh`.
 
+<!-- backups: the key backup, remove-node and update-scripts lines go here -->
+
 ### check-node 2.4.1
 
 - A host where Caddy fronts a worker gateway gets a section `Checking the worker gateway's public edge (Caddy)...` after the gateway section (OPERATOR.md section 4.15).

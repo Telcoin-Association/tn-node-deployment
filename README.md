@@ -2252,6 +2252,8 @@ Fix for the repair named when `/etc/telcoin/trusted-nodes.yaml` is a symbolic li
 The warning for a floor with no address also names `--set trusted_nodes=default` for a closed mainnet node, which installs the published trusted nodes and bootstrap servers.
 See [OPERATOR.md section 2.10](OPERATOR.md#210-p2p-committee-allowlist-validators).
 
+<!-- backups: the key backup, remove-node and update-scripts lines go here -->
+
 ### opentofu/ -- a validator and its worker gateway on AWS, Google Cloud or Azure (new)
 `opentofu/` holds root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network ([opentofu/README.md](opentofu/README.md), [OPERATOR.md section 2.13](OPERATOR.md#213-deploy-with-opentofu)).
 The tool is OpenTofu (`tofu`), and a Terragrunt layer in `opentofu/terragrunt/` generates the client-side state encryption.
