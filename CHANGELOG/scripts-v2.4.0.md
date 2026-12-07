@@ -63,7 +63,7 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
 
 - `update-scripts.sh` updates `setup-backup.sh`, `lib/backup.sh` and `lib/tn-key-backup.sh`.
 
-### check-node 2.4.0
+### check-node 2.4.1
 
 - A host where Caddy fronts a worker gateway gets a section `Checking the worker gateway's public edge (Caddy)...` after the gateway section (OPERATOR.md section 4.15).
   `/ready` not 200 while the gateway runs is a warning on a node host, and an issue on a host with no node, whose one job is to take transactions to the validator.
@@ -77,9 +77,10 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
 - On a mainnet validator with `GATEWAY_UPSTREAM`, a `node-info.yaml` that advertises anything but an `https` URL with no WebSocket URL is now an error that counts as an issue, because transactions forwarded to the validator fail; elsewhere it stays information.
 - On mainnet, a node whose stake status is Staked, Pending Activation, Active or Pending Exit gets a section `Checking admission (mainnet validator)...` after the epoch and committee report (OPERATOR.md section 2.9).
   Its admission mode is `ADMISSION_MODE` in `.node-meta`, else `admission.mode` in `network-config`, else unset, which the node runs as Open.
-  Any mode but closed is a warning that names `edit-config.sh --set admission=closed`, and `--set trusted_nodes=<hubs file>` too when no trusted nodes map is recorded; it never counts as an issue.
+  Any mode but closed is a warning that names `edit-config.sh --set admission=closed`, which alone trusts the published trusted nodes and bootstrap servers, with the operator's own map when one is recorded; it never counts as an issue.
+  The warning adds `--set trusted_nodes=default` when trusted nodes are set to none, and asks for menu 13 (Refresh chain configs) first when `/etc/telcoin/chain-configs/mainnet` lacks the pinned `trusted_nodes.yaml` or `bootstrap_servers.yaml` or holds another file, as on a host set up by `scripts-v2.3.0`, where `edit-config.sh` refuses the admission edit until menu 13 installs them.
 
-### firewall-setup 2.4.0
+### firewall-setup 2.4.1
 
 - Fix for `--p2p-committee auto` ending with exit 0 while the installed `tn-p2p-allow-sync` is not the pinned version.
   At its end `auto` now checks the installed tool against the pin: another version (an older tool left by a failed download, for example) is one error line that names both versions and the rerun, and the exit status is 1 where it would have been 0, because the timer's runs will not turn the mode on or resync it until the tool is the pin; an exit 2 or 3 stays.
@@ -89,6 +90,9 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
   The engine copy takes the record only from a one-line regular file in a directory that is root-owned up to `/`, and uses it only in the commands it prints.
 - Fix for an operator's `--p2p-committee off` with the mode off already: it removed the timer, the service, the runner, the engine copy and `/var/lib/telcoin-p2p-committee` without making the host baseline again, so the next AIDE check reported that change.
   It now makes the host baseline again when the runner or the copy went.
+- Fix for the repair named when `/etc/telcoin/trusted-nodes.yaml` is a symbolic link, a directory or a FIFO, which the allowlist floor refuses: it named `edit-config.sh --set trusted_nodes=FILE` (or `none`), which `edit-config.sh` refuses for a map that is not a regular file.
+  The error now says to remove it (`sudo rm -r -- /etc/telcoin/trusted-nodes.yaml`) and then run `edit-config.sh --set trusted_nodes=default` (the published nodes alone), `trusted_nodes=FILE` (a map of your own) or `trusted_nodes=none`.
+- The warning for an allowlist floor with no address also names `--set trusted_nodes=default` for a closed mainnet node, which installs the published trusted nodes and bootstrap servers.
 
 ### lib/gateway 2.5.0
 
@@ -311,7 +315,9 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
 | `The certificate for <name> expires <date>, within 14 days. ...` (`check-node.sh` on a gateway host, warning) | Caddy's renewal is failing: see `journalctl -u caddy`. |
 | `ufw is not active, ...` or `ufw does not allow 80/tcp ... from anywhere; ...` (`check-node.sh` on a gateway host, issue) | `sudo bash <dir>/firewall-setup.sh --enable`. |
 | `node-info.yaml advertises RPC ..., ws ...; a mainnet validator behind a worker gateway must advertise the gateway's https URL and no ws URL, ...` (`check-node.sh`, issue) | `install-caddy.sh --phase=rpc-advertise --rpc-domain <name>`. |
-| `This node is <status> on mainnet, but its admission mode is <mode> (from <source>); ...` or `... no admission mode is set, so it runs Open; ...` (`check-node.sh`, warning) | Move the validator to Closed admission with its trusted hubs, through Grace on a running node (OPERATOR.md section 2.9). |
+| `This node is <status> on mainnet, but its admission mode is <mode> (from <source>); ...` or `... no admission mode is set, so it runs Open; ...` (`check-node.sh`, warning) | Run the commands the warning names, through Grace on a running node (OPERATOR.md section 2.9): `edit-config.sh --set admission=closed` alone trusts the published trusted nodes and bootstrap servers, with your own map if you set one; the warning adds `--set trusted_nodes=default` or menu 13 only where that edit alone would not. |
+| `/etc/telcoin/trusted-nodes.yaml is <a symbolic link, a directory, a named pipe (FIFO), ...>, where the P2P committee allowlist floor reads only a regular file, so the floor was not captured. To repair it, remove it (sudo rm -r -- /etc/telcoin/trusted-nodes.yaml) and install the map again, or drop it: ...` (`firewall-setup.sh --p2p-committee`, error; the repair is new) | Remove it as the line says, then run `edit-config.sh --set trusted_nodes=default` for the published nodes alone, `trusted_nodes=FILE` for a map of your own, or `trusted_nodes=none`, and then `firewall-setup.sh --p2p-committee sync`. |
+| `The P2P committee allowlist floor holds no address: ... or a trusted nodes map (--set trusted_nodes=FILE, or on a closed mainnet node --set trusted_nodes=default for the published trusted nodes and bootstrap servers).` (`firewall-setup.sh --p2p-committee`, warning; the last command is new) | Give the node one of the maps the line names; on a closed mainnet node, `--set trusted_nodes=default` is enough. |
 | `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.` (`setup-gateway.sh --enable` and `--refresh` on mainnet) | Once the URL answers `eth_chainId` with chain 731 from the gateway host, run it again. To give another URL, run `setup-gateway.sh --enable` with the full set of options: `--refresh` keeps the stored URL and refuses `--redirect-queries`. |
 | `The installer put the node scripts <release> on this host; this deployment needs scripts-v2.3.0 or newer. ...` (OpenTofu first boot) | Once the installer serves `scripts-v2.3.0` or newer, run the command the line names on each host. |
 | `First boot stopped at step data-disk: The data disk was left untouched: <what was seen>. If it is a disk you kept, do not format it: opentofu/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard <device>).` (OpenTofu first boot of the validator) | Check a disk you kept as `opentofu/README.md` ("First boot") says. Only for a disk you are certain holds nothing, run the `mkfs.ext4` command the line names, then first boot again: `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh`. |

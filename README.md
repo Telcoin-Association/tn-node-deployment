@@ -2242,6 +2242,16 @@ prints the exact fix command.
 > ([CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md)).
 > `scripts-v2.3.0` ends at `lib/common.sh v2.2.12` below.
 
+### check-node v2.4.1 -- the admission warning names trusted_nodes=default or menu 13, never a hubs file
+The warning to a staked mainnet validator whose admission mode is not closed names `edit-config.sh --set admission=closed`, which alone trusts the published trusted nodes and bootstrap servers, with the operator's own map when one is recorded. v2.4.0 also named `--set trusted_nodes=<hubs file>` when no trusted nodes map was recorded, which such a node does not need.
+When trusted nodes are set to none (`TRUSTED_NODES_LOCAL_FILE=none`), the command goes on with `, then sudo bash edit-config.sh --set trusted_nodes=default`. When `/etc/telcoin/chain-configs/mainnet` lacks the pinned `trusted_nodes.yaml` or `bootstrap_servers.yaml` or holds another file, as on a host set up by `scripts-v2.3.0`, `edit-config.sh` refuses the admission edit until menu 13 installs them, so the advice starts with `sudo bash edit-config.sh and choose 13) Refresh chain configs, then`.
+See [OPERATOR.md section 2.9](OPERATOR.md#29-node-admission).
+
+### firewall-setup v2.4.1 -- the trusted nodes repairs offer trusted_nodes=default, and a map that is not a regular file is removed first
+Fix for the repair named when `/etc/telcoin/trusted-nodes.yaml` is a symbolic link, a directory or a FIFO, which the P2P committee allowlist floor refuses: it named `edit-config.sh --set trusted_nodes=FILE` (or `none`), which `edit-config.sh` refuses for a map that is not a regular file. The error now says to remove it (`sudo rm -r -- /etc/telcoin/trusted-nodes.yaml`) and then run `--set trusted_nodes=default` (the published nodes alone), `trusted_nodes=FILE` (a map of your own) or `trusted_nodes=none`.
+The warning for a floor with no address also names `--set trusted_nodes=default` for a closed mainnet node, which installs the published trusted nodes and bootstrap servers.
+See [OPERATOR.md section 2.10](OPERATOR.md#210-p2p-committee-allowlist-validators).
+
 ### opentofu/ -- a validator and its worker gateway on AWS, Google Cloud or Azure (new)
 `opentofu/` holds root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network ([opentofu/README.md](opentofu/README.md), [OPERATOR.md section 2.13](OPERATOR.md#213-deploy-with-opentofu)).
 The tool is OpenTofu (`tofu`), and a Terragrunt layer in `opentofu/terragrunt/` generates the client-side state encryption.
