@@ -56,6 +56,8 @@ check "publish-installer: deploys only from a release tag" "2" \
 check "publish-installer: checks the signed manifest" "1" \
     "$(grep -c 'bash tools/release-scripts.sh --check --tag "$TAG"' "$GH/workflows/publish-installer.yml")"
 check "publish-installer: pages write only on deploy" "1" "$(grep -c 'pages: write' "$GH/workflows/publish-installer.yml")"
+check "publish-installer: checks the tn-p2p-allow-sync pin" "1" \
+    "$(grep -c 'run: bash tools/pin-p2p-allow.sh --check$' "$GH/workflows/publish-installer.yml")"
 check "CODEOWNERS exists with a default owner" "1" "$(grep -cE '^\*[[:space:]]+@' "$GH/CODEOWNERS" 2>/dev/null)"
 check "CODEOWNERS: every owned path names at least two owners" "0" \
     "$(grep -E '^[*/]' "$GH/CODEOWNERS" 2>/dev/null | grep -cvE '@[A-Za-z0-9-]+[[:space:]]+@[A-Za-z0-9-]+')"
@@ -228,6 +230,9 @@ for j in shellcheck fixture-tests fixture-tests-bash32 fixture-tests-root; do
 done
 check "ci.yml cancels superseded pull request runs only" "yes" \
     "$(has "cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "$(cat "$GH/workflows/ci.yml")")"
+man_job="$(job_body "$GH/workflows/ci.yml" manifest)"
+check "manifest checks the worker-gateway pins and the tn-p2p-allow-sync pin" "yes yes" \
+    "$(has 'bash tools/check-gateway-pin.sh' "$man_job") $(has 'bash tools/pin-p2p-allow.sh --check' "$man_job")"
 sum_job="$(job_body "$GH/workflows/ci.yml" checksums)"
 check "checksums regenerates the sidecars" "yes" "$(has 'bash tools/gen-checksums.sh' "$sum_job")"
 check "checksums checks the release keys against tn-release-signing" "yes" "$(has 'bash tools/check-release-keys.sh' "$sum_job")"

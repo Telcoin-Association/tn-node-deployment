@@ -319,6 +319,25 @@ jobs:
             fi
           fi
           bash tools/check-gateway-pin.sh
+      # The tn-p2p-allow-sync pin of lib/common.sh (TN_P2P_ALLOW_VERSION and
+      # TN_P2P_ALLOW_TARBALL_SHA256) must be the tarball hash that release's
+      # SHA256SUMS gives, and its SHA256SUMS.asc must verify against
+      # lib/release-keys, as on a host. --check downloads the two files, runs
+      # no gh and writes nothing. When it runs: as the step above, with the
+      # tool in place of the gateway files.
+      - name: Check the tn-p2p-allow-sync pin against its signed release
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = "pull_request" ] && [ -n "$BASE_SHA" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            changed="$(git diff --name-only "$BASE_SHA" HEAD)"
+            if ! grep -qE '^(lib/common\.sh|lib/release-keys/.+|tools/pin-p2p-allow\.sh|\.github/workflows/(ci|publish-installer)\.yml|MANIFEST|MANIFEST\.asc|RELEASE)$' <<< "$changed"; then
+              echo "No pin, release key, release or check changed: the tn-p2p-allow-sync pin is not checked."
+              exit 0
+            fi
+          fi
+          bash tools/pin-p2p-allow.sh --check
 
   ui-tests:
     name: Node Manager UI tests
