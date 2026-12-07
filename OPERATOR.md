@@ -9,8 +9,8 @@ When you need every option of a script, follow the links into the [README](READM
 
 <!-- release: remove this block when the release that CHANGELOG/scripts-v2.4.0.md describes is cut -->
 > **Not in a script release yet.**
-> `setup-backup.sh` 1.0.0, `lib/backup.sh` 1.0.0, `lib/tn-key-backup.sh` 1.0.0 and `update-scripts.sh` 2.2.3 are on `main` only.
-> `check-node.sh` 2.4.0, `firewall-setup.sh` 2.4.0, `lib/gateway.sh` 2.5.0 and the OpenTofu deployment are on `main` only too, and this runbook already describes them: sections 2.5, 2.9, 2.10 and 2.13, the worker gateway's read RPC check and the gateway and validator checks of `check-node.sh` in section 4.15, and their rows in sections 7 and 9.
+> `setup-backup.sh` 1.0.2, `lib/backup.sh` 1.1.0, `lib/tn-key-backup.sh` 1.2.0, `remove-node.sh` 2.3.0 and `update-scripts.sh` 2.2.4 are on `main` only, and this runbook already describes what they do with the key backup: sections 4.1, 4.7 and 4.12.
+> `check-node.sh` 2.4.1, `firewall-setup.sh` 2.4.1, `lib/gateway.sh` 2.5.0 and the OpenTofu deployment are on `main` only too, and this runbook already describes them: sections 2.5, 2.9, 2.10 and 2.13, the worker gateway's read RPC check and the gateway and validator checks of `check-node.sh` in section 4.15, and their rows in sections 7 and 9.
 > [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md) lists the changes.
 > On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today, there is no `setup-backup.sh`: back up the keys by hand as sections 2.5 and 4.12 describe.
 > Once you have it, [docs/key-backup.md](docs/key-backup.md) sets up automatic encrypted backups.
@@ -1816,7 +1816,8 @@ Backup.
 Setup prints `BACK UP YOUR KEYS NOW.` after key generation; section 2.5 has the commands.
 Back up `node-keys/` and `node-info.yaml`, and keep the passphrase itself offline and apart from them.
 A backup must not sit on the node's own disk, or in a snapshot or image of it.
-No script makes the backup for you.
+`setup-backup.sh` makes that backup off the host for you: once you enable it, the host encrypts `node-keys/` and `node-info.yaml` to public keys you choose and uploads the archive to storage you own, never with the passphrase ([docs/key-backup.md](docs/key-backup.md)).
+Without it, the archive of section 2.5, copied off the host, is the backup.
 
 Snapshots count as copies.
 A disk snapshot or machine image of a node holds `node-keys/`, `node-info.yaml` and the `.cred` (or the plaintext file).
@@ -1825,6 +1826,7 @@ Treat every snapshot and image as a copy of the key: the restore rule below appl
 
 Restore, only after the old host is gone and cannot start again.
 Two hosts that run one BLS key sign conflicting votes, and no script detects a second copy.
+An encrypted archive of `setup-backup.sh` is decrypted first, away from any node ([docs/key-backup.md](docs/key-backup.md) section 7); the result has the same layout, so use it in place of `telcoin-keys.tgz` below.
 On the new host, with the scripts installed (section 2.1) and the archive from section 2.5 copied into your home directory there (`scp telcoin-keys.tgz user@NEW_SERVER_IP:`):
 
 1. Create the service account and the data directory, and unpack the backup into it as that account:
@@ -1857,6 +1859,7 @@ On node releases with `keytool verify` (telcoin-network #1730) it refuses a pass
 
 Decommissioning.
 `remove-node.sh` shreds `node-keys/` when you delete the keys, the `.cred` and plaintext file, `.node-meta` and `/var/backups/telcoin`, and says that shred is best effort and is not decommissioning.
+It turns off an encrypted key backup of those keys and leaves its uploaded archives (section 4.7).
 A host that held a validator key is decommissioned when its disk is destroyed or crypto-erased and every snapshot and image taken from it is deleted.
 Leaving the validator set is separate and done from the execution wallet: `beginExit()` while Active, then `unstake(address,bool)` with `false` once the status is Exited and one epoch has passed (section 6.11; `check-node.sh --address` says when `unstake` is eligible).
 `unstake` retires the address and burns its NFT.
