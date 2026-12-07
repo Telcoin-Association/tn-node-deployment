@@ -21,6 +21,7 @@
 # Cases that need root-owned files run as root only, under a root-only
 # directory in /root; the lock directory case runs only inside a container.
 # bash 3.2 safe.
+# run.sh: alone (as root it makes the real /run/telcoin and telcoin-log group)
 # =============================================================================
 
 set -u

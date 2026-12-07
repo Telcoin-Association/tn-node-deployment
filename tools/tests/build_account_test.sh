@@ -17,6 +17,7 @@
 # real setpriv). The process, staging and symlink cases need root, setpriv and
 # useradd (a throwaway system account), so they run in the ubuntu container and
 # are skipped elsewhere. Maintainer tooling (not updater-tracked). bash 3.2 safe.
+# run.sh: alone (as root it adds the account tnbuildtest)
 # =============================================================================
 
 set -u

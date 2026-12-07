@@ -18,6 +18,7 @@
 # exists yet, and removes what it created. Elsewhere, and where mv -T, useradd,
 # flock or sha256sum is missing (busybox), it prints SKIP. systemctl, curl and
 # sleep are stubs on PATH that append to an ordered event log. bash 3.2 safe.
+# run.sh: alone (as root it creates and removes the paths above and an account)
 # =============================================================================
 
 set -u
