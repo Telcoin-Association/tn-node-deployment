@@ -1501,7 +1501,7 @@ fw_allow_floor_src_refuse() {
         bootstrap-peers.yaml)
             fix="install the map again, or drop it: sudo bash ${FW_CMD_DIR}/edit-config.sh --set bootstrap_peers=FILE (or bootstrap_peers=none)" ;;
         *)
-            fix="install the map again, or drop it: sudo bash ${FW_CMD_DIR}/edit-config.sh --set trusted_nodes=FILE (or trusted_nodes=none)" ;;
+            fix="remove it (sudo rm -r -- ${shown}) and install the map again, or drop it: sudo bash ${FW_CMD_DIR}/edit-config.sh --set trusted_nodes=default (the published nodes alone), trusted_nodes=FILE (a map of your own) or trusted_nodes=none" ;;
     esac
     print_error "${shown} is ${what}, where the P2P committee allowlist floor reads only a regular file, so the floor was not captured. To repair it, ${fix}; then run: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync" >&2
     return 0
@@ -1554,7 +1554,7 @@ fw_allow_floor_warn() {
     [[ -f "$floor" && ! -L "$floor" ]] || return 0
     grep -q -v -e '^#' -e '^$' "$floor" 2>/dev/null || rc=$?
     [[ $rc -eq 1 ]] || return 0
-    print_warn "The P2P committee allowlist floor holds no address: no /ip4 or /ip6 peer is listed in ${cfg}/bootstrap-peers.yaml, ${cfg}/trusted-nodes.yaml or the genesis committee.yaml. Nothing is protected if the node stops listing a peer: a committee member or trusted hub it leaves out is dropped on the second sync without it. Give the node a bootstrap peers map with the committee's addresses (sudo bash ${FW_CMD_DIR}/edit-config.sh --set bootstrap_peers=FILE) or a trusted nodes map (--set trusted_nodes=FILE)."
+    print_warn "The P2P committee allowlist floor holds no address: no /ip4 or /ip6 peer is listed in ${cfg}/bootstrap-peers.yaml, ${cfg}/trusted-nodes.yaml or the genesis committee.yaml. Nothing is protected if the node stops listing a peer: a committee member or trusted hub it leaves out is dropped on the second sync without it. Give the node a bootstrap peers map with the committee's addresses (sudo bash ${FW_CMD_DIR}/edit-config.sh --set bootstrap_peers=FILE) or a trusted nodes map (--set trusted_nodes=FILE, or on a closed mainnet node --set trusted_nodes=default for the published trusted nodes and bootstrap servers)."
     return 0
 }
 

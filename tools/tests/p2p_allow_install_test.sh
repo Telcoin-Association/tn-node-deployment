@@ -537,8 +537,11 @@ rm -f "$TRUSTED"
 ln -s "$GEN" "$TRUSTED"
 cf_run
 check_rc "floor: a symlinked trusted nodes map refused" 1 "$RC"
+# edit-config.sh refuses to replace a map that is not a regular file, so the link
+# goes first; default reinstalls the published nodes a closed node trusts without one
+# of the operator's
 check "floor: a symlinked trusted nodes map is named with what is there and the repair, nothing handed over" \
-    "1|1|" "$(grep -c '/etc/telcoin/trusted-nodes.yaml is a symbolic link, where the P2P committee allowlist floor reads only a regular file' "$T/err")|$(grep -c -- '--set trusted_nodes=FILE (or trusted_nodes=none); then run: sudo bash .*/firewall-setup.sh --p2p-committee sync' "$T/err")|$(cat "$REC.log")"
+    "1|1|1|" "$(grep -c '/etc/telcoin/trusted-nodes.yaml is a symbolic link, where the P2P committee allowlist floor reads only a regular file' "$T/err")|$(grep -c -F -- 'To repair it, remove it (sudo rm -r -- /etc/telcoin/trusted-nodes.yaml) and install the map again, or drop it: sudo bash ' "$T/err")|$(grep -c -- '/edit-config.sh --set trusted_nodes=default (the published nodes alone), trusted_nodes=FILE (a map of your own) or trusted_nodes=none; then run: sudo bash .*/firewall-setup.sh --p2p-committee sync' "$T/err")|$(cat "$REC.log")"
 rm -f "$TRUSTED"
 # the genesis committee.yaml lives in the data dir the service user writes: a
 # symlink, a directory or a FIFO there is refused even beside a peers map (root
@@ -620,7 +623,7 @@ printf '# floor 1\n' > "$FW_ALLOW_DIR/floor"
 cf_run
 check_rc "floor: an empty floor is no refusal" 0 "$RC"
 check "floor: an empty floor warns, naming the consequence and what to supply" "1|1|1" \
-    "$(grep -c 'floor holds no address' "$T/out")|$(grep -c 'Nothing is protected if the node stops listing a peer' "$T/out")|$(grep -c -- '--set bootstrap_peers=FILE) or a trusted nodes map (--set trusted_nodes=FILE)' "$T/out")"
+    "$(grep -c 'floor holds no address' "$T/out")|$(grep -c 'Nothing is protected if the node stops listing a peer' "$T/out")|$(grep -c -F -- '--set bootstrap_peers=FILE) or a trusted nodes map (--set trusted_nodes=FILE, or on a closed mainnet node --set trusted_nodes=default for the published trusted nodes and bootstrap servers).' "$T/out")"
 printf '# floor 1\n192.0.2.1\n' > "$FW_ALLOW_DIR/floor"
 cf_run
 check "floor: a floor with an address does not warn" "0|0" "$RC|$(grep -c 'floor holds no address' "$T/out")"
