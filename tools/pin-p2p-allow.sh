@@ -50,8 +50,11 @@
 # Environment:
 #   TN_RELEASE_KEYS_DIR  release keys to verify against instead of
 #                        lib/release-keys (the test hook of lib/common.sh).
-#                        Refused for a release on TN_P2P_ALLOW_BASE_URL, so a
-#                        published release is never judged against other keys.
+#                        Refused for a release on TN_P2P_ALLOW_BASE_URL in any
+#                        spelling (letter case, runs of "/", www., :443, a
+#                        trailing dot on the host), so a published release is
+#                        never judged against other keys. The commit message
+#                        names the directory when it is set.
 #   TMPDIR               where the work directory is made (default /tmp)
 #
 # Exit status:
@@ -272,8 +275,26 @@ fi
 if [ "$opt_dir" -eq 0 ] && [ "$opt_base" -eq 0 ]; then
     PPA_BASE="${TN_P2P_ALLOW_BASE_URL%/}"
 fi
+# _ppa_url_key URL -- URL as the guard below compares it: lower case, the host
+# without "www.", ":443" or a trailing dot, every run of "/" in the path one
+# "/", and no "/" at the end. Each of those spellings can reach the same
+# release.
+_ppa_url_key() {
+    printf '%s\n' "$1" | LC_ALL=C awk '{
+        u = tolower($0)
+        sub(/^https:\/\//, "", u)
+        i = index(u, "/")
+        if (i == 0) { h = u; p = "" } else { h = substr(u, 1, i - 1); p = substr(u, i) }
+        sub(/^www\./, "", h)
+        sub(/:443$/, "", h)
+        sub(/\.$/, "", h)
+        gsub(/\/+/, "/", p)
+        sub(/\/$/, "", p)
+        print "https://" h p
+    }'
+}
 if [ -n "${TN_RELEASE_KEYS_DIR:-}" ] && [ "$opt_dir" -eq 0 ] \
-    && [ "$PPA_BASE" = "${TN_P2P_ALLOW_BASE_URL%/}" ]; then
+    && [ "$(_ppa_url_key "$PPA_BASE")" = "$(_ppa_url_key "$TN_P2P_ALLOW_BASE_URL")" ]; then
     cannot "TN_RELEASE_KEYS_DIR names other release keys; a release on ${TN_P2P_ALLOW_BASE_URL} is checked only against lib/release-keys (unset it, or give --release-dir)"
 fi
 
@@ -643,7 +664,11 @@ printf 'chore(lib): pin %s %s\n\n' "$PPA_TOOL_NAME" "$PPA_TAG"
 printf 'lib/common.sh: TN_P2P_ALLOW_VERSION %s -> %s and TN_P2P_ALLOW_TARBALL_SHA256 to\n' "$cur_tag" "$PPA_TAG"
 printf '%s, the hash the signed SHA256SUMS of the\n' "$PPA_SUM"
 printf 'release gives its %s tarball. SHA256SUMS.asc verifies against\n' "$PPA_TRIPLE"
-printf 'lib/release-keys (tools/pin-p2p-allow.sh).\n\n'
+if [ -n "${TN_RELEASE_KEYS_DIR:-}" ]; then
+    printf 'TN_RELEASE_KEYS_DIR %s, not lib/release-keys (tools/pin-p2p-allow.sh).\n\n' "$(_tn_release_keys_dir)"
+else
+    printf 'lib/release-keys (tools/pin-p2p-allow.sh).\n\n'
+fi
 printf 'Release: %s\n' "$PPA_RELEASE_URL"
 printf '%s\n' "$PPA_RUN_LINE"
 _ppa_done 0

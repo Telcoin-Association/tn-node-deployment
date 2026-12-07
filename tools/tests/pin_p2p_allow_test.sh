@@ -223,6 +223,18 @@ run "$TAG" --no-run-check
 expect "TN_RELEASE_KEYS_DIR with the published release URL" 2 \
     "TN_RELEASE_KEYS_DIR names other release keys; a release on ${BASE} is checked only against lib/release-keys"
 check "usage errors: nothing fetched" "" "$CURLLOG"
+# Every spelling of the published release's URL is that release.
+common "$C" "$OLD_TAG" "$OLD_SUM"
+LC_SLUG="$(printf '%s' "$SLUG" | tr 'A-Z' 'a-z')"
+for b in "$BASE" "${BASE}//" "https://GitHub.com/${SLUG}/releases/download" \
+    "https://github.com/${LC_SLUG}/releases/download" "https://github.com//${SLUG}//releases/download/" \
+    "https://www.github.com:443/${SLUG}/releases/download" "https://github.com./${SLUG}/releases/download"; do
+    run "$TAG" --no-run-check --common "$C" --base-url "$b"
+    expect "TN_RELEASE_KEYS_DIR with --base-url ${b}" 2 \
+        "TN_RELEASE_KEYS_DIR names other release keys; a release on ${BASE} is checked only against lib/release-keys"
+    check "TN_RELEASE_KEYS_DIR with --base-url ${b}: nothing fetched" "" "$CURLLOG"
+done
+check "TN_RELEASE_KEYS_DIR with the published release: the pin is unchanged" "$OLD_TAG" "$(var "$C" TN_P2P_ALLOW_VERSION)"
 check "usage errors: no gh call" "" "$GHLOG"
 check "usage errors: no work directory is left" no "$(work_left)"
 
@@ -238,6 +250,8 @@ expect "move: ok" 0 \
     "leave lib/common.sh.sha256 alone" \
     "chore(lib): pin tn-p2p-allow-sync ${TAG}" \
     "lib/common.sh: TN_P2P_ALLOW_VERSION ${OLD_TAG} -> ${TAG} and TN_P2P_ALLOW_TARBALL_SHA256 to" \
+    "SHA256SUMS.asc verifies against
+TN_RELEASE_KEYS_DIR ${T}/keys, not lib/release-keys (tools/pin-p2p-allow.sh)." \
     "Release: https://github.com/${SLUG}/releases/tag/${TAG}" \
     "Release workflow: not checked (--no-run-check)" \
     "pin-p2p-allow: ok"
