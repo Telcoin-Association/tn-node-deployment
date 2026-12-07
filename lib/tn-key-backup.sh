@@ -89,8 +89,14 @@ KB_MAX_RECIPIENTS=32
 # With unchanged inputs a run uploads again once the last upload is this many
 # days old (half the Object Lock days, at least 1, when that is less). The runs
 # never read the destination, so this is how a store that lost the archive
-# (emptied, recreated, a lifecycle rule) gets one again, and with a lock the
-# next archive is locked before the last one's retention ends.
+# (emptied, recreated, a lifecycle rule) gets one again. The daily timer
+# (OnCalendar=daily, RandomizedDelaySec=1h) starts the run that finds the period
+# over up to about a day and an hour after it ends. With a lock of 3 days or
+# more, the period plus that delay stays inside the lock, so the next archive is
+# locked before the last one's retention ends, as long as the host is up and
+# the runs succeed. With 1 or 2 days the period is 1 day, and the next upload
+# can come up to about 2 days and an hour after the last: for up to about a day
+# and an hour (1 day) or an hour (2 days) no archive is locked.
 KB_REFRESH_DAYS=30
 KB_ENV_KEYS="ROLE NODE_NAME DATA_DIR DESTINATION MIN_RECIPIENTS S3_OBJECT_LOCK_MODE S3_OBJECT_LOCK_RETAIN_DAYS"
 # No read, list or head: the destination is never checked, the bucket or
