@@ -196,7 +196,7 @@ outfiles() { ls -A "$T/out"; }
 # shellcheck disable=SC2016  # the child shell expands it
 out="$("$SH" -c 'set -euo pipefail; source "$1"; declare -F kb_main >/dev/null && printf "sourced %s\n" "$KEY_BACKUP_VERSION"' _ "$RUNNER" 2>&1)"
 check_rc "sourcing under set -euo pipefail succeeds" 0 "$?"
-check "sourcing defines the functions and runs nothing" "sourced 1.1.0" "$out"
+check "sourcing defines the functions and runs nothing" "sourced 1.2.0" "$out"
 
 # --- pack: success ----------------------------------------------------------
 

@@ -77,7 +77,7 @@ source "${SCRIPT_DIR}/lib/common.sh"
 # shellcheck source=lib/backup.sh
 source "${SCRIPT_DIR}/lib/backup.sh"
 
-readonly SCRIPT_VERSION="1.0.1"
+readonly SCRIPT_VERSION="1.0.2"
 
 sb_usage() {
     printf '%s\n' \

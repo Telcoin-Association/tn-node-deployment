@@ -76,7 +76,7 @@
 
 # Version (tracked by update-scripts.sh). Plain, not readonly, so a second
 # source of this file cannot trip on a readonly redefinition.
-KEY_BACKUP_VERSION="1.1.0"
+KEY_BACKUP_VERSION="1.2.0"
 
 KB_ETC_DIR="/etc/telcoin/backup"
 KB_BIN_DIR="/usr/local/lib/telcoin/backup/bin"

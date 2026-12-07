@@ -42,7 +42,7 @@
 # Version (tracked by update-scripts.sh). Plain, not readonly, so a second
 # source cannot trip on a readonly redefinition.
 # shellcheck disable=SC2034  # read by update-scripts.sh
-BACKUP_VERSION="1.0.1"
+BACKUP_VERSION="1.1.0"
 
 __BACKUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
