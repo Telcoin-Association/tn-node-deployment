@@ -49,7 +49,7 @@ Each run:
 1. checks the settings, the recipients and the role's files;
 2. compares a hash of the files, the recipients and the destination with the last upload, and stops (`unchanged`) when nothing changed;
 3. packs the files with `tar` and encrypts them with `age` to every recipient, on the host, in a private temporary directory;
-4. checks the archive's age header (exactly one X25519 stanza per recipient) and writes its `.sha256`;
+4. checks the archive's age header (exactly one stanza per recipient, of the recipients' kind) and writes its `.sha256`;
 5. uploads both files with `rclone copyto` and the flags that skip every read, list and head request.
 
 age and rclone are pinned: `enable` downloads age v1.4.0 and rclone v1.76.0 from their GitHub releases and installs them only when each archive's sha256 matches the value in `lib/backup.sh`.
@@ -58,12 +58,12 @@ The runs never ask a cloud metadata service anything themselves; only rclone doe
 
 ## 3. Make the recipients
 
-A recipient is an age X25519 public key (`age1...`). Use at least two (the default minimum is 2), held by different people, and keep at least one offline.
+A recipient is an age public key. Use post-quantum keys (`age1pq1...`, what `age-keygen` makes in age 1.4): a future quantum computer could open an archive encrypted to X25519 keys (`age1...`) by anyone who kept a copy of it and knows a public key, and post-quantum keys are built to resist that. X25519 keys still work, but one list cannot mix the two kinds: age refuses, and so does the node. Use at least two (the default minimum is 2), held by different people, and keep at least one offline.
 
-On a computer that is not the node, for each key holder:
+On a computer that is not the node, with age 1.4, for each key holder:
 
 ```bash
-age-keygen -o key-holder-1.key      # prints "Public key: age1..."
+age-keygen -o key-holder-1.key      # prints "Public key: age1pq1..."
 age-keygen -y key-holder-1.key      # prints the public key again later
 ```
 
@@ -72,12 +72,12 @@ Keep each private key file (`key-holder-1.key`) offline: on an encrypted USB sti
 ```text
 # recipients.txt: one public key per line; lines starting with # are comments
 # key holder 1
-age1...
+age1pq1...
 # key holder 2
-age1...
+age1pq1...
 ```
 
-Comments go on their own line. Plugin recipients (`age1<name>1...`), post-quantum recipients (`age1pq1...`) and ssh keys are refused: the node would need the plugin, or would not be using a native X25519 key.
+Comments go on their own line. A post-quantum key is 1,959 characters long and stays on one line. Plugin recipients (`age1<name>1...`) and ssh keys are refused: the node would need the plugin, or would not be using a native age key.
 
 Before you rely on the backups, have each key holder decrypt one archive (section 7).
 

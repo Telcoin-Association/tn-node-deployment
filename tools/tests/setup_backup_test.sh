@@ -513,7 +513,7 @@ check "enable: installs the runner" "$(cat "$TN_TEST_REPO/lib/tn-key-backup.sh")
 check "enable: writes backup.env" "$(printf '%s\n' "# setup-backup.sh writes this file; change it with setup-backup.sh enable." \
     ROLE=validator NODE_NAME=example-validator-1 "DATA_DIR=$T/data" "DESTINATION=$DEST" MIN_RECIPIENTS=2)" \
     "$(cat "$R/etc/telcoin/backup/backup.env" 2>/dev/null)"
-check "enable: writes the recipients, keys only" "$(printf '%s\n' "# age X25519 recipients (public keys), one per line. setup-backup.sh writes this file." \
+check "enable: writes the recipients, keys only" "$(printf '%s\n' "# age recipients (public keys), one per line. setup-backup.sh writes this file." \
     "$K1" "$K2" "$K3")" "$(cat "$R/etc/telcoin/backup/recipients" 2>/dev/null)"
 svc="$(cat "$R/etc/systemd/system/telcoin-key-backup.service" 2>/dev/null)"
 check_has "service: oneshot" "Type=oneshot" "$svc"

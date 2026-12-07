@@ -2177,6 +2177,12 @@ prints the exact fix command.
 > ([CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md)).
 > `scripts-v2.3.0` ends at `lib/common.sh v2.2.12` below.
 
+### lib/tn-key-backup.sh v1.1.0, lib/backup.sh v1.0.1 and setup-backup.sh v1.0.1 -- post-quantum backup recipients
+
+- The backups take post-quantum age recipients (`age1pq1...`, hybrid ML-KEM-768 + X25519, what `age-keygen` makes in age 1.4) as well as X25519 ones (`age1...`). A future quantum computer could open an archive encrypted to X25519 keys by anyone who kept a copy of it and knows a public key; post-quantum keys are built to resist that. One recipients file holds one kind: age refuses to mix them, and so does the backup, before it encrypts anything.
+- The header check before an upload counts one stanza per recipient of the file's kind (`mlkem768x25519` or `X25519`) and reads up to 64 KiB, enough for 32 post-quantum recipients.
+- The recipients file that `enable` writes no longer says X25519 in its comment line. [docs/key-backup.md](docs/key-backup.md) now makes post-quantum keys.
+
 ### setup-backup.sh v1.0.0, lib/backup.sh v1.0.0, lib/tn-key-backup.sh v1.0.0 and update-scripts.sh v2.2.3 -- automatic encrypted key backups (new)
 
 - `setup-backup.sh` backs up a node's keys on its own: `node-keys/` and `node-info.yaml` for a validator or observer, the gateway directory and Caddy's data for a worker gateway. It encrypts them on the host with age to public recipients you choose and uploads only the ciphertext with rclone to a destination you choose: Amazon S3, Google Cloud Storage, Azure Blob Storage, or storage in your own server room. systemd runs it when the keys change and once a day. The BLS passphrase is never in an archive.

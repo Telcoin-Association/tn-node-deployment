@@ -42,7 +42,7 @@
 # Version (tracked by update-scripts.sh). Plain, not readonly, so a second
 # source cannot trip on a readonly redefinition.
 # shellcheck disable=SC2034  # read by update-scripts.sh
-BACKUP_VERSION="1.0.0"
+BACKUP_VERSION="1.0.1"
 
 __BACKUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
@@ -528,7 +528,7 @@ bk_env_text() {
 
 # bk_recipients_text -- the recipients file for KB_RECIPIENTS (keys only).
 bk_recipients_text() {
-    printf '%s\n' "# age X25519 recipients (public keys), one per line. setup-backup.sh writes this file." \
+    printf '%s\n' "# age recipients (public keys), one per line. setup-backup.sh writes this file." \
         "${KB_RECIPIENTS[@]}"
 }
 
