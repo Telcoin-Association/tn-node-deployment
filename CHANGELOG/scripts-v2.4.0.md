@@ -344,7 +344,7 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
   jobs.
 - A failing fixture job names each failing file and its FAIL lines on the run's summary page
   (`::error::` annotations, ten at most), readable without a login.
-- Every job of `ci.yml` times out, after 10 to 30 minutes, instead of holding the runner for six
+- Every job of `ci.yml` times out, after 10 to 60 minutes, instead of holding the runner for six
   hours.
 - `tools/tests/run.sh` fails a test file that exits 0 without its summary line, and prints the
   sums of checks, failures and skipped checks over all files.
