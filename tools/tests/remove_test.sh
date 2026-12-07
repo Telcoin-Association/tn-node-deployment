@@ -17,12 +17,13 @@
 # busy, not openable or no flock: the table and the state dir stay, said),
 # with what --p2p-committee auto left (its units, runner, engine copy and record
 # directory, also as leftovers; a symlinked record directory or engine copy
-# left alone), and the encrypted key backup turned off with the last node before
-# its keys go (every scope, the menu, the leftover path; with another node unit
-# left, off when it reads this node's files; kept, said, when it reads other
-# files, or with another node unit left when backup.env has no role, and the
-# enable command printed when the key removal takes its settings; without
-# setup-backup.sh beside the script, the command printed).
+# left alone), and the encrypted key backup turned off before the keys it reads
+# go (DELETE typed in the menu, --scope keys, the leftover path; with another
+# node unit left, off when it reads this node's files; kept, said, while the keys
+# stay, when it reads other files, or with another node unit left when
+# backup.env has no role, and the enable command printed when the key removal
+# takes its settings; without setup-backup.sh beside the script, the command
+# printed).
 #
 #   bash tools/tests/remove_test.sh
 #   docker run --rm -v "$PWD:/w" -w /w bash:3.2 bash tools/tests/remove_test.sh
@@ -1721,16 +1722,15 @@ kb_before() {
 }
 said() { grep -qF -- "$1" "$T/out" && echo yes || echo no; }
 
-# The menu removes the last node with its keys: the backup goes first, as
-# setup-backup.sh disable takes it, before the node stops and before the keys
-# are shredded. The DELETE warning names rclone.conf, which goes with the config.
+# The menu removes the last node with its keys: once DELETE is typed the backup
+# goes, as setup-backup.sh disable takes it, before the keys are shredded. The
+# DELETE warning names rclone.conf, which goes with the config.
 mkfixture; mkkeybackup
 INSTALLED_UNITS=(telcoin)
 remove_node_unit telcoin <<< "DELETE" > "$T/out" 2>&1
 kb_gone "key backup, menu"
 check_has "key backup, menu: path unit and timer disabled" "$KB_OFF" "$(calls)"
 check_has "key backup, menu: service stopped" "systemctl stop telcoin-key-backup.service" "$(calls)"
-kb_before "key backup, menu: off before the node stops" "systemctl stop telcoin"
 kb_before "key backup, menu: off before the keys are shredded" "shred -u -- $DATA/node-keys/*"
 check "key backup, menu: said" yes "$(said 'Removing encrypted key backups from this host')"
 check "key backup, menu: the DELETE warning names rclone.conf" yes \
@@ -1739,32 +1739,48 @@ check_has "key backup, menu: rclone.conf shredded with the config" "shred -u -- 
 check_has "key backup, menu: removal complete" "yes" "$(grep -qF 'Node removal complete (telcoin)' "$T/out" && echo yes)"
 INSTALLED_UNITS=()
 
-# Keys kept (no DELETE): the backup still goes with the node; rclone.conf stays,
-# as setup-backup.sh disable keeps it, and the output says so.
+# Keys kept (Enter at the DELETE prompt): the keys stay on disk, so their backup
+# stays whole and on, and the output says so and gives the command that turns
+# it off.
+KB_STAY='Encrypted key backup kept: the node keys stay and it goes on backing them up; turn it off with: sudo bash setup-backup.sh disable --yes'
 mkfixture; mkkeybackup
 INSTALLED_UNITS=(telcoin)
 remove_node_unit telcoin <<< "" > "$T/out" 2>&1
-kb_gone "key backup, menu, keys kept"
+kb_kept "key backup, menu, keys kept"
 kept "key backup, menu, keys kept: the node key" "$DATA/node-keys/bls.key"
 kept "key backup, menu, keys kept: rclone.conf" "$ETC/backup/rclone.conf"
-check "key backup, menu, keys kept: rclone.conf said to stay" yes "$(said '/etc/telcoin/backup/rclone.conf stays')"
+check_lacks "key backup, menu, keys kept: not disabled" "$KB_OFF" "$(calls)"
+check_lacks "key backup, menu, keys kept: no backup call" "telcoin-key-backup" "$(calls)"
+check "key backup, menu, keys kept: said" yes "$(said "$KB_STAY")"
+check_has "key backup, menu, keys kept: removal complete" "yes" "$(grep -qF 'Node removal complete (telcoin)' "$T/out" && echo yes)"
 INSTALLED_UNITS=()
 
-# --json: at every scope, with the private alerts, before the node stops; a step
-# event before it and a log event after it.
-for scope in service data keys; do
+# --json --scope keys: with the private alerts, before the node stops and before
+# the keys are shredded; a step event before it and a log event after it.
+mkfixture; mkkeybackup
+( set -e; RM_JSON=true; json_remove validator keys ) 3> "$T/json" > "$T/out" 2>&1; rc=$?
+check_rc "key backup json keys: rc 0" 0 "$rc"
+kb_gone "key backup json keys"
+kb_before "key backup json keys: off before the node stops" "systemctl stop telcoin"
+kb_before "key backup json keys: off before the keys are shredded" "shred -u -- $DATA/node-keys/*"
+check_has "key backup json keys: step event" \
+    '{"event":"step","msg":"Removing the encrypted key backup (telcoin-key-backup)"}' "$(cat "$T/json")"
+check_has "key backup json keys: log event" \
+    '{"event":"log","msg":"Encrypted key backup removed; the uploaded archives are not touched"}' "$(cat "$T/json")"
+check_has "key backup json keys: done" "yes" "$(grep -q '"event":"done","ok":true' "$T/json" && echo yes)"
+# --scope service and data keep the keys: the backup stays whole and on, and a
+# log event says so.
+for scope in service data; do
     mkfixture; mkkeybackup
     ( set -e; RM_JSON=true; json_remove validator "$scope" ) 3> "$T/json" > "$T/out" 2>&1; rc=$?
     check_rc "key backup json ${scope}: rc 0" 0 "$rc"
-    kb_gone "key backup json ${scope}"
-    kb_before "key backup json ${scope}: off before the node stops" "systemctl stop telcoin"
-    check_has "key backup json ${scope}: step event" \
-        '{"event":"step","msg":"Removing the encrypted key backup (telcoin-key-backup)"}' "$(cat "$T/json")"
-    check_has "key backup json ${scope}: log event" \
-        '{"event":"log","msg":"Encrypted key backup removed; the uploaded archives are not touched"}' "$(cat "$T/json")"
+    kb_kept "key backup json ${scope}"
+    kept "key backup json ${scope}: the node key" "$DATA/node-keys/bls.key"
+    check_lacks "key backup json ${scope}: no backup call" "telcoin-key-backup" "$(calls)"
+    check_has "key backup json ${scope}: log event" "{\"event\":\"log\",\"msg\":\"${KB_STAY}\"}" "$(cat "$T/json")"
+    check_lacks "key backup json ${scope}: no removal event" "Removing the encrypted key backup" "$(cat "$T/json")"
     check_has "key backup json ${scope}: done" "yes" "$(grep -q '"event":"done","ok":true' "$T/json" && echo yes)"
 done
-kb_before "key backup json keys: off before the keys are shredded" "shred -u -- $DATA/node-keys/*"
 
 # Another node unit remains and the backup reads this node's data dir: it goes
 # as with the last node, before this node's keys are shredded, and the other
@@ -1830,16 +1846,27 @@ check_has "key backup lost settings json: warn event" "{\"event\":\"warn\",\"msg
 check_has "key backup lost settings json: done" "yes" "$(grep -q '"event":"done","ok":true' "$T/json" && echo yes)"
 
 # Another node unit remains and backup.env has no role: it may be that node's
-# backup, so it stays, said.
+# backup, so it stays, said, also when this node's keys go. With the keys kept it
+# stays too.
 mkfixture; mkkeybackup
 printf 'NODE_NAME=node-1\n' > "$ETC/backup/backup.env"
 printf '[Service]\n' > "$SD/telcoin-validator.service"
 INSTALLED_UNITS=(telcoin telcoin-validator)
-remove_node_unit telcoin <<< "" > "$T/out" 2>&1
-kb_kept "key backup, one of two nodes, no role"
+remove_node_unit telcoin <<< "DELETE" > "$T/out" 2>&1
+for p in /etc/systemd/system/telcoin-key-backup.service /etc/systemd/system/telcoin-key-backup.path \
+         /etc/systemd/system/telcoin-key-backup.timer /usr/local/libexec/telcoin/tn-key-backup \
+         /usr/local/lib/telcoin/backup /var/lib/telcoin-key-backup; do
+    kept "key backup, one of two nodes, no role: ${p}" "$R$p"
+done
 check_lacks "key backup, one of two nodes, no role: no backup call" "telcoin-key-backup" "$(calls)"
 check "key backup, one of two nodes, no role: said" yes \
     "$(said 'Encrypted key backup kept: another node unit remains here, and /etc/telcoin/backup/backup.env does not say which node it backs up')"
+mkfixture; mkkeybackup
+printf 'NODE_NAME=node-1\n' > "$ETC/backup/backup.env"
+printf '[Service]\n' > "$SD/telcoin-validator.service"
+remove_node_unit telcoin <<< "" > "$T/out" 2>&1
+kb_kept "key backup, one of two nodes, no role, keys kept"
+check_lacks "key backup, one of two nodes, no role, keys kept: no backup call" "telcoin-key-backup" "$(calls)"
 INSTALLED_UNITS=()
 
 # Another node unit remains and the backup is the worker gateway's: the node's
@@ -1893,13 +1920,17 @@ check_rc "no key backup, json: rc 0" 0 "$rc"
 check_lacks "no key backup, json: nothing said" "key backup" "$(cat "$T/json" "$T/out")"
 check_lacks "no key backup, json: no backup call" "key-backup" "$(calls)"
 
-# setup-backup.sh missing beside this script: the removal goes on and prints the
-# command that turns the backup off.
+# setup-backup.sh missing beside this script: the key removal goes on and prints
+# the command that turns the backup off.
 mkfixture; mkkeybackup
 rm -f "$T/h/setup-backup.sh"
 INSTALLED_UNITS=(telcoin)
-remove_node_unit telcoin <<< "" > "$T/out" 2>&1
-kb_kept "key backup, no setup-backup.sh"
+remove_node_unit telcoin <<< "DELETE" > "$T/out" 2>&1
+for p in /etc/systemd/system/telcoin-key-backup.path /etc/systemd/system/telcoin-key-backup.timer \
+         /usr/local/libexec/telcoin/tn-key-backup; do
+    kept "key backup, no setup-backup.sh: ${p}" "$R$p"
+done
+gone "key backup, no setup-backup.sh: the node key" "$DATA/node-keys/bls.key"
 check_lacks "key backup, no setup-backup.sh: no backup call" "telcoin-key-backup" "$(calls)"
 check "key backup, no setup-backup.sh: the command printed" yes \
     "$(said 'run update-scripts.sh, then: sudo bash setup-backup.sh disable --yes')"
