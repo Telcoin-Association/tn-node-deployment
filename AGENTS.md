@@ -1525,8 +1525,9 @@ into a pass. The jobs:
 - `fixture-tests` ("fixture tests (Linux bash 5)"): `bash tools/tests/run.sh` under bash 5,
   `tools/tests/network_hits_test.sh` included. The step exits 0 at once when
   `tools/ci-scope.sh --base BASE kind` prints `docs-only` (every changed path is a root
-  `*.md`, `CHANGELOG/`, `LICENSE*`, `.gitignore` or `.github/CODEOWNERS`). A change to
-  `.gitattributes` runs the suite: the tag archive the installer takes applies it.
+  `*.md`, `CHANGELOG/`, `LICENSE*`, `.gitignore` or `.github/CODEOWNERS`; a renamed file counts
+  under its old name too). A change to `.gitattributes` runs the suite: the tag archive the
+  installer takes applies it.
 - `fixture-tests-bash32` ("fixture tests (Linux bash 3.2)"): the same suite and docs-only
   exit in the digest-pinned `bash:3.2` image (bash 3.2.57, BusyBox, no git or gpg: those
   tests skip). The bash 3.2 gate for pull requests.

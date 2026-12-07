@@ -12,7 +12,8 @@
 #            is documentation (root *.md, CHANGELOG/, LICENSE*, .gitignore,
 #            .github/CODEOWNERS), else "code". Not .gitattributes: the tag
 #            archive the installer downloads applies its export-ignore and
-#            eol rules, so a change to it changes the installed files.
+#            eol rules, so a change to it changes the installed files. A
+#            renamed file counts under its old name and its new one.
 #   scripts  prints the tracked *.sh files to shellcheck, NUL-separated for
 #            xargs -0: the changed ones (deleted files left out) plus every
 #            tracked script whose `. FILE`, `source FILE` line or
@@ -87,7 +88,7 @@ case "$verb" in
                 kind="code"
                 break
             fi
-        done < <(git diff --name-only "$base" "$head" --)
+        done < <(git diff --no-renames --name-only "$base" "$head" --)
         printf '%s\n' "$kind"
         ;;
     scripts)
@@ -100,7 +101,7 @@ case "$verb" in
             case "$p" in
                 *.sh) changed+=("$p") ;;
             esac
-        done < <(git diff --name-only --diff-filter=ACMR "$base" "$head" --)
+        done < <(git diff --no-renames --name-only --diff-filter=ACMR "$base" "$head" --)
         [ "${#changed[@]}" -gt 0 ] || exit 0
         # One alternation of the changed file names, dots escaped, for the
         # source lines and directives of the other scripts.

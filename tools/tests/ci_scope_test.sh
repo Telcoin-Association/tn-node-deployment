@@ -6,7 +6,7 @@
 #
 # Builds a small repo under TN_TEST_TMP (docs, three scripts, a lib, a test
 # with its lib) and checks the kind and scripts verbs over documentation-only,
-# text, script, lib and deletion commits, the --head range end, unknown and
+# text, script, lib, deletion and rename commits, the --head range end, unknown and
 # non-ancestor bases, and the usage errors. Skips where git is absent (the
 # bash:3.2 image). bash 3.2 safe.
 # =============================================================================
@@ -133,6 +133,32 @@ side="$(g rev-parse HEAD)"
 g checkout -q "$main"
 check "base on a side branch: kind code" code "$(scope --base "$side" kind)"
 check "base on a side branch: every script" "$all" "$(scripts --base "$side")"
+
+# --- renames, with rename and copy detection on in the repository --------------
+# A script renamed to a root *.md leaves the scripts; a doc renamed to a doc does
+# not; a script renamed to a script is listed under its new name.
+g checkout -q -b renamed "$main"
+before_mv="$(g rev-parse HEAD)"
+g mv a.sh a.md
+g commit -q -m "a.sh to a.md"
+mv_sh="$(g rev-parse HEAD)"
+g mv README.md GUIDE.md
+g commit -q -m "README.md to GUIDE.md"
+mv_doc="$(g rev-parse HEAD)"
+g mv b.sh d.sh
+g commit -q -m "b.sh to d.sh"
+mv_script="$(g rev-parse HEAD)"
+g checkout -q "$main"
+for mode in true copies; do
+    g config diff.renames "$mode"
+    check "diff.renames=${mode}: a.sh renamed to a.md: kind code" code \
+        "$(scope --base "$before_mv" --head "$mv_sh" kind)"
+    check "diff.renames=${mode}: README.md renamed to GUIDE.md: kind docs-only" docs-only \
+        "$(scope --base "$mv_sh" --head "$mv_doc" kind)"
+    check "diff.renames=${mode}: b.sh renamed to d.sh: scripts d.sh" "d.sh " \
+        "$(scripts --base "$mv_doc" --head "$mv_script")"
+done
+g config --unset diff.renames
 
 # --- usage -------------------------------------------------------------------------
 rc=0; scope --base "$base" > /dev/null 2>&1 || rc=$?
