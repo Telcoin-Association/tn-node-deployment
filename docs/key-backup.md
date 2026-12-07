@@ -15,7 +15,7 @@ Yes, once per host:
 2. Create the storage and give the host an identity that can write to it (section 4). `bash setup-backup.sh detect` on the host tells you where the host runs, which identity it has, a destination template and the part of this guide with the permissions.
 3. Run `sudo bash setup-backup.sh enable ...` on the host (section 5).
 
-After that it is automatic. `setup-node.sh`, `setup-gateway.sh` and the deployment template in this repository (`aws/node.yaml`) do not set up key backups yet, so a new host has no key backup until you run `enable` on it.
+After that it is automatic. `setup-node.sh`, `setup-gateway.sh`, the deployment template in this repository (`aws/node.yaml`) and the OpenTofu roots (`opentofu/`) do not set up key backups yet, so a new host has no key backup until you run `enable` on it.
 
 When `update-scripts.sh` updates `lib/backup.sh` or `lib/tn-key-backup.sh` on a host with backups on, it says so and prints the `setup-backup.sh enable` command (it never runs it): run `enable` again with the same options (they are in `/etc/telcoin/backup/backup.env`) so the host runs the new runner, age and rclone. Until you do, the host runs the old ones, and after a new runner `status` shows the version that made the last run beside this checkout's (section 6).
 
@@ -110,6 +110,8 @@ It exits 1 when it sees a problem (no instance role, no service account, access 
 Whatever the storage, turn on retention (Object Lock, a retention policy or immutability), so that an archive cannot be deleted or replaced before its retention ends, by the host or by anyone else. Set the retention longer than the time you might need to notice a lost key, for example a year.
 
 The destination is an rclone path. Each file goes to `<destination>/<file>`. With `env_auth`, rclone signs in with the host's own identity, so no credential is stored on the host. Never put a credential in `--destination`: `enable` and the backup run refuse every option that rclone marks as a password or as sensitive, such as `pass`, `bearer_token`, `client_id` and `tenant_id`. `account`, `sse_kms_key_id`, `host`, `user` and `url` are allowed: they are identifiers, not secrets. A store that needs a credential goes through a remote in `/etc/telcoin/backup/rclone.conf` ("Server room or another cloud" below).
+
+On a host built with `opentofu/`, the option `node_keys_backup` (`enabled = true`) creates a store for the `telcoin-keys.tgz` archive that you upload from your workstation (opentofu/README.md, "Upload the archive to the backup store"). It makes no backup by itself and gives the host's own identity no access to the store, so it is not a destination for `enable`: set up the storage and the host's identity for these backups as below.
 
 The permission lists below follow the providers' current documentation; they have not yet been tested end to end against live accounts (section 12). Check them on one host before you roll them out.
 
@@ -317,7 +319,7 @@ Restore only after the old host is gone and cannot start again: two hosts that r
 On a computer that holds a recipient's private key, not on a node:
 
 1. Download the newest archive and its `.sha256` with a reader identity (an administrator, not the host).
-2. Check and decrypt it:
+2. Check and decrypt it with age 1.4.0, the version the backup installs (`lib/backup.sh` holds the SHA256 of its Linux archives) and the one these steps were run with:
 
 ```bash
 sha256sum -c example-validator-1-validator-...tar.gz.age.sha256
@@ -325,10 +327,17 @@ age -d -i key-holder-1.key -o keys.tar.gz example-validator-1-validator-...tar.g
 tar -tzf keys.tar.gz            # node-keys/... and node-info.yaml
 ```
 
+An older age, such as 1.2.1, stops with `unknown identity type` on a post-quantum key (`AGE-SECRET-KEY-PQ-1...`).
+
 3. Copy `keys.tar.gz` to the new host over a private channel (`scp`). It has the same layout as the archive of OPERATOR.md section 2.5: follow section 4.12 "Restore" with `keys.tar.gz` in place of `telcoin-keys.tgz`, and supply the BLS passphrase from where you keep it.
 4. Delete the decrypted copy from every computer that held it: `shred -u keys.tar.gz`.
 
-A gateway archive holds paths from `/` (`etc/telcoin/gateway/...`, `var/lib/caddy/...`): restore it with `sudo tar -C / -xzf keys.tar.gz` before you set up the gateway again.
+A gateway archive holds paths from `/` (`etc/telcoin/gateway/...`, `var/lib/caddy/...`): restore it with `sudo tar -C / -xzf keys.tar.gz` before you set up the gateway again. The archive keeps the numeric owners of the old host. The files under `/etc/telcoin/gateway` belong to root on every host, but Caddy runs as the user `caddy`, whose id can differ on the new host. Once Caddy is installed there, give its data dir back to it and restart it:
+
+```bash
+sudo chown -R caddy:caddy /var/lib/caddy/.local/share/caddy
+sudo systemctl restart caddy
+```
 
 Practise this on one archive every few months, so that each key holder knows the steps and each key still works.
 
