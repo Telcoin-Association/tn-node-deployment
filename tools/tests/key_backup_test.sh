@@ -32,7 +32,10 @@
 # destinations without a lock, and :s3 or a type = s3 remote with one, pass;
 # a change to the lock settings alone uploads again; run uses only the pinned
 # binaries and exits 2 without them, even when nothing changed; the scratch dir
-# is removed.
+# is removed. A destination that sets any option rclone 1.76.0 marks as a
+# password or as sensitive is refused, in any case, first or last; account,
+# sse_kms_key_id, host, user, url and the other options the documents use are
+# allowed.
 #
 # age and rclone never run for real: stand-ins first on PATH log their argv to
 # $T/age.argv and $T/rclone.argv. The age stand-in keeps the plaintext it was
@@ -544,6 +547,81 @@ DEST="-x" write_env
 run_refused "a destination that starts with -" "DESTINATION"
 DEST=":s3,env_auth=false,access_key_id=FAKEKEYID,secret_access_key=fake-not-a-secret:bucket/example-validator-1" write_env
 run_refused "a credential in the destination" "rclone.conf"
+DEST=":s3,env_auth,provider=AWS,bearer_token=fake-not-a-token:bucket/example-validator-1" write_env
+run_refused "a bearer token in the destination" "(bearer_token)"
+
+# Every option name that rclone 1.76.0 marks as a password or as sensitive
+# (`rclone config providers`: IsPassword or Sensitive), and account_key, which
+# the check refused before, is refused in a destination. account (the Azure
+# storage account of the documented destination), sse_kms_key_id (a KMS key's
+# id) and host, user and url (named by the documented SFTP and WebDAV
+# destinations) are marked too, and stay allowed with the other options the
+# documents use.
+SECRET_NAMES="access_grant access_key_id access_token account_id account_key api_key api_password
+api_secret api_url app_id app_token apple_id application_credential_id
+application_credential_name application_credential_secret auth_token authorization
+base_folder_uuid bearer_token client_access_token client_certificate_password client_id
+client_refresh_token client_salted_key_pass client_secret client_uid cloud_name compartment
+config_credentials connection_string cookies deleted_id device_id domain drive_id email
+file_password folder_password impersonate impersonate_admin key key_file_pass key_pem
+library_key link_password mailbox_password master_key master_keys mnemonic msi_client_id
+msi_mi_res_id msi_object_id namenode namespace otp_secret_key pass passphrase password
+password2 permanent_token plex_password plex_token plex_username private_access_key
+private_key project_number public_key refresh_token resource_key root_folder_id
+root_folder_slug root_id sas_url secret secret_access_key service_account_credentials
+service_principal_name session_id session_token spn sse_customer_key
+sse_customer_key_base64 sse_customer_key_md5 team_drive tenant tenant_domain tenant_id
+token trust_token user_id user_project username workspace_id workstation"
+ALLOWED_NAMES="env_auth region endpoint provider sse_kms_key_id key_file service_account_file
+server_side_encryption storage_class location account bucket_policy_only host user url"
+# dest_check NAME... -- "NAME RC" per NAME: kb_config_check's rc for an :s3
+# destination that sets NAME, as the last option and as the first.
+dest_check() {
+    # shellcheck disable=SC2016  # the child shell expands it
+    "$SH" -c '
+        source "$1" || exit 9
+        shift
+        for n in "$@"; do
+            for d in ":s3,env_auth,provider=AWS,${n}=example:bucket/x" ":s3,${n}=example,env_auth:bucket/x"; do
+                KB_ROLE=validator KB_NODE_NAME=example-validator-1 KB_DATA_DIR="" KB_MIN_RECIPIENTS=""
+                KB_LOCK_MODE="" KB_LOCK_DAYS="" KB_DESTINATION="$d"
+                kb_config_check
+                printf "%s %s\n" "$n" "$?"
+            done
+        done' _ "$RUNNER" "$@"
+}
+# shellcheck disable=SC2086  # one word per name
+n_names="$(printf '%s\n' $SECRET_NAMES | wc -l | tr -d ' ')"
+check "destination: the refused names are rclone's 98 marked, less 5, and account_key" 94 "$n_names"
+# shellcheck disable=SC2086
+dest_check $SECRET_NAMES > "$T/dest.rc"
+check "destination: two results per refused name" "$((n_names * 2))" "$(lines "$T/dest.rc")"
+while read -r n rc; do
+    check_rc "destination: ${n}= is refused" 1 "$rc"
+done < "$T/dest.rc"
+upper="$(printf '%s' "$SECRET_NAMES" | tr '[:lower:]' '[:upper:]')"
+# shellcheck disable=SC2086
+dest_check $upper > "$T/dest.rc"
+check "destination: the refused names in capitals: two results each" "$((n_names * 2))" "$(lines "$T/dest.rc")"
+check "destination: the refused names in capitals are refused" "" "$(grep -v ' 1$' "$T/dest.rc")"
+# shellcheck disable=SC2086
+dest_check $ALLOWED_NAMES > "$T/dest.rc"
+check "destination: two results per allowed name" 30 "$(lines "$T/dest.rc")"
+while read -r n rc; do
+    check_rc "destination: ${n}= is allowed" 0 "$rc"
+done < "$T/dest.rc"
+# The on-the-fly SFTP destination passes with host and user, not with a password.
+# shellcheck disable=SC2016  # the child shell expands it
+sftp_rc="$("$SH" -c '
+    source "$1" || exit 9
+    KB_ROLE=validator KB_NODE_NAME=example-validator-1 KB_DATA_DIR="" KB_MIN_RECIPIENTS=""
+    KB_LOCK_MODE="" KB_LOCK_DAYS=""
+    for KB_DESTINATION in ":sftp,host=h,user=u:/path" ":sftp,host=h,user=u,pass=x:/path"; do
+        kb_config_check
+        printf "%s " "$?"
+    done' _ "$RUNNER")"
+check "destination: :sftp with host and user passes, with pass= it is refused" "0 1 " "$sftp_rc"
+
 write_env S3_OBJECT_LOCK_MODE=GOVERNANCE
 run_refused "a lock mode without days" "S3_OBJECT_LOCK_RETAIN_DAYS"
 MINR=5 write_env

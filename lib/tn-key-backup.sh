@@ -111,8 +111,27 @@ KB_BECH32_RE='^[023456789acdefghjklmnpqrstuvwxyz]+$'
 KB_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
 KB_PATH_RE='^/[A-Za-z0-9._/-]*$'
 KB_DEST_RE='^[A-Za-z0-9:/._@+=,-]+$'
-# A connection-string option that holds a credential (lower-cased first).
-KB_DEST_SECRET_RE='(^|[,:])(access_key_id|secret_access_key|session_token|sas_url|key|account_key|pass|password|token|client_secret|service_account_credentials|connection_string|key_pem)='
+# A connection-string option that holds a credential or an account detail,
+# matched in the lower-cased destination: every option name that rclone 1.76.0
+# marks as a password or as sensitive (`rclone config providers`: IsPassword or
+# Sensitive). The pattern takes every name that ends in key, keys, token, pass,
+# password, passphrase, secret or credentials (a digit may follow), and
+# KB_DEST_SECRET_NAMES the marked names it misses. account (the Azure storage
+# account in the documented destination), sse_kms_key_id (a KMS key's id) and
+# host, user and url (named by the documented SFTP and WebDAV destinations) are
+# marked as sensitive, but they are identifiers, not credentials, so they stay
+# allowed.
+KB_DEST_SECRET_NAMES="access_grant|access_key_id|account_id|api_url|app_id|apple_id"
+KB_DEST_SECRET_NAMES+="|application_credential_id|application_credential_name|authorization"
+KB_DEST_SECRET_NAMES+="|base_folder_uuid|client_id|client_uid|cloud_name|compartment"
+KB_DEST_SECRET_NAMES+="|connection_string|cookies|deleted_id|device_id|domain|drive_id|email"
+KB_DEST_SECRET_NAMES+="|impersonate|impersonate_admin|key_pem|mnemonic|msi_client_id"
+KB_DEST_SECRET_NAMES+="|msi_mi_res_id|msi_object_id|namenode|namespace|plex_username"
+KB_DEST_SECRET_NAMES+="|project_number|root_folder_id|root_folder_slug|root_id|sas_url"
+KB_DEST_SECRET_NAMES+="|service_principal_name|session_id|spn|sse_customer_key_base64"
+KB_DEST_SECRET_NAMES+="|sse_customer_key_md5|team_drive|tenant|tenant_domain|tenant_id"
+KB_DEST_SECRET_NAMES+="|user_id|user_project|username|workspace_id|workstation"
+KB_DEST_SECRET_RE="(^|[,:])([a-z0-9_.]*(key|keys|token|pass|password|passphrase|secret|credentials)[0-9]*|${KB_DEST_SECRET_NAMES})="
 
 # What the functions leave for their caller.
 KB_ERR=""
@@ -209,7 +228,7 @@ kb_config_check() {
     lower="$(printf '%s' "$KB_DESTINATION" | tr '[:upper:]' '[:lower:]')"
     re="$KB_DEST_SECRET_RE"
     if [[ "$lower" =~ $re ]]; then
-        KB_ERR="DESTINATION carries a credential; keep a stored credential in ${KB_ETC_DIR}/rclone.conf (root 0600) and name its remote instead"
+        KB_ERR="DESTINATION carries a credential or an account detail (${BASH_REMATCH[2]}); keep it in ${KB_ETC_DIR}/rclone.conf (root 0600) and name its remote instead"
         return 1
     fi
     # rclone passes the --s3-object-lock-* flags to S3 only; any other backend
