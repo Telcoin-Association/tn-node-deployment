@@ -13,10 +13,15 @@
 # log while it runs and is printed whole when it exits, between a line
 # "== <file> (bash ...)" and a line "== <file>: exit <rc> (<seconds>s)", so the
 # lines of two files never mix. The summary at the end lists the files in the
-# order given. TN_TEST_SHARD=i/n runs only the i-th of n round-robin slices of
-# the ordered list (i counts from 1), for a job matrix.
+# order given, then the sums of the files' own summary lines. TN_TEST_SHARD=i/n
+# runs only the i-th of n round-robin slices of the ordered list (i counts from
+# 1), for a job matrix.
 #
-# Exit status: 0 when every file exits 0, 1 when any fails or no test file was
+# A file passes when it exits 0 and its output holds the line that finish in
+# lib.sh prints ("<n> checks, <f> failures, <s> skipped"); a file that exits 0
+# without it ran no check to the end and fails as "exit 0, no summary line".
+#
+# Exit status: 0 when every file passes, 1 when any fails or no test file was
 # found (or the shard holds none), 2 when a named file does not exist or
 # TN_TEST_JOBS or TN_TEST_SHARD is malformed. Under GitHub Actions
 # (GITHUB_ACTIONS=true) each failing file also gets an ::error:: line after
@@ -136,15 +141,27 @@ drop_lock() {
     rm "$lock"
 }
 
+# The summary line finish prints in lib.sh.
+sumre='^([0-9]+) checks, ([0-9]+) failures, ([0-9]+) skipped$'
+
 # run_one INDEX -- run ordered[INDEX] with its output in a log, record its exit
-# status, then print the log whole between its header and exit lines.
+# status ("0, no summary line" for an exit 0 without the summary line) and the
+# numbers of its last summary line, then print the log whole between its
+# header and exit lines.
 run_one() {
-    local i="$1" f name rc start
+    local i="$1" f name rc start line sum=""
     f="${ordered[$i]}"
     name="${f#"$dir"/}"
     start=$SECONDS
     "$sh" "$f" > "$logdir/$i.log" 2>&1 < /dev/null
     rc=$?
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ $line =~ $sumre ]]; then
+            sum="${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"
+        fi
+    done < "$logdir/$i.log"
+    [ "$rc" != 0 ] || [ -n "$sum" ] || rc="0, no summary line"
+    printf '%s\n' "$sum" > "$logdir/$i.sum"
     printf '%s\n' "$rc" > "$logdir/$i.rc"
     take_lock
     printf '\n== %s (bash %s)\n' "$name" "$BASH_VERSION"
@@ -209,6 +226,9 @@ annotate() {
 failed=0
 fail_ix=()
 fail_rc=()
+n_checks=0
+n_fails=0
+n_skips=0
 printf '\n'
 for f in "${files[@]}"; do
     i=0
@@ -229,7 +249,14 @@ for f in "${files[@]}"; do
         fail_ix+=("$i")
         fail_rc+=("$rc")
     fi
+    read -r c fl s 2>/dev/null < "$logdir/$i.sum" || c=""
+    if [ -n "$c" ]; then
+        n_checks=$((n_checks + c))
+        n_fails=$((n_fails + fl))
+        n_skips=$((n_skips + s))
+    fi
 done
+printf 'all files: %s checks, %s failures, %s skipped\n' "$n_checks" "$n_fails" "$n_skips"
 printf '%s test file(s), %s failed (bash %s)\n' "$total" "$failed" "$BASH_VERSION"
 
 # Under GitHub Actions (GITHUB_ACTIONS=true; the docker jobs pass it in) each

@@ -26,13 +26,15 @@ T="$TN_TEST_TMP"
 D="$T/t"
 mkdir -p "$D"
 
-# Each file prints five lines, 0.1 s apart, then exits with the given status.
+# Each file prints five lines, 0.1 s apart, then exits with the given status;
+# a file that exits 0 ends with the summary line of lib.sh's finish first.
 # big_test.sh carries a long comment so it sorts first by size.
 mk() {
     local name="$1" tag="$2" rc="$3" pad="${4:-}"
     {
         printf '#!/usr/bin/env bash\n%s\n' "$pad"
         printf 'for i in 1 2 3 4 5; do printf "%%s%%s\\n" "%s" "$i"; sleep 0.1; done\n' "$tag"
+        [ "$rc" != 0 ] || printf 'echo "5 checks, 0 failures, 0 skipped"\n'
         printf 'exit %s\n' "$rc"
     } > "$D/$name"
 }
@@ -40,7 +42,7 @@ mk a_test.sh a 0
 mk b_test.sh b 0 "# a little longer than a_test.sh"
 mk big_test.sh big 0 "# $(printf '%0400d' 0)"
 mk fail_test.sh f 3
-printf '#!/usr/bin/env bash\nread -r line; printf "read rc=%%s\\n" "$?"\n' > "$D/stdin_test.sh"
+printf '#!/usr/bin/env bash\nread -r line; printf "read rc=%%s\\n" "$?"\necho "0 checks, 0 failures, 0 skipped"\n' > "$D/stdin_test.sh"
 
 # block FILE TEXT -- the lines TEXT holds between FILE's header and exit lines.
 block() {
@@ -69,8 +71,8 @@ rc=0
 OUT="$(TN_TEST_JOBS=2 "$BASH" "$RUN" "$D/a_test.sh" "$D/b_test.sh" 2>&1)" || rc=$?
 check_rc "two passing files: rc 0" 0 "$rc"
 check_has "two passing files: start line" "run.sh: 2 test file(s), 2 at a time (bash $BASH_VERSION)" "$OUT"
-check "two passing files: a's lines form one block" "a1 a2 a3 a4 a5" "$(block "$D/a_test.sh" "$OUT")"
-check "two passing files: b's lines form one block" "b1 b2 b3 b4 b5" "$(block "$D/b_test.sh" "$OUT")"
+check "two passing files: a's lines form one block" "a1 a2 a3 a4 a5 5 checks, 0 failures, 0 skipped" "$(block "$D/a_test.sh" "$OUT")"
+check "two passing files: b's lines form one block" "b1 b2 b3 b4 b5 5 checks, 0 failures, 0 skipped" "$(block "$D/b_test.sh" "$OUT")"
 check "two passing files: a's exit line" 1 "$(has_prefix "== $D/a_test.sh: exit 0 (" "$OUT")"
 check "two passing files: b's exit line" 1 "$(has_prefix "== $D/b_test.sh: exit 0 (" "$OUT")"
 check_has "two passing files: summary line a" "$(printf '%-36s exit 0' "$D/a_test.sh")" "$OUT"
@@ -84,6 +86,24 @@ check_rc "failing file: rc 1" 1 "$rc"
 check "failing file: its exit line" 1 "$(has_prefix "== $D/fail_test.sh: exit 3 (" "$OUT")"
 check_has "failing file: summary line" "$(printf '%-36s exit 3' "$D/fail_test.sh")" "$OUT"
 check_has "failing file: final line" "2 test file(s), 1 failed (bash $BASH_VERSION)" "$OUT"
+
+# --- a file that exits 0 without its summary line, and the sums ---------------
+printf '#!/usr/bin/env bash\necho "nothing checked"\nexit 0\n' > "$D/silent_test.sh"
+printf '#!/usr/bin/env bash\nprintf "\\n3 checks, 1 failures, 2 skipped\\n"\nexit 1\n' > "$D/three_test.sh"
+rc=0
+OUT="$(TN_TEST_JOBS=2 "$BASH" "$RUN" "$D/a_test.sh" "$D/silent_test.sh" "$D/three_test.sh" 2>&1)" || rc=$?
+check_rc "silent file: rc 1" 1 "$rc"
+check "silent file: its exit line says so" 1 "$(has_prefix "== $D/silent_test.sh: exit 0, no summary line (" "$OUT")"
+check_has "silent file: named in the summary" "$(printf '%-36s exit 0, no summary line' "$D/silent_test.sh")" "$OUT"
+check "silent file: the sums of the summary lines, then the final line" \
+    "all files: 8 checks, 1 failures, 2 skipped
+3 test file(s), 2 failed (bash $BASH_VERSION)" "$(printf '%s\n' "$OUT" | sed -n '/^all files: /,$p')"
+rc=0
+OUT="$(GITHUB_ACTIONS=true TN_TEST_JOBS=1 "$BASH" "$RUN" "$D/silent_test.sh" 2>&1)" || rc=$?
+check "silent file: its ::error:: line" \
+    "1|::error title=fixture test failed::$D/silent_test.sh: exit 0, no summary line%0Ano FAIL line; the last line: nothing checked" \
+    "$rc|$(printf '%s\n' "$OUT" | grep '^::error')"
+rm -f "$D/silent_test.sh" "$D/three_test.sh"
 
 # --- ::error:: lines under GitHub Actions ---------------------------------------
 cat > "$D/fails_test.sh" <<'EOF'
@@ -203,7 +223,7 @@ exit 0
 EOF
 chmod 0755 "$T/bin/mkdir"
 for k in 1 2 3 4 5 6 7 8; do
-    printf '#!/usr/bin/env bash\necho q%s\n' "$k" > "$D/q${k}_test.sh"
+    printf '#!/usr/bin/env bash\necho q%s\necho "1 checks, 0 failures, 0 skipped"\n' "$k" > "$D/q${k}_test.sh"
 done
 want="$(printf '%s\n' "$D"/q*_test.sh | sort)"
 real_mkdir="$(type -P mkdir)"
