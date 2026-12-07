@@ -14,9 +14,9 @@
 #
 # run reads /etc/telcoin/backup/backup.env (KEY=value lines, read key by key and
 # never sourced) and /etc/telcoin/backup/recipients, then:
-#   1. hashes the role's files, the recipients and the destination; when the hash
-#      equals the one of the last successful upload it records an unchanged check
-#      and exits 0;
+#   1. hashes the role's files, the recipients, the destination and the Object
+#      Lock settings; when the hash equals the one of the last successful upload
+#      it records an unchanged check and exits 0;
 #   2. refuses (exit 1, nothing uploaded) on fewer recipients than
 #      MIN_RECIPIENTS, a recipient that is not a native age key (post-quantum
 #      age1pq1 or X25519 age1), a list that mixes the two kinds, or a refusal
@@ -47,7 +47,8 @@
 # missing.
 #
 # The tools: age and rclone from /usr/local/lib/telcoin/backup/bin (the pinned
-# copies setup-backup.sh installs), else from PATH.
+# copies setup-backup.sh installs). run fails (exit 2) when either is missing;
+# pack falls back to age on PATH.
 #
 # State: STATE_DIRECTORY (systemd sets it; default /var/lib/telcoin-key-backup):
 #   uploaded   the inputs hash of the last successful upload (0600)

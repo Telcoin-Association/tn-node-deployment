@@ -24,7 +24,9 @@
 # 2, keeps the last good upload in the status file and is retried next run; a
 # refusal and every bad backup.env (unknown key, a destination that starts with
 # "-" or carries a credential, lock mode without days) exit 1 and upload nothing;
-# the pinned binaries are preferred over PATH; the scratch dir is removed.
+# a change to the lock settings alone uploads again; run uses only the pinned
+# binaries and exits 2 without them, even when nothing changed; the scratch dir
+# is removed.
 #
 # age and rclone never run for real: stand-ins first on PATH log their argv to
 # $T/age.argv and $T/rclone.argv. The age stand-in keeps the plaintext it was
