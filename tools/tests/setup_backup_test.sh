@@ -634,13 +634,41 @@ case "$(tail -n1 "$T/rclone.argv")" in
     *) check "object lock: the flags" "*--s3-object-lock-mode|GOVERNANCE|...|30d|*" "$(tail -n1 "$T/rclone.argv")" ;;
 esac
 
+SVC="$R/etc/systemd/system/telcoin-key-backup.service"
+check "local path: an S3 destination opens no path for writing" "" "$(grep '^ReadWritePaths' "$SVC")"
+: > "$T/calls"
 DEST="/mnt/backups/example-validator-1" enable --yes
 check_rc "server room: a local path is allowed" 0 "$?"
 says "server room: enable warns" "can be read and deleted"
+check "local path: enable makes the missing directory, root 0700" "dir /mnt/backups/example-validator-1 0700" \
+    "$(grep '^dir /mnt/' "$T/calls")"
+check "local path: the directory is 0700" 700 "$(stat -c %a "$R/mnt/backups/example-validator-1" 2>/dev/null)"
+check "local path: the service may write there, and nowhere else" "ReadWritePaths=-/mnt/backups/example-validator-1" \
+    "$(grep '^ReadWritePaths' "$SVC")"
 sb status
 says "server room: status warns" "can be read and deleted"
+: > "$T/calls"
+DEST=":local:/mnt/backups/example-validator-2/" enable --yes
+check_rc "local path: a :local: path is allowed" 0 "$?"
+check "local path: :local: makes the directory" "dir /mnt/backups/example-validator-2 0700" "$(grep '^dir /mnt/' "$T/calls")"
+check "local path: :local: opens the directory for writing" "ReadWritePaths=-/mnt/backups/example-validator-2" \
+    "$(grep '^ReadWritePaths' "$SVC")"
+# A directory the service cannot see, or one that is not a plain absolute path,
+# is refused before anything changes.
+for c in "/tmp/backups|PrivateTmp=yes" "/var/tmp|PrivateTmp=yes" "//tmp//backups/|PrivateTmp=yes" ":local:/tmp/backups|PrivateTmp=yes" \
+    ":local,nounc=true:/var/tmp/backups|PrivateTmp=yes" "/home/backup/keys|ProtectHome=yes" \
+    "/root/backups|ProtectHome=yes" "/run/user/0/backups|ProtectHome=yes" "/home|ProtectHome=yes" \
+    "/mnt/../tmp/backups|absolute path" ":local:backups|absolute path" "/mnt/./backups|absolute path" \
+    "/|whole file system"; do
+    : > "$T/calls"
+    DEST="${c%%|*}" enable --yes
+    check_rc "local path: ${c%%|*} is refused" 1 "$?"
+    says "local path: ${c%%|*}: says why" "${c#*|}"
+    check "local path: ${c%%|*}: changes nothing" 0 "$(changes)"
+done
 DEST=":sftp,host=backup.example.invalid,user=backup:/srv/backups/example-validator-1" enable --yes
 says "server room: sftp warns" "can be read and deleted"
+check "local path: a remote opens no path for writing" "" "$(grep '^ReadWritePaths' "$SVC")"
 
 # --- enable checks the destination against the environment (a warning, never a choice) ----
 

@@ -122,6 +122,21 @@ bk_server_room() {
     ' "$conf" 2>/dev/null
 }
 
+# bk_local_dir DEST -- print the directory of a local destination (an absolute
+# path or a :local: path) with repeated and trailing slashes removed; rc 1 when
+# DEST is not one. A named remote of type local is not seen here.
+bk_local_dir() {
+    local d
+    case "$1" in
+        /*) d="$1" ;;
+        :local:* | :local,*) d="${1#:local}"; d="${d#*:}" ;;
+        *) return 1 ;;
+    esac
+    d="$(printf '%s' "$d" | tr -s /)"
+    while [[ "$d" == */ && "$d" != / ]]; do d="${d%/}"; done
+    printf '%s\n' "$d"
+}
+
 BK_SERVER_ROOM_WARNING="this destination (a local path or a file server) can be read and deleted from this host, so whoever takes over the host can remove its backups. Prefer an S3-compatible store with Object Lock and a write-only key (docs/key-backup.md)."
 
 # --- environment detection (setup-backup.sh detect and enable only) -----------
@@ -343,14 +358,29 @@ bk_dest_mismatch() {
 
 # bk_precheck RECIPIENTS_FILE -- check everything enable needs before it changes
 # anything: the KB_* settings the caller set (kb_config_check), the recipient
-# list (kb_recipients_read), the role's files (kb_role_check), the CPU (bk_arch)
-# and that no other role is enabled here. rc 0, or 1 with BK_ERR.
+# list (kb_recipients_read), the role's files (kb_role_check), a local
+# destination the service can write, the CPU (bk_arch) and that no other role is
+# enabled here. rc 0, or 1 with BK_ERR.
 bk_precheck() {
-    local have
+    local have dir
     BK_ERR=""
     if ! kb_config_check || ! kb_recipients_read "$1" "$KB_MIN_RECIPIENTS" || ! kb_role_check; then
         BK_ERR="$KB_ERR"
         return 1
+    fi
+    # The service sees /tmp and /var/tmp as its own empty directories, removed
+    # after each run (PrivateTmp=yes), and /home, /root and /run/user not at all
+    # (ProtectHome=yes); it may write only the directory of a local destination.
+    if dir="$(bk_local_dir "$KB_DESTINATION")"; then
+        case "$dir" in
+            /) BK_ERR="DESTINATION / would let the backup service write to the whole file system; use a directory such as /mnt/backups/${KB_NODE_NAME}" ;;
+            */./* | */. | */../* | */..) BK_ERR="a local DESTINATION must be an absolute path without . or .. parts: ${dir}" ;;
+            /tmp | /tmp/* | /var/tmp | /var/tmp/*) BK_ERR="DESTINATION ${dir} is under /tmp or /var/tmp, which the backup service sees as its own empty directory, removed after each run (PrivateTmp=yes); use a directory such as /mnt/backups/${KB_NODE_NAME}" ;;
+            /home | /home/* | /root | /root/* | /run/user | /run/user/*) BK_ERR="DESTINATION ${dir} is under /home, /root or /run/user, which the backup service cannot see (ProtectHome=yes); use a directory such as /mnt/backups/${KB_NODE_NAME}" ;;
+            /*) ;;
+            *) BK_ERR="a local DESTINATION must be an absolute path without . or .. parts: ${dir:-(empty)}" ;;
+        esac
+        [[ -z "$BK_ERR" ]] || return 1
     fi
     bk_arch || return 1
     have="$(_bk_env_value ROLE)"
@@ -534,9 +564,12 @@ bk_recipients_text() {
 
 # bk_service_text -- telcoin-key-backup.service: a oneshot as root (node-keys/
 # belongs to the service user, 0700) that can read every file and write only its
-# own state dir and /tmp, cannot see the BLS passphrase or the TPM, and keeps
-# only the capability to read and search.
+# own state dir, /tmp and the directory of a local destination, cannot see the
+# BLS passphrase or the TPM, and keeps only the capability to read and search.
+# The - lets a run start when that directory is gone (an unmounted share), so
+# the run fails and status says so.
 bk_service_text() {
+    local dir
     printf '%s\n' \
         '[Unit]' \
         'Description=Telcoin encrypted key backup' \
@@ -574,6 +607,9 @@ bk_service_text() {
         'LockPersonality=yes' \
         'SystemCallArchitectures=native' \
         'LimitCORE=0'
+    if dir="$(bk_local_dir "$KB_DESTINATION")"; then
+        printf '%s\n' "ReadWritePaths=-${dir}"
+    fi
 }
 
 # bk_path_text -- telcoin-key-backup.path: start the service when the role's
@@ -620,10 +656,15 @@ bk_status_line() {
 # bk_precheck). rc 0; 2 a step failed (BK_ERR says what is left); 3 installed,
 # but the first backup run failed.
 bk_apply() {
-    local path_had=0 path_wrote=0 sysd result
+    local path_had=0 path_wrote=0 sysd result dir
     BK_ERR=""
     sysd="$(bk_p /etc/systemd/system)"
     print_step "Installing encrypted key backups (${KB_ROLE}, ${KB_NODE_NAME})"
+    # The service cannot make a local destination's directory (ProtectSystem=strict).
+    if dir="$(bk_local_dir "$KB_DESTINATION")" && ! _bk_dir "$dir" 0700; then
+        BK_ERR="the destination directory ${dir} could not be made; nothing else was changed"
+        return 2
+    fi
     if ! _bk_dir /etc/telcoin 0755 || ! _bk_dir "$KB_ETC_DIR" 0755 always \
         || ! _bk_dir /usr/local/lib/telcoin 0755 || ! _bk_dir "$BK_LIB_DIR" 0755 always \
         || ! _bk_dir "$KB_BIN_DIR" 0755 always || ! _bk_dir /usr/local/libexec/telcoin 0755; then
