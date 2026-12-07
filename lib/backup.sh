@@ -73,6 +73,7 @@ BK_TIMER="telcoin-key-backup.timer"
 # Results for the caller.
 BK_ERR=""
 BK_ARCH=""
+BK_RECIPIENTS_FILE=""
 
 bk_p() { printf '%s\n' "${TN_ROOT_PREFIX:-}$1"; }
 
@@ -360,7 +361,7 @@ bk_dest_mismatch() {
 # anything: the KB_* settings the caller set (kb_config_check), the recipient
 # list (kb_recipients_read), the role's files (kb_role_check), a local
 # destination the service can write, the CPU (bk_arch) and that no other role is
-# enabled here. rc 0, or 1 with BK_ERR.
+# enabled here. rc 0 (BK_RECIPIENTS_FILE names the file read), or 1 with BK_ERR.
 bk_precheck() {
     local have dir
     BK_ERR=""
@@ -368,6 +369,7 @@ bk_precheck() {
         BK_ERR="$KB_ERR"
         return 1
     fi
+    BK_RECIPIENTS_FILE="$1"
     # The service sees /tmp and /var/tmp as its own empty directories, removed
     # after each run (PrivateTmp=yes), and /home, /root and /run/user not at all
     # (ProtectHome=yes); it may write only the directory of a local destination.
@@ -527,6 +529,29 @@ sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "${work
     return 0
 }
 
+# bk_recipients_check -- encrypt nothing to each recipient in KB_RECIPIENTS with
+# the installed age, which also checks what kb_recipients_read cannot (the
+# bech32 checksum). rc 0; 1 with BK_ERR naming the first line of
+# BK_RECIPIENTS_FILE that age refuses.
+bk_recipients_check() {
+    local age k n line
+    age="$(bk_p "$KB_BIN_DIR")/age"
+    for k in "${KB_RECIPIENTS[@]}"; do
+        "$age" -e -r "$k" -o /dev/null < /dev/null 2>/dev/null && continue
+        n=0
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            n=$((n + 1))
+            line="${line%$'\r'}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [[ "$line" == "$k" ]] && break
+        done < "$BK_RECIPIENTS_FILE"
+        BK_ERR="line ${n} of ${BK_RECIPIENTS_FILE} is a recipient that age refuses (${k:0:20}...): check it for a typo; the recipients, backup.env and the units were not changed"
+        return 1
+    done
+    return 0
+}
+
 # bk_install_runner -- check lib/tn-key-backup.sh with bash -n and install it as
 # BK_RUNNER, root 0755, unless the installed copy is the same. rc 0; 2 with BK_ERR.
 bk_install_runner() {
@@ -653,8 +678,9 @@ bk_status_line() {
 }
 
 # bk_apply -- install and start everything for the KB_* settings (after
-# bk_precheck). rc 0; 2 a step failed (BK_ERR says what is left); 3 installed,
-# but the first backup run failed.
+# bk_precheck). rc 0; 1 age refuses a recipient (only age and rclone may have
+# been installed); 2 a step failed (BK_ERR says what is left); 3 installed, but
+# the first backup run failed.
 bk_apply() {
     local path_had=0 path_wrote=0 sysd result dir
     BK_ERR=""
@@ -672,6 +698,7 @@ bk_apply() {
         return 2
     fi
     bk_deps_install || return 2
+    bk_recipients_check || return 1
     bk_install_runner || return 2
     if ! _bk_write "$(bk_p "$KB_ETC_DIR")/recipients" 0644 "$(bk_recipients_text)" \
         || ! _bk_write "$(bk_p "$KB_ETC_DIR")/backup.env" 0644 "$(bk_env_text)"; then

@@ -106,7 +106,12 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --version) echo v1.4.0; exit 0 ;;
         -o) out="$2"; line="$line -o OUT"; shift 2; continue ;;
-        -r) n=$((n + 1)); line="$line -r $2"; shift 2; continue ;;
+        -r)
+            if [ -n "${SBT_AGE_REFUSE:-}" ] && [ "$2" = "$SBT_AGE_REFUSE" ]; then
+                echo "age: error: malformed recipient \"$2\": invalid checksum" >&2
+                exit 1
+            fi
+            n=$((n + 1)); line="$line -r $2"; shift 2; continue ;;
         *) line="$line $1" ;;
     esac
     shift
@@ -540,6 +545,26 @@ check "enable: the first run uploaded the archive and its .sha256" "2" "$(find "
 check "enable: age got the three recipients" "age -e -r $K1 -r $K2 -r $K3 -o OUT" "$(tail -n1 "$T/age.argv")"
 check "enable: takes and releases the lock, refreshes the baseline" "$(printf '%s\n' lock baseline release)" \
     "$(grep -E '^(lock|release|baseline)' "$T/calls")"
+
+# A recipient in the right format that age refuses (a typo in its checksum)
+# stops enable on a new host before the runner, the recipients, backup.env or a
+# unit is written.
+KT="age1${Q57}y"
+printf '%s\n' "# key holders (fake keys)" "$K1" "" "  $KT" "$K2" > "$T/rcp-typo"
+F="$T/fresh"
+mkdir -p "$F/etc/systemd/system"
+: > "$T/systemctl.log"
+TN_ROOT_PREFIX="$F" SBT_AGE_REFUSE="$KT" enable --recipients-file "$T/rcp-typo" --yes
+check_rc "a recipient age refuses: exits 1" 1 "$?"
+says "a recipient age refuses: names the line and the start of the key" "line 4 of $T/rcp-typo is a recipient that age refuses (${KT:0:20}"
+left=""
+for f in usr/local/libexec/telcoin/tn-key-backup etc/telcoin/backup/recipients etc/telcoin/backup/backup.env \
+    etc/systemd/system/telcoin-key-backup.service etc/systemd/system/telcoin-key-backup.path \
+    etc/systemd/system/telcoin-key-backup.timer; do
+    if [[ -e "$F/$f" ]]; then left="$left $f"; fi
+done
+check "a recipient age refuses: writes no runner, recipients, backup.env or unit" "" "$left"
+check "a recipient age refuses: enables and starts nothing" "" "$(cat "$T/systemctl.log")"
 
 # --- idempotent re-enable -----------------------------------------------------------------
 
