@@ -31,8 +31,9 @@
 #                                        # destination template and the docs
 #   sudo bash setup-backup.sh disable [--yes]
 #
-#   --recipients-file   one age X25519 public key (age1...) per line; "#" lines
-#                       are comments. At least --min-recipients (default 2).
+#   --recipients-file   one age public key per line, all post-quantum
+#                       (age1pq1...) or all X25519 (age1...); "#" lines are
+#                       comments. At least --min-recipients (default 2).
 #                       Plugin and ssh recipients are not supported.
 #   --destination       an rclone path; the archive goes to <destination>/<file>.
 #                       AWS: :s3,env_auth,provider=AWS,region=REGION:BUCKET/NODE
@@ -76,7 +77,7 @@ source "${SCRIPT_DIR}/lib/common.sh"
 # shellcheck source=lib/backup.sh
 source "${SCRIPT_DIR}/lib/backup.sh"
 
-readonly SCRIPT_VERSION="1.0.0"
+readonly SCRIPT_VERSION="1.0.1"
 
 sb_usage() {
     printf '%s\n' \

@@ -18,13 +18,14 @@
 #      equals the one of the last successful upload it records an unchanged check
 #      and exits 0;
 #   2. refuses (exit 1, nothing uploaded) on fewer recipients than
-#      MIN_RECIPIENTS, a recipient that is not a native X25519 age1 key, or a
-#      refusal of the role (below);
+#      MIN_RECIPIENTS, a recipient that is not a native age key (post-quantum
+#      age1pq1 or X25519 age1), a list that mixes the two kinds, or a refusal
+#      of the role (below);
 #   3. streams the role's files through tar, gzip and age (one -r per recipient)
 #      into a private temp dir: <node>-<role>-<UTC time>-<random>.tar.gz.age and
 #      its .sha256. The plaintext never touches the disk;
-#   4. checks the age header (the magic line, one X25519 stanza per recipient
-#      and nothing else, the MAC line) and the checksum;
+#   4. checks the age header (the magic line, one stanza of the recipients' kind
+#      per recipient and nothing else, the MAC line) and the checksum;
 #   5. uploads the archive, then the .sha256, with rclone copyto to
 #      DESTINATION/<file>, with flags that need no read, list or head permission
 #      (KB_RCLONE_WRITE_ONLY) and, when S3_OBJECT_LOCK_MODE is set, the Object
@@ -73,7 +74,7 @@
 
 # Version (tracked by update-scripts.sh). Plain, not readonly, so a second
 # source of this file cannot trip on a readonly redefinition.
-KEY_BACKUP_VERSION="1.0.0"
+KEY_BACKUP_VERSION="1.1.0"
 
 KB_ETC_DIR="/etc/telcoin/backup"
 KB_BIN_DIR="/usr/local/lib/telcoin/backup/bin"
@@ -89,9 +90,16 @@ KB_ENV_KEYS="ROLE NODE_NAME DATA_DIR DESTINATION MIN_RECIPIENTS S3_OBJECT_LOCK_M
 # back. A flag for another backend is ignored.
 KB_RCLONE_WRITE_ONLY=(--no-check-dest --s3-no-check-bucket --s3-no-head --gcs-no-check-bucket --azureblob-no-check-container)
 
-# A native X25519 recipient: "age1" and 58 bech32 characters. Plugin
-# (age1<plugin>1...), post-quantum (age1pq1...) and ssh recipients do not match.
+# A native age recipient: X25519 ("age1" and 58 bech32 characters, stanza
+# X25519) or post-quantum hybrid ML-KEM-768 + X25519 ("age1pq1" and 1952,
+# stanza mlkem768x25519), which age-keygen makes by default in age 1.4. The
+# post-quantum length is checked apart from the alphabet: some regex engines
+# cap a {n} count at 255. Plugin (age1<plugin>1...) and ssh recipients do not
+# match.
 KB_RECIPIENT_RE='^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$'
+KB_RECIPIENT_PQ_PREFIX="age1pq1"
+KB_RECIPIENT_PQ_LEN=1959
+KB_BECH32_RE='^[023456789acdefghjklmnpqrstuvwxyz]+$'
 KB_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
 KB_PATH_RE='^/[A-Za-z0-9._/-]*$'
 KB_DEST_RE='^[A-Za-z0-9:/._@+=,-]+$'
@@ -109,6 +117,7 @@ KB_LOCK_MODE=""
 KB_LOCK_DAYS=""
 KB_RECIPIENTS=()
 KB_NRECIPIENTS=0
+KB_RECIPIENT_KIND=""
 KB_TAR_BASE=""
 KB_TAR_MEMBERS=()
 KB_ARCHIVE=""
@@ -247,15 +256,18 @@ kb_env_read() {
     kb_config_check
 }
 
-# kb_recipients_read FILE MIN -- KB_RECIPIENTS and KB_NRECIPIENTS from FILE: one
-# native X25519 age1 key per line; blank lines, "#" lines and the spaces around
-# a key are ignored. Refused (rc 1, KB_ERR): FILE missing, a symlink or
-# unreadable, a line that is not such a key, a duplicate, fewer than MIN keys.
+# kb_recipients_read FILE MIN -- KB_RECIPIENTS, KB_NRECIPIENTS and
+# KB_RECIPIENT_KIND (the age stanza type: X25519 or mlkem768x25519) from FILE:
+# one native age key per line; blank lines, "#" lines and the spaces around a
+# key are ignored. Refused (rc 1, KB_ERR): FILE missing, a symlink or
+# unreadable, a line that is not such a key, post-quantum and X25519 keys in one
+# file (age refuses to encrypt to both), a duplicate, fewer than MIN keys.
 kb_recipients_read() {
-    local f="$1" min="$2" line n=0 seen=" " re="$KB_RECIPIENT_RE"
+    local f="$1" min="$2" line n=0 seen=" " re="$KB_RECIPIENT_RE" b32="$KB_BECH32_RE" kind
     KB_ERR=""
     KB_RECIPIENTS=()
     KB_NRECIPIENTS=0
+    KB_RECIPIENT_KIND=""
     if [[ ! -f "$f" || -L "$f" || ! -r "$f" ]]; then
         KB_ERR="the recipients file ${f} is missing, a symlink or unreadable"
         return 1
@@ -268,10 +280,20 @@ kb_recipients_read() {
         if [[ -z "$line" || "$line" == \#* ]]; then
             continue
         fi
-        if [[ ! "$line" =~ $re ]]; then
-            KB_ERR="line ${n} of ${f} is not a native X25519 age recipient (age1 and 58 characters); plugin, post-quantum and ssh recipients are not supported"
+        if [[ "$line" =~ $re ]]; then
+            kind="X25519"
+        elif [[ "$line" == "$KB_RECIPIENT_PQ_PREFIX"* && ${#line} -eq $KB_RECIPIENT_PQ_LEN \
+            && "${line#"$KB_RECIPIENT_PQ_PREFIX"}" =~ $b32 ]]; then
+            kind="mlkem768x25519"
+        else
+            KB_ERR="line ${n} of ${f} is not a native age recipient (age1pq1 and 1952 characters, or age1 and 58); plugin and ssh recipients are not supported"
             return 1
         fi
+        if [[ -n "$KB_RECIPIENT_KIND" && "$kind" != "$KB_RECIPIENT_KIND" ]]; then
+            KB_ERR="line ${n} of ${f} mixes post-quantum (age1pq1...) and X25519 (age1...) recipients; age refuses to encrypt to both, so use one kind"
+            return 1
+        fi
+        KB_RECIPIENT_KIND="$kind"
         case "$seen" in
             *" ${line} "*) KB_ERR="line ${n} of ${f} is a duplicate recipient"; return 1 ;;
         esac
@@ -371,15 +393,17 @@ kb_inputs_hash() {
     } | kb_sha256
 }
 
-# kb_verify_header FILE N -- rc 0 when FILE starts with an age v1 header holding
-# exactly N X25519 stanzas, no other stanza, and the MAC line.
+# kb_verify_header FILE N [KIND] -- rc 0 when FILE starts with an age v1 header
+# holding exactly N stanzas of KIND (KB_RECIPIENT_KIND: X25519, the default, or
+# mlkem768x25519), no other stanza, and the MAC line. The first 64 KiB hold the
+# header of KB_MAX_RECIPIENTS post-quantum stanzas (about 1.6 KB each).
 kb_verify_header() {
-    LC_ALL=C awk -v want="$2" '
+    LC_ALL=C awk -v want="$2" -v kind="${3:-X25519}" '
         NR == 1 { if ($0 != "age-encryption.org/v1") { exit } ; magic = 1; next }
-        /^-> / { if ($2 == "X25519" && NF == 3) x++; else other++; next }
+        /^-> / { if ($2 == kind && NF == 3) x++; else other++; next }
         /^---/ { mac = ($1 == "---" && NF == 2); exit }
         END { exit (magic && mac && !other && x == want) ? 0 : 1 }
-    ' < <(head -c 8192 "$1" 2>/dev/null)
+    ' < <(head -c 65536 "$1" 2>/dev/null)
 }
 
 # kb_pack OUTDIR AGE -- tar, gzip and encrypt the role's files to every
@@ -408,9 +432,9 @@ kb_pack() {
         KB_ERR="tar or age failed; nothing was uploaded"
         return 2
     fi
-    if ! kb_verify_header "$file" "$KB_NRECIPIENTS"; then
+    if ! kb_verify_header "$file" "$KB_NRECIPIENTS" "$KB_RECIPIENT_KIND"; then
         rm -f -- "$file"
-        KB_ERR="the archive's age header is not one X25519 stanza per recipient and a MAC; nothing was uploaded"
+        KB_ERR="the archive's age header is not one ${KB_RECIPIENT_KIND:-X25519} stanza per recipient and a MAC; nothing was uploaded"
         return 2
     fi
     h="$(kb_sha256 < "$file")" || h=""

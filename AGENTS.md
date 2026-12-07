@@ -788,14 +788,16 @@ The runner encrypts the role's keys on the host with age and uploads the ciphert
 The operator guide is `docs/key-backup.md`.
 
 - No default recipients. No code path, fixture or doc example ships a real age recipient; the
-  archive goes only to the X25519 recipients in the operator's file, at least `--min-recipients`
+  archive goes only to the native age recipients in the operator's file (all post-quantum
+  `age1pq1...` or all X25519 `age1...`: age refuses to mix them), at least `--min-recipients`
   of them. Nobody outside the operator's key holders, the Telcoin Association included, may be
   able to decrypt an archive.
 - The BLS passphrase never enters an archive or the unit: `UnsetEnvironment=TN_BLS_PASSPHRASE`
   and `InaccessiblePaths=` on the passphrase files stay in the unit.
 - A run refuses a cleartext `node-keys/bls.key`, a missing `bls.kw`, and anything in `node-keys/`
   that is not a regular file or directory, and a refused run uploads nothing. Before an upload it
-  checks the archive's age header: exactly one X25519 stanza per recipient.
+  checks the archive's age header: exactly one stanza per recipient, of the recipients' kind
+  (`mlkem768x25519` or `X25519`).
 - Uploads are write-only: `rclone copyto` with `--no-check-dest`, `--s3-no-check-bucket`,
   `--s3-no-head`, `--gcs-no-check-bucket` and `--azureblob-no-check-container`. Never add a step
   that lists or reads the destination; deployments give the host an identity that may only add
