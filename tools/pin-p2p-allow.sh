@@ -257,8 +257,16 @@ case "$TN_P2P_ALLOW_BASE_URL" in
 esac
 PPA_SLUG="${TN_P2P_ALLOW_BASE_URL#https://github.com/}"
 PPA_SLUG="${PPA_SLUG%/releases/download}"
-if [ "$opt_run" -eq 1 ] && [ "${PPA_RUN_URL%%\?*}" != "https://github.com/${PPA_SLUG}/actions/runs/${PPA_RUN_ID}" ]; then
-    cannot "--run-url must name an Actions run in ${PPA_SLUG}"
+if [ "$opt_run" -eq 1 ]; then
+    # The run's page, or the page of one of its attempts or jobs as a browser
+    # shows it; gh reads the run, its latest attempt, either way.
+    ppa_run_page="https://github.com/${PPA_SLUG}/actions/runs/${PPA_RUN_ID}"
+    ppa_run_given="${PPA_RUN_URL%%\?*}"
+    ppa_run_rest_re='^(/(attempts|job)/[0-9]+)?$'
+    if [ "${ppa_run_given:0:${#ppa_run_page}}" != "$ppa_run_page" ] \
+        || [[ ! "${ppa_run_given:${#ppa_run_page}}" =~ $ppa_run_rest_re ]]; then
+        cannot "--run-url must name an Actions run in ${PPA_SLUG}"
+    fi
 fi
 
 if [ "$opt_dir" -eq 0 ] && [ "$opt_base" -eq 0 ]; then

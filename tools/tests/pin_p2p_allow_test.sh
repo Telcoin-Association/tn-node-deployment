@@ -392,6 +392,19 @@ expect "gh: the release workflow is required" 1 "did not run release.yaml"
 unset GH_RUN_META
 run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "https://github.com/other/repo/actions/runs/42"
 expect "gh: an unrelated run URL is refused" 2 "--run-url must name an Actions run in ${SLUG}"
+run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "https://github.com/other/repo/actions/runs/42/job/4242"
+expect "gh: a job of an unrelated run is refused" 2 "--run-url must name an Actions run in ${SLUG}"
+run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "${RUN_URL}/usage"
+expect "gh: another page of the run is refused" 2 "--run-url must name an Actions run in ${SLUG}"
+run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "${RUN_URL}/attempts/2"
+expect "gh: the URL of an attempt names its run" 0 "verify-release green"
+check "gh: an attempt's URL asks gh for the run" "release view ${TAG}
+run view 42
+api repos/${SLUG}/actions/runs/42 --jq" "$(gh_calls)"
+common "$C" "$OLD_TAG" "$OLD_SUM"
+run "$TAG" --common "$C" --release-dir "$T/rel" --run-url "${RUN_URL}/job/4242?pr=7"
+expect "gh: the URL of a job names its run" 0 "verify-release green"
+common "$C" "$OLD_TAG" "$OLD_SUM"
 
 export GH_RUN_META=".github/workflows/release.yaml workflow_dispatch main"
 export GH_VERIFY_LOG=""
