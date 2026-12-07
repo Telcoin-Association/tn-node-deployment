@@ -11,7 +11,10 @@
 # TN_P2P_ALLOW_VERSION names the tag and TN_P2P_ALLOW_TARBALL_SHA256 the sha256
 # of its x86_64-unknown-linux-musl tarball, from the release's signed
 # SHA256SUMS. The pin moves only in a chore commit of a scripts release. This
-# tool moves it the way a host checks it, in this order:
+# tool moves it after it has checked the release files the way a host checks
+# them before an install, with the same functions of lib/common.sh. It does
+# not run the binary: the --version check a host makes as the build account,
+# and the install itself, happen on the host only. In this order:
 #   1. gh: release TAG of Telcoin-Association/tn-p2p-allow-sync is published
 #      (not a draft), and its release workflow run (the run of the "release"
 #      event for TAG) completed with conclusion success and a green
@@ -25,11 +28,16 @@
 #   3. SHA256SUMS must have the shape the installer takes, one tarball line
 #      and nothing else (_tn_release_sums_shape), and that tarball must be
 #      the x86_64 one.
-#   4. The two readonly lines of lib/common.sh are rewritten with TAG and the
+#   4. That tarball is downloaded the same way, within the limits a host sets
+#      on it (64 MiB, 600 s), and must have the sha256 of its line and hold
+#      exactly tn-p2p-allow-sync (a regular file), LICENSE-APACHE, LICENSE-MIT
+#      and NOTICE under its top directory (tn_release_extract_binary, the
+#      host's member check). A release without it cannot be checked (exit 2).
+#   5. The two readonly lines of lib/common.sh are rewritten with TAG and the
 #      hash of that line; nothing else in the file changes. A pin that already
 #      holds both values is left as it is; TAG pinned with another hash is
 #      refused, since a release's tarball does not change under its tag.
-#   5. The lines of README.md, OPERATOR.md and CHANGELOG.md that name the old
+#   6. The lines of README.md, OPERATOR.md and CHANGELOG.md that name the old
 #      tag are listed, with the COMMON_VERSION bump the chore commit carries,
 #      and the commit message is printed, with the release and run URLs.
 #      lib/common.sh.sha256 is left alone: the chore(release) commit refreshes
@@ -61,8 +69,9 @@
 #   0  the pin was written, already held TAG's values, or (--check) holds the
 #      hash its signed release gives the tarball
 #   1  refused: a draft release, no green run, a signature, the shape of
-#      SHA256SUMS, TAG pinned with another hash, or (--check) the pin; a
-#      "...: refused: ..." line on stdout says why. Nothing is written.
+#      SHA256SUMS, the tarball's bytes or members, TAG pinned with another
+#      hash, or (--check) the pin; a "...: refused: ..." line on stdout says
+#      why. Nothing is written.
 #   2  the tool cannot run: a usage error; a missing tool, library function or
 #      variable; TN_RELEASE_KEYS_DIR with a published release; no readable
 #      release key; a release file that could not be downloaded or read; gh
@@ -82,6 +91,9 @@ PPA_VERIFY_JOB="verify-release"
 # The limits lib/common.sh sets on a release's SHA256SUMS.
 PPA_SUMS_MAX=1048576
 PPA_SECS=60
+# The limits _tn_p2p_allow_install_from of lib/common.sh sets on the tarball.
+PPA_TAR_MAX=67108864
+PPA_TAR_SECS=600
 
 PPA_WORK=""
 PPA_SUM=""
@@ -95,8 +107,9 @@ usage: tools/pin-p2p-allow.sh TAG [--run-url URL | --no-run-check] [--common FIL
 
 Moves the tn-p2p-allow-sync pin of lib/common.sh (TN_P2P_ALLOW_VERSION,
 TN_P2P_ALLOW_TARBALL_SHA256) to release TAG once gh shows it published with a
-green release workflow run and its SHA256SUMS.asc verifies against
-lib/release-keys, then prints the chore commit message. --check verifies the
+green release workflow run, its SHA256SUMS.asc verifies against
+lib/release-keys and its x86_64 tarball has the hash and the files a host
+takes, then prints the chore commit message. --check verifies the
 pin lib/common.sh holds and writes nothing. Exit 0 done or ok, 1 refused, 2
 the tool cannot run.
 EOF
@@ -248,7 +261,7 @@ fi
 source "${PPA_REPO}/lib/common.sh" || cannot "could not load ${PPA_REPO}/lib/common.sh"
 set +e
 for f in _tn_release_keyring _tn_release_sig_ok _tn_release_get _tn_release_cleanup \
-    _tn_release_sum _tn_release_sums_shape _tn_release_keys_dir; do
+    _tn_release_sum _tn_release_sums_shape _tn_release_keys_dir tn_release_extract_binary; do
     declare -F "$f" >/dev/null 2>&1 \
         || cannot "lib/common.sh lacks ${f}; this tool runs only with the lib/common.sh beside it"
 done
@@ -323,6 +336,9 @@ cur_ver="$(_ppa_var COMMON_VERSION)" || cur_ver=""
 for t in gpg gpgv; do
     command -v "$t" >/dev/null 2>&1 || cannot "${t} is not installed; a release cannot be verified without it"
 done
+if [ "$opt_check" -eq 0 ] && ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+    cannot "sha256sum (or shasum) is not installed; the tarball cannot be checked without it"
+fi
 if [ "$opt_dir" -eq 0 ]; then
     command -v curl >/dev/null 2>&1 || cannot "curl is not installed; a release cannot be fetched without it"
 fi
@@ -451,11 +467,12 @@ _ppa_run_check() {
     return 0
 }
 
-# _ppa_get TAG NAME OUT -- release TAG's file NAME into OUT: from DIR/TAG/NAME
-# offline, else downloaded from <URL>/TAG/NAME (at most PPA_SUMS_MAX bytes).
-# rc 2 when the file cannot be had, with the reason on stdout.
+# _ppa_get TAG NAME OUT [MAX SECS] -- release TAG's file NAME into OUT: from
+# DIR/TAG/NAME offline, else downloaded from <URL>/TAG/NAME (at most MAX bytes
+# in SECS seconds, default PPA_SUMS_MAX and PPA_SECS). rc 2 when the file cannot
+# be had, with the reason on stdout.
 _ppa_get() {
-    local tag="$1" name="$2" out="$3" src
+    local tag="$1" name="$2" out="$3" max="${4:-$PPA_SUMS_MAX}" secs="${5:-$PPA_SECS}" src
     if [ "$opt_dir" -eq 1 ]; then
         src="${PPA_DIR}/${tag}/${name}"
         if [ ! -f "$src" ] || [ -L "$src" ]; then
@@ -468,7 +485,7 @@ _ppa_get() {
         fi
         return 0
     fi
-    if ! _tn_release_get "${PPA_BASE}/${tag}/${name}" "$out" "$PPA_SUMS_MAX" "$PPA_SECS"; then
+    if ! _tn_release_get "${PPA_BASE}/${tag}/${name}" "$out" "$max" "$secs"; then
         printf 'could not download %s/%s/%s (the release may not exist, or the download failed)\n' \
             "$PPA_BASE" "$tag" "$name"
         return 2
@@ -551,6 +568,54 @@ _ppa_verify() {
     return 0
 }
 
+# _ppa_sha256 FILE -- FILE's sha256 in hex: sha256sum, or shasum on macOS.
+_ppa_sha256() {
+    local h
+    if command -v sha256sum >/dev/null 2>&1; then
+        h="$(sha256sum < "$1")" || return 1
+    else
+        h="$(shasum -a 256 < "$1")" || return 1
+    fi
+    printf '%s\n' "${h%% *}"
+}
+
+# _ppa_tarball TAG -- step 4: the x86_64 tarball, fetched like the sums but
+# within the limits a host sets on it, has the sha256 PPA_SUM, and holds what
+# tn_release_extract_binary of lib/common.sh, the host's member check, takes
+# from it. Prints the "tarball:" line on stdout. rc 0, 1 refused, 2 the check
+# cannot run.
+_ppa_tarball() {
+    local tag="$1" d="${PPA_WORK}/rel" tar top why got
+    tar="${PPA_TOOL_NAME}-${tag}-${PPA_TRIPLE}.tar.gz"
+    top="${tar%.tar.gz}"
+    if ! why="$(_ppa_get "$tag" "$tar" "${d}/${tar}" "$PPA_TAR_MAX" "$PPA_TAR_SECS")"; then
+        printf 'tarball: cannot check: %s\n' "$why"
+        return 2
+    fi
+    got="$(_ppa_sha256 "${d}/${tar}")" || got=""
+    if [ "$got" != "$PPA_SUM" ]; then
+        printf 'tarball: refused: %s %s: %s has the sha256 %s, but SHA256SUMS gives it %s\n' \
+            "$PPA_TOOL_NAME" "$tag" "$tar" "${got:-(none)}" "$PPA_SUM"
+        return 1
+    fi
+    tn_release_extract_binary "${d}/${tar}" "${d}/${PPA_TOOL_NAME}" "$PPA_TOOL_NAME" >/dev/null 2>&1
+    case $? in
+        0) ;;
+        1)
+            printf 'tarball: refused: %s %s: %s must hold exactly %s (a regular file), LICENSE-APACHE, LICENSE-MIT and NOTICE under %s/\n' \
+                "$PPA_TOOL_NAME" "$tag" "$tar" "$PPA_TOOL_NAME" "$top"
+            return 1
+            ;;
+        *)
+            printf 'tarball: cannot check: tar could not list or extract %s\n' "$tar"
+            return 2
+            ;;
+    esac
+    printf 'tarball: ok: %s has that sha256 and holds %s, LICENSE-APACHE, LICENSE-MIT and NOTICE (the binary is not run)\n' \
+        "$tar" "$PPA_TOOL_NAME"
+    return 0
+}
+
 # _ppa_write TAG SUM -- rewrite the two pin lines of PPA_FILE, nothing else, and
 # read them back. rc 2 when the file could not be written.
 _ppa_write() {
@@ -630,6 +695,9 @@ else
     [ "$rc" -eq 0 ] || _ppa_done "$rc"
 fi
 _ppa_verify "$PPA_TAG"
+rc=$?
+[ "$rc" -eq 0 ] || _ppa_done "$rc"
+_ppa_tarball "$PPA_TAG"
 rc=$?
 [ "$rc" -eq 0 ] || _ppa_done "$rc"
 

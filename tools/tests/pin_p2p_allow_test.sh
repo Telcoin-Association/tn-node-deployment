@@ -19,7 +19,9 @@
 # writes nothing; the same tag with another hash is refused; --check accepts
 # the hash the signed sums give and refuses another; a signature over other
 # content, a signature by a key outside the keys directory, a second name in
-# SHA256SUMS and a SHA256SUMS without the x86_64 tarball are refused; a draft
+# SHA256SUMS and a SHA256SUMS without the x86_64 tarball are refused; a
+# release without that tarball is exit 2, and a tarball with other bytes than
+# its line or a file the installer does not take is refused; a draft
 # release, no run, a run not completed, not success or without a green
 # verify-release job are refused, and gh failing is exit 2; --run-url skips
 # `gh run list`; online the files come with --proto =https and a missing
@@ -41,20 +43,22 @@ export PPT_SRV="$T/srv" PPT_CURL_LOG="$T/curl.log" PPT_GH_LOG="$T/gh.log"
 
 # --- stand-ins ------------------------------------------------------------------
 # curl: serves https://fixture.invalid/<path> from $PPT_SRV and logs
-# "<proto> <url>" to $PPT_CURL_LOG. Another host: rc 6; a missing file: rc 22.
+# "<proto> <url> <max-filesize> <max-time>" to $PPT_CURL_LOG. Another host:
+# rc 6; a missing file: rc 22.
 cat > "$BIN/curl" <<'SH'
 #!/bin/sh
-out="" url="" proto=""
+out="" url="" proto="" max="" secs=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -o|--output) out="$2"; shift ;;
         --url) url="$2"; shift ;;
         --proto) proto="$2"; shift ;;
-        --max-time|--max-filesize) shift ;;
+        --max-filesize) max="$2"; shift ;;
+        --max-time) secs="$2"; shift ;;
     esac
     shift
 done
-printf '%s %s\n' "$proto" "$url" >> "$PPT_CURL_LOG"
+printf '%s %s %s %s\n' "$proto" "$url" "$max" "$secs" >> "$PPT_CURL_LOG"
 [ "$proto" = "=https" ] || exit 1
 case "$url" in
     https://fixture.invalid/*) src="$PPT_SRV/${url#https://fixture.invalid/}" ;;
@@ -135,6 +139,22 @@ release() {
     sign_file "$d/SHA256SUMS" rel
 }
 
+# tarball DIR TAG [EXTRA] -- DIR/TAG/<the x86_64 tarball of TAG> holding the
+# binary, LICENSE-APACHE, LICENSE-MIT and NOTICE under its top directory, and
+# the file EXTRA too when given. Prints its sha256.
+tarball() {
+    local top="tn-p2p-allow-sync-$2-x86_64-unknown-linux-musl" w="$T/tarwork" f
+    rm -rf "$w"
+    mkdir -p "$w/$top" "$1/$2"
+    printf 'the binary of %s\n' "$2" > "$w/$top/tn-p2p-allow-sync"
+    for f in LICENSE-APACHE LICENSE-MIT NOTICE ${3:+"$3"}; do
+        printf '%s\n' "$f" > "$w/$top/$f"
+    done
+    ( cd "$w" && tar -czf "$1/$2/${top}.tar.gz" "$top" ) || return 1
+    rm -rf "$w"
+    _h < "$1/$2/${top}.tar.gz"
+}
+
 # run ARG... -- the tool under this bash with the stand-ins first on PATH,
 # TN_RELEASE_KEYS_DIR=$KEYS and TMPDIR=$T/tmp. Sets RC, OUT (stdout), ERR
 # (stderr), GHLOG and CURLLOG (what the stand-ins saw in this run).
@@ -178,7 +198,8 @@ cp "$T/rel.asc" "$T/keys/rel.asc"
 TAG=v9.9.9
 export PPT_TAG="$TAG"
 TARX="tn-p2p-allow-sync-${TAG}-x86_64-unknown-linux-musl.tar.gz"
-SUMX="$(printf 'x86_64 tarball of %s' "$TAG" | _h)"
+SUMX="$(tarball "$T/rel" "$TAG")"
+check "fixture: the x86_64 tarball is made" yes "$(if [ "${#SUMX}" -eq 64 ]; then echo yes; else echo no; fi)"
 SUMA="$(printf 'aarch64 tarball of %s' "$TAG" | _h)"
 release "$T/rel" "$TAG" "${SUMX}  ${TARX}"
 OLD_TAG="$(var "$REAL_COMMON" TN_P2P_ALLOW_VERSION)"
@@ -245,6 +266,7 @@ expect "move: ok" 0 \
     "pin: ${C} holds TN_P2P_ALLOW_VERSION ${OLD_TAG} and TN_P2P_ALLOW_TARBALL_SHA256 ${OLD_SUM}" \
     "release: not checked (--no-run-check)" \
     "sums: ok: SHA256SUMS.asc of tn-p2p-allow-sync ${TAG} verifies against ${T}/keys; ${TARX} is ${SUMX}" \
+    "tarball: ok: ${TARX} has that sha256 and holds tn-p2p-allow-sync, LICENSE-APACHE, LICENSE-MIT and NOTICE" \
     "pin: written: TN_P2P_ALLOW_VERSION ${OLD_TAG} -> ${TAG} and TN_P2P_ALLOW_TARBALL_SHA256 ${SUMX} in ${C}; nothing else changed" \
     "bump COMMON_VERSION in ${C} (now 9.9.9)" \
     "leave lib/common.sh.sha256 alone" \
@@ -322,6 +344,25 @@ release "$T/rel" "$ARM" "${SUMA}  tn-p2p-allow-sync-${ARM}-aarch64-unknown-linux
 run "$ARM" --no-run-check --common "$C" --release-dir "$T/rel"
 expect "a SHA256SUMS without the x86_64 tarball is refused" 1 \
     "sums: refused: tn-p2p-allow-sync ${ARM}: SHA256SUMS does not name tn-p2p-allow-sync-${ARM}-x86_64-unknown-linux-musl.tar.gz, the one tarball the scripts install"
+NOTAR=v9.9.3
+release "$T/rel" "$NOTAR" "${SUMX}  tn-p2p-allow-sync-${NOTAR}-x86_64-unknown-linux-musl.tar.gz"
+run "$NOTAR" --no-run-check --common "$C" --release-dir "$T/rel"
+expect "a release without the tarball its SHA256SUMS names" 2 \
+    "sums: ok: SHA256SUMS.asc of tn-p2p-allow-sync ${NOTAR} verifies" \
+    "tarball: cannot check: ${T}/rel/${NOTAR}/tn-p2p-allow-sync-${NOTAR}-x86_64-unknown-linux-musl.tar.gz is not a regular file" \
+    "pin-p2p-allow: the check could not run; ${C} was not changed"
+OTHER=v9.9.2
+SUMO="$(tarball "$T/rel" "$OTHER")"
+release "$T/rel" "$OTHER" "${SUMX}  tn-p2p-allow-sync-${OTHER}-x86_64-unknown-linux-musl.tar.gz"
+run "$OTHER" --no-run-check --common "$C" --release-dir "$T/rel"
+expect "a tarball with other bytes than its line is refused" 1 \
+    "tarball: refused: tn-p2p-allow-sync ${OTHER}: tn-p2p-allow-sync-${OTHER}-x86_64-unknown-linux-musl.tar.gz has the sha256 ${SUMO}, but SHA256SUMS gives it ${SUMX}"
+MEMB=v9.9.1
+SUMM="$(tarball "$T/rel" "$MEMB" README.md)"
+release "$T/rel" "$MEMB" "${SUMM}  tn-p2p-allow-sync-${MEMB}-x86_64-unknown-linux-musl.tar.gz"
+run "$MEMB" --no-run-check --common "$C" --release-dir "$T/rel"
+expect "a tarball with a file the installer does not take is refused" 1 \
+    "tarball: refused: tn-p2p-allow-sync ${MEMB}: tn-p2p-allow-sync-${MEMB}-x86_64-unknown-linux-musl.tar.gz must hold exactly tn-p2p-allow-sync (a regular file), LICENSE-APACHE, LICENSE-MIT and NOTICE under tn-p2p-allow-sync-${MEMB}-x86_64-unknown-linux-musl/"
 run v9.9.4 --no-run-check --common "$C" --release-dir "$T/rel"
 expect "a release that is not in the directory" 2 \
     "sums: cannot check: ${T}/rel/v9.9.4/SHA256SUMS is not a regular file" \
@@ -438,15 +479,24 @@ check "gh: no work directory is left" no "$(work_left)"
 # --- online ------------------------------------------------------------------------------
 common "$C" "$OLD_TAG" "$OLD_SUM"
 mkdir -p "$T/srv/$TAG"
-cp "$T/rel/$TAG/SHA256SUMS" "$T/rel/$TAG/SHA256SUMS.asc" "$T/srv/$TAG/"
+cp "$T/rel/$TAG/SHA256SUMS" "$T/rel/$TAG/SHA256SUMS.asc" "$T/rel/$TAG/$TARX" "$T/srv/$TAG/"
 run "$TAG" --no-run-check --common "$C" --base-url https://fixture.invalid/
 expect "online: the pin moves" 0 "pin: written: TN_P2P_ALLOW_VERSION ${OLD_TAG} -> ${TAG}"
-check "online: SHA256SUMS and SHA256SUMS.asc come over https" "=https https://fixture.invalid/${TAG}/SHA256SUMS
-=https https://fixture.invalid/${TAG}/SHA256SUMS.asc" "$CURLLOG"
+check "online: SHA256SUMS, SHA256SUMS.asc and the tarball come over https, within the host's limits" \
+    "=https https://fixture.invalid/${TAG}/SHA256SUMS 1048576 60
+=https https://fixture.invalid/${TAG}/SHA256SUMS.asc 1048576 60
+=https https://fixture.invalid/${TAG}/${TARX} 67108864 600" "$CURLLOG"
 check "online: the file holds the new pin and nothing else changed" "$(cat "$T/want.sh")" "$(cat "$C")"
 run v9.9.4 --no-run-check --common "$C" --base-url https://fixture.invalid
 expect "online: a release that is not there is exit 2" 2 \
     "sums: cannot check: could not download https://fixture.invalid/v9.9.4/SHA256SUMS"
+common "$C" "$OLD_TAG" "$OLD_SUM"
+mkdir -p "$T/srv/$NOTAR"
+cp "$T/rel/$NOTAR/SHA256SUMS" "$T/rel/$NOTAR/SHA256SUMS.asc" "$T/srv/$NOTAR/"
+run "$NOTAR" --no-run-check --common "$C" --base-url https://fixture.invalid
+expect "online: a release without its tarball is exit 2" 2 \
+    "tarball: cannot check: could not download https://fixture.invalid/${NOTAR}/tn-p2p-allow-sync-${NOTAR}-x86_64-unknown-linux-musl.tar.gz"
+check "online: the pin is unchanged" "$OLD_TAG" "$(var "$C" TN_P2P_ALLOW_VERSION)"
 check "online: no work directory is left" no "$(work_left)"
 check "the real lib/common.sh is untouched at the end" "$REAL_BEFORE" "$(_h < "$REAL_COMMON")"
 
