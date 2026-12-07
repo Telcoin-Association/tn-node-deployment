@@ -732,6 +732,21 @@ for c in "/tmp/backups|PrivateTmp=yes" "/var/tmp|PrivateTmp=yes" "//tmp//backups
     says "local path: ${c%%|*}: says why" "${c#*|}"
     check "local path: ${c%%|*}: changes nothing" 0 "$(changes)"
 done
+# A remote in rclone.conf that writes to a local path is refused before
+# anything changes: the service may write only to a path given as the
+# destination itself. A remote of another type is allowed.
+printf '%s\n' "[nas]" "type = local" "" "[nas-alias]" "type=alias" "remote = /mnt/backups" "" \
+    "[store]" "type = s3" "provider = Minio" > "$R/etc/telcoin/backup/rclone.conf"
+for c in "nas:/mnt/backups/example-validator-1" "nas-alias:example-validator-1"; do
+    : > "$T/calls"
+    DEST="$c" enable --yes
+    check_rc "local remote: $c is refused" 1 "$?"
+    says "local remote: $c: says to give the path itself" "give the path itself as --destination"
+    check "local remote: $c: changes nothing" 0 "$(changes)"
+done
+DEST="store:example-bucket/example-validator-1" enable --yes
+check_rc "local remote: a remote of type s3 is allowed" 0 "$?"
+rm -f "$R/etc/telcoin/backup/rclone.conf"
 DEST=":sftp,host=backup.example.invalid,user=backup:/srv/backups/example-validator-1" enable --yes
 says "server room: sftp warns" "can be read and deleted"
 check "local path: a remote opens no path for writing" "" "$(grep '^ReadWritePaths' "$SVC")"

@@ -128,7 +128,7 @@ bk_server_room() {
 
 # bk_local_dir DEST -- print the directory of a local destination (an absolute
 # path or a :local: path) with repeated and trailing slashes removed; rc 1 when
-# DEST is not one. A named remote of type local is not seen here.
+# DEST is not one. A named remote of type local is not seen here (bk_conf_local).
 bk_local_dir() {
     local d
     case "$1" in
@@ -139,6 +139,28 @@ bk_local_dir() {
     d="$(printf '%s' "$d" | tr -s /)"
     while [[ "$d" == */ && "$d" != / ]]; do d="${d%/}"; done
     printf '%s\n' "$d"
+}
+
+# bk_conf_local DEST -- rc 0 when DEST names a remote whose section in
+# rclone.conf has type = local, or type = alias with a remote that is a local
+# path (/... or :local:...).
+bk_conf_local() {
+    local name conf
+    case "$1" in
+        :* | /*) return 1 ;;
+        *:*) name="${1%%:*}" ;;
+        *) return 1 ;;
+    esac
+    conf="$(bk_p "$KB_ETC_DIR")/rclone.conf"
+    [[ -r "$conf" ]] || return 1
+    awk -v want="[$name]" '
+        { l = $0; gsub(/[ \t\r]/, "", l) }
+        l == want { inside = 1; next }
+        l ~ /^\[/ { inside = 0 }
+        inside && l ~ /^type=/ { type = substr(l, 6) }
+        inside && l ~ /^remote=/ { remote = substr(l, 8) }
+        END { exit (type == "local" || (type == "alias" && remote ~ /^(\/|:local[:,])/)) ? 0 : 1 }
+    ' "$conf" 2>/dev/null
 }
 
 BK_SERVER_ROOM_WARNING="this destination (a local path or a file server) can be read and deleted from this host, so whoever takes over the host can remove its backups. Prefer an S3-compatible store with Object Lock and a write-only key (docs/key-backup.md)."
@@ -386,6 +408,9 @@ bk_precheck() {
             *) BK_ERR="a local DESTINATION must be an absolute path without . or .. parts: ${dir:-(empty)}" ;;
         esac
         [[ -z "$BK_ERR" ]] || return 1
+    elif bk_conf_local "$KB_DESTINATION"; then
+        BK_ERR="DESTINATION ${KB_DESTINATION} names a remote in ${KB_ETC_DIR}/rclone.conf that writes to a local path, and the backup service may write only to a path given as the destination itself; give the path itself as --destination, such as /mnt/backups/${KB_NODE_NAME}"
+        return 1
     fi
     bk_arch || return 1
     have="$(_bk_env_value ROLE)"
