@@ -645,6 +645,25 @@ check_lacks "status: no server-room warning for S3" "warning" "$o"
 SBT_UID=1000 sb status
 check_rc "status: works without root" 0 "$?"
 
+# status names the installed runner's version (from its status file) and, when
+# this checkout holds another one, says how to install it.
+KV="$(grep -m1 '^KEY_BACKUP_VERSION=' "$TN_TEST_REPO/lib/tn-key-backup.sh" | cut -d'"' -f2)"
+ST="$R/var/lib/telcoin-key-backup/status"
+check_has "status: the runner's version" "  runner:        ${KV}" "$o"
+check_lacks "status: no hint when the runner is this checkout's" "enable again" "$o"
+cp "$ST" "$T/status.saved"
+sed 's/^version=.*/version=0.9.0/' "$T/status.saved" > "$ST"
+sb status
+check_rc "status: an older runner: still exits 0" 0 "$?"
+o="$(cat "$T/out")"
+check_has "status: an older runner: both versions" "  runner:        0.9.0 (this checkout has ${KV})" "$o"
+check_has "status: an older runner: how to install this checkout's" \
+    "                 run setup-backup.sh enable again with the same options to install it" "$o"
+rm -f "$ST"
+sb status
+check_has "status: no run yet" "  runner:        no run yet" "$(cat "$T/out")"
+mv -f "$T/status.saved" "$ST"
+
 # --- run ------------------------------------------------------------------------------------
 
 : > "$T/systemctl.log"

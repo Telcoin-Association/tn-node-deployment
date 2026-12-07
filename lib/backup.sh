@@ -801,11 +801,12 @@ _bk_time() {
         || printf '%s\n' "$1"
 }
 
-# bk_status -- print the backup's settings, units and last run. rc 0 when it is
-# on, both units are active and the last run uploaded or found nothing changed;
-# 1 otherwise. Needs no root.
+# bk_status -- print the backup's settings, units, last run and the version of
+# the runner that made it (with a hint when this checkout holds another one).
+# rc 0 when it is on, both units are active and the last run uploaded or found
+# nothing changed; 1 otherwise. Needs no root.
 bk_status() {
-    local env pu tm res err n ok=0
+    local env pu tm res err n rv ok=0
     env="$(bk_p "$KB_ETC_DIR")/backup.env"
     if [[ ! -f "$env" ]]; then
         printf '%s\n' "Key backup: off (not enabled on this host)"
@@ -825,6 +826,7 @@ bk_status() {
     tm="$(systemctl is-active "$BK_TIMER" 2>/dev/null)" || true
     res="$(bk_status_line result)"
     err="$(bk_status_line last_error)"
+    rv="$(bk_status_line version)"
     printf '%s\n' "Key backup: on" \
         "  role:          ${KB_ROLE}" \
         "  node:          ${KB_NODE_NAME}" \
@@ -837,6 +839,12 @@ bk_status() {
         "  last upload:   $(_bk_time "$(bk_status_line last_upload)")" \
         "  last archive:  $(bk_status_line last_archive)" \
         "  last error:    ${err:-none}"
+    if [[ -n "$rv" && "$rv" != "$KEY_BACKUP_VERSION" ]]; then
+        printf '%s\n' "  runner:        ${rv} (this checkout has ${KEY_BACKUP_VERSION})" \
+            "                 run setup-backup.sh enable again with the same options to install it"
+    else
+        printf '%s\n' "  runner:        ${rv:-no run yet}"
+    fi
     if [[ -n "$KB_LOCK_MODE" ]]; then
         printf '%s\n' "  object lock:   ${KB_LOCK_MODE}, ${KB_LOCK_DAYS} days"
     fi
