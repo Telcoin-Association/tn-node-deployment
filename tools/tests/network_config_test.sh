@@ -475,6 +475,32 @@ keep bomcrlf
 render bomcrlf2 "$FX/default.yaml" closed "$T/trusted.bomcrlf" "$CF"
 check "BOM and CRLF in one map: written as the plain map is" "$(cat_file "$T/a.want")" "$(cat_file "$NC")"
 
+echo "== trusted maps with rpc lines, and in the layout telcoin-network publishes"
+# a worker rpc that is not null, a block of http and ws
+awk '/^      rpc: ~$/ { print "      rpc:"; print "        http: https://hub.example.org:8545/"; print "        ws: wss://hub.example.org:8546/"; next } { print }' \
+    "$TF" > "$T/trusted.rpc"
+{ printf 'trusted_nodes:\n'; sed 's/^/  /' "$T/trusted.rpc"; } > "$T/trusted.rpc.nested"
+subst "$FX/default.yaml" "  mode: Open" "$FX/m.closed" "trusted_nodes: {}" "$T/trusted.rpc.nested" \
+    "committee_peers: {}" "$FX/committee.nested" > "$T/rpc.want"
+render rpc "$FX/default.yaml" closed "$T/trusted.rpc" "$CF"
+check_rc "rpc lines: rc" 0 "$RC"
+check "rpc lines: nested under trusted_nodes as they are, rpc: ~ and the http and ws block" \
+    "$(cat_file "$T/rpc.want")" "$(cat_file "$NC")"
+keep rpc
+# the published trusted_nodes.yaml: a comment header, then "---", then the entries
+# with rpc: ~ on each endpoint
+PUB="$TN_TEST_DIR/trusted.d/mainnet/trusted_nodes.yaml"
+{ printf 'trusted_nodes:\n'; sed -e '/^---$/d' -e 's/^/  /' "$PUB"; } > "$T/published.nested"
+subst "$FX/default.yaml" "  mode: Open" "$FX/m.closed" "trusted_nodes: {}" "$T/published.nested" \
+    "committee_peers: {}" "$FX/committee.nested" > "$T/pub.want"
+render pub "$FX/default.yaml" closed "$PUB" "$CF"
+check_rc "header and ---: rc" 0 "$RC"
+check "header and ---: the comment header nested with the entries, the --- dropped" \
+    "$(cat_file "$T/pub.want")" "$(cat_file "$NC")"
+check "header and ---: seven entries under trusted_nodes" 7 \
+    "$(awk '/^[^ #]/ { on = ($0 == "trusted_nodes:"); next } on && /^  [^ #]/ { n++ } END { print n + 0 }' "$NC")"
+keep pub
+
 echo "== flow values over several lines, a brace in a plain scalar, a leading marker"
 mkdir -p "$T/flowok/data"
 printf '%s\n' '---' 'endpoints: {primary: null,' '  workers: {}}' 'hostname: a{b' 'note: [x, "]"]  # [' \

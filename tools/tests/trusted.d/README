@@ -1,0 +1,15 @@
+mainnet/{committee_peers,bootstrap_servers,trusted_nodes}.yaml are
+chain-configs/mainnet/<file> of the telcoin-network repository at the tag
+v1.0.0, unchanged: the genesis validators' peer map (ten validators), the
+bootstrap servers (ten) and the trusted nodes (seven) that telcoin-network
+publishes for mainnet, each with its header comment, a "---" line and rpc: ~ as
+published. Their sha256 are the mainnet pins of lib/common.sh
+(MAINNET_COMMITTEE_PEERS_SHA256, MAINNET_BOOTSTRAP_SERVERS_SHA256,
+MAINNET_TRUSTED_NODES_SHA256), so a test may use those pins with them.
+Maintainers refresh them when the mainnet tag moves, with the pins:
+  git -C <telcoin-network> show <tag>:chain-configs/mainnet/<file> > mainnet/<file>
+mainnet/committee.yaml is written for these tests, not copied: the ten keys of
+committee_peers.yaml under authorities, in the layout of the published
+chain-configs/mainnet/committee.yaml; refresh it with the others. No pin in
+lib/common.sh names it: a test that needs its pin replaces the pin function
+with one that prints the sha256 of the file. trusted_merge_test.sh reads them.
