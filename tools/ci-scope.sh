@@ -10,7 +10,9 @@
 #
 #   kind     prints "docs-only" when the base is known and every changed path
 #            is documentation (root *.md, CHANGELOG/, LICENSE*, .gitignore,
-#            .gitattributes, .github/CODEOWNERS), else "code".
+#            .github/CODEOWNERS), else "code". Not .gitattributes: the tag
+#            archive the installer downloads applies its export-ignore and
+#            eol rules, so a change to it changes the installed files.
 #   scripts  prints the tracked *.sh files to shellcheck, NUL-separated for
 #            xargs -0: the changed ones (deleted files left out) plus every
 #            tracked script whose `. FILE`, `source FILE` line or
@@ -67,7 +69,7 @@ is_doc() {
     case "$1" in
         CHANGELOG/*|.github/CODEOWNERS) return 0 ;;
         */*) return 1 ;;
-        *.md|LICENSE|LICENSE.*|LICENSE-*|.gitignore|.gitattributes) return 0 ;;
+        *.md|LICENSE|LICENSE.*|LICENSE-*|.gitignore) return 0 ;;
     esac
     return 1
 }

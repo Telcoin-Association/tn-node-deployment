@@ -63,11 +63,18 @@ printf 'more\n' >> "$R/CHANGELOG/v1.md"
 printf 'z\n' >> "$R/LICENSE"
 printf 'z\n' >> "$R/.gitignore"
 printf 'z\n' >> "$R/.github/CODEOWNERS"
-printf 'x\n' > "$R/.gitattributes"
 g add -A
 g commit -q -m docs
+after_docs="$(g rev-parse HEAD)"
 check "docs-only commit: kind docs-only" docs-only "$(scope --base "$base" kind)"
 check "docs-only commit: no scripts" "" "$(scripts --base "$base")"
+
+# --- .gitattributes: the tag archive applies it ---------------------------------
+printf 'lib/common.sh export-ignore\n' > "$R/.gitattributes"
+g add -A
+g commit -q -m attrs
+check ".gitattributes changed: kind code" code "$(scope --base "$after_docs" kind)"
+check ".gitattributes changed: no scripts" "" "$(scripts --base "$after_docs")"
 
 # --- a text file outside the doc set ------------------------------------------
 printf 'z\n' >> "$R/notes.txt"
