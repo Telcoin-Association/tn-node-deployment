@@ -1162,6 +1162,7 @@ remove_leftovers() {
         _rm_dir "$item"
         print_ok "Removed: ${item#"$r"}"
     done
+    rm_key_backup_lost
     return 0
 }
 
@@ -1637,19 +1638,24 @@ rm_key_backup_ours() {
 # is said or done without a backup unit (rm_key_backup_present). The backup
 # stays, said, when it reads other files (rm_key_backup_ours), or when
 # backup.env does not say what it reads while a node unit other than SELF
-# remains. Without setup-backup.sh or its library here the output gives the
-# command. Always returns 0.
+# remains; RM_KB_STAYS is then true (rm_key_backup_lost). Without
+# setup-backup.sh or its library here the output gives the command. Always
+# returns 0.
+RM_KB_STAYS=false
 remove_key_backup() {
     local self="${1:-}" lib="${SCRIPT_DIR}/lib" rc=0
     [[ $# -gt 0 ]] && shift
+    RM_KB_STAYS=false
     rm_key_backup_present || return 0
     rm_key_backup_ours "$@" || rc=$?
     if [[ $rc -eq 1 ]]; then
         rm_baseline_say log "Encrypted key backup kept: ${RM_KB_KEPT}"
+        RM_KB_STAYS=true
         return 0
     fi
     if [[ $rc -eq 2 && -n "$(other_node_unit_files "$self")" ]]; then
         rm_baseline_say log "Encrypted key backup kept: another node unit remains here, and /etc/telcoin/backup/backup.env does not say which node it backs up"
+        RM_KB_STAYS=true
         return 0
     fi
     rc=0
@@ -1670,6 +1676,19 @@ remove_key_backup() {
     elif [[ $rc -eq 0 && "$RM_JSON" == "true" ]]; then
         json_event log "Encrypted key backup removed; the uploaded archives are not touched"
     fi
+    return 0
+}
+
+# rm_key_backup_lost -- at the end of a removal: when remove_key_backup kept the
+# backup on (RM_KB_STAYS) and its units remain but backup.env is gone (the key
+# removal took /etc/telcoin), say that every run fails and give the command that
+# sets it up again. Says nothing otherwise. Always returns 0.
+rm_key_backup_lost() {
+    local env="${TN_RM_ROOT}/etc/telcoin/backup/backup.env"
+    [[ "$RM_KB_STAYS" == "true" ]] || return 0
+    rm_key_backup_present || return 0
+    [[ ! -e "$env" && ! -L "$env" ]] || return 0
+    rm_baseline_say warn "The encrypted key backup stays on, but its settings in /etc/telcoin/backup (backup.env, recipients, rclone.conf) went with /etc/telcoin, so each run fails; set it up again with the options it had: sudo bash setup-backup.sh enable ... --yes"
     return 0
 }
 
@@ -1858,6 +1877,7 @@ remove_node_unit() {
 
     # Service user
     remove_service_user "$svc_user" "$svc_group" "$unit"
+    rm_key_backup_lost
 
     echo ""
     print_ok "Node removal complete (${unit})"
@@ -2426,6 +2446,7 @@ json_remove() {
         fi
         [[ "$ui_scheduled" == "true" ]] || json_event step "Could not schedule UI removal -- run remove-node.sh on the server to remove the UI"
     fi
+    rm_key_backup_lost
 
     # "node_type" echoes the UI slot name; the key is kept for existing UI clients.
     json_emit "{\"event\":\"done\",\"ok\":true,\"node_type\":\"$(json_escape "$slot")\",\"scope\":\"$(json_escape "$scope")\",\"ui_removed\":${ui_scheduled},\"msg\":\"${svc:-the node} removed (scope: ${scope})\"}"

@@ -20,7 +20,8 @@
 # left alone), and the encrypted key backup turned off with the last node before
 # its keys go (every scope, the menu, the leftover path; with another node unit
 # left, off when it reads this node's files; kept, said, when it reads other
-# files, or with another node unit left when backup.env has no role; without
+# files, or with another node unit left when backup.env has no role, and the
+# enable command printed when the key removal takes its settings; without
 # setup-backup.sh beside the script, the command printed).
 #
 #   bash tools/tests/remove_test.sh
@@ -1808,6 +1809,26 @@ check_lacks "key backup json, one of two nodes, other data dir: no backup call" 
 check_has "key backup json, one of two nodes, other data dir: log event" \
     '{"event":"log","msg":"Encrypted key backup kept: it backs up /srv/node-2 (role validator), not this node'"'"'s data dir"}' "$(cat "$T/json")"
 
+# The backup stays for the other node, and this node's key removal takes
+# /etc/telcoin with the backup's settings: the output names them and gives the
+# command that sets the backup up again. Not said while the settings remain.
+KB_LOST='The encrypted key backup stays on, but its settings in /etc/telcoin/backup (backup.env, recipients, rclone.conf) went with /etc/telcoin, so each run fails; set it up again with the options it had: sudo bash setup-backup.sh enable ... --yes'
+check_lacks "key backup, one of two nodes, other data dir, keys kept: no lost settings" "$KB_LOST" "$(cat "$T/out" "$T/json")"
+mkfixture; mkkeybackup validator /srv/node-2
+printf '[Service]\n' > "$SD/telcoin-validator.service"
+INSTALLED_UNITS=(telcoin telcoin-validator)
+remove_node_unit telcoin <<< "DELETE" > "$T/out" 2>&1
+kept "key backup lost settings, menu: the path unit" "$SD/telcoin-key-backup.path"
+gone "key backup lost settings, menu: backup.env" "$ETC/backup/backup.env"
+check "key backup lost settings, menu: said" yes "$(said "$KB_LOST")"
+INSTALLED_UNITS=()
+mkfixture; mkkeybackup validator /srv/node-2
+printf '[Service]\n' > "$SD/telcoin-validator.service"
+( set -e; RM_JSON=true; json_remove validator keys ) 3> "$T/json" > "$T/out" 2>&1; rc=$?
+check_rc "key backup lost settings json: rc 0" 0 "$rc"
+check_has "key backup lost settings json: warn event" "{\"event\":\"warn\",\"msg\":\"${KB_LOST}\"}" "$(cat "$T/json")"
+check_has "key backup lost settings json: done" "yes" "$(grep -q '"event":"done","ok":true' "$T/json" && echo yes)"
+
 # Another node unit remains and backup.env has no role: it may be that node's
 # backup, so it stays, said.
 mkfixture; mkkeybackup
@@ -1896,6 +1917,16 @@ check "key backup leftovers: listed" yes \
     "$(said '  /etc/systemd/system/telcoin-key-backup.timer (encrypted key backups: their units, runner and tools; uploaded archives are not touched)')"
 kb_gone "key backup leftovers"
 kb_before "key backup leftovers: off before the keys are shredded" "shred -u -- $DATA/node-keys/*"
+check_lacks "key backup leftovers: no lost settings" "$KB_LOST" "$(cat "$T/out")"
+# A backup of another data dir stays; the leftover removal takes /etc/telcoin
+# with its settings, and the output says so.
+mkinterrupted; mkkeybackup validator /srv/node-2
+CONFIRM_ANSWER=yes
+( remove_leftovers; echo "rc=$?" ) > "$T/out" 2>&1
+CONFIRM_ANSWER=no
+check_has "key backup leftovers, other data dir: rc 0" "rc=0" "$(cat "$T/out")"
+kept "key backup leftovers, other data dir: the path unit" "$SD/telcoin-key-backup.path"
+check "key backup leftovers, other data dir: lost settings said" yes "$(said "$KB_LOST")"
 rm -f "$T/h/setup-backup.sh"
 
 # NET-2 gap: the custom-container scan must also see a node running a ghcr.io
