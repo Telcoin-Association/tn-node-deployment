@@ -1958,6 +1958,40 @@ CONFIRM_ANSWER=no
 check_has "key backup leftovers, other data dir: rc 0" "rc=0" "$(cat "$T/out")"
 kept "key backup leftovers, other data dir: the path unit" "$SD/telcoin-key-backup.path"
 check "key backup leftovers, other data dir: lost settings said" yes "$(said "$KB_LOST")"
+# backup.env missing, or without a role: no node unit is left, so the leftover
+# removal takes the backup, and the list the operator confirms names it.
+for how in missing norole; do
+    mkinterrupted; mkkeybackup
+    case "$how" in
+        missing) rm -f "$ETC/backup/backup.env" ;;
+        norole) printf 'NODE_NAME=node-1\n' > "$ETC/backup/backup.env" ;;
+    esac
+    CONFIRM_ANSWER=yes
+    ( remove_leftovers; echo "rc=$?" ) > "$T/out" 2>&1
+    CONFIRM_ANSWER=no
+    check_has "key backup leftovers, backup.env ${how}: rc 0" "rc=0" "$(cat "$T/out")"
+    check "key backup leftovers, backup.env ${how}: listed" yes \
+        "$(said '  /etc/systemd/system/telcoin-key-backup.timer (encrypted key backups: their units, runner and tools; uploaded archives are not touched)')"
+    kb_gone "key backup leftovers, backup.env ${how}"
+done
+
+# bk_disable ends by a signal or by an unset variable in the library: the run
+# says the backup was not removed completely and gives the command.
+KB_STUB="$T/kbstub"
+mkdir -p "$KB_STUB/lib"
+: > "$KB_STUB/setup-backup.sh"
+: > "$KB_STUB/lib/tn-key-backup.sh"
+for how in signal unset; do
+    mkfixture; mkkeybackup
+    case "$how" in
+        signal) printf '%s\n' 'bk_disable() { sh -c '"'"'kill -TERM $PPID'"'"'; }' ;;
+        unset) printf '%s\n' 'bk_disable() { set -u; : "$TN_RM_TEST_UNSET"; }' ;;
+    esac > "$KB_STUB/lib/backup.sh"
+    ( SCRIPT_DIR="$KB_STUB"; remove_key_backup keys "" "$DATA" ) > "$T/out" 2>&1
+    case "$how" in signal) st=143 ;; *) st=1 ;; esac
+    check "key backup, bk_disable ends by ${how}: said" yes \
+        "$(said "The encrypted key backup was not removed completely (exit ${st}); finish with: sudo bash setup-backup.sh disable --yes")"
+done
 rm -f "$T/h/setup-backup.sh"
 
 # NET-2 gap: the custom-container scan must also see a node running a ghcr.io

@@ -1034,7 +1034,7 @@ rm_leftovers_present() {
 # operator's word; 1 refused before any change (a key set more than once in
 # .node-meta, or another run holds the update lock); 3 nothing found.
 remove_leftovers() {
-    local r="$TN_RM_ROOT" meta dd="" user="" group="" item m f
+    local r="$TN_RM_ROOT" meta dd="" user="" group="" item m f kb
     local -a dirs=() shown=()
     meta="$(tn_resolve_config_dir)/.node-meta"
     if [[ -f "$meta" ]]; then
@@ -1131,9 +1131,14 @@ remove_leftovers() {
         return 3
     fi
     # The key backup alone is no node's leftover; beside them it goes when it
-    # reads their files (remove_key_backup).
-    if rm_key_backup_present && rm_key_backup_ours "${r}/var/lib/telcoin" "$dd"; then
-        shown+=("/etc/systemd/system/telcoin-key-backup.timer (encrypted key backups: their units, runner and tools; uploaded archives are not touched)")
+    # reads their files, or when backup.env does not say what it reads and no
+    # node unit is installed (remove_key_backup).
+    if rm_key_backup_present; then
+        kb=0
+        rm_key_backup_ours "${r}/var/lib/telcoin" "$dd" || kb=$?
+        if [[ $kb -eq 0 ]] || [[ $kb -eq 2 && -z "$(other_node_unit_files "")" ]]; then
+            shown+=("/etc/systemd/system/telcoin-key-backup.timer (encrypted key backups: their units, runner and tools; uploaded archives are not touched)")
+        fi
     fi
 
     print_warn "No complete node installation found, but leftover files detected:"
@@ -1653,8 +1658,9 @@ rm_key_backup_ours() {
 # backup.env does not say what it reads while a node unit other than SELF
 # remains; RM_KB_STAYS is then true (rm_key_backup_lost). With "kept" and a
 # backup.env that does not say, it stays and nothing is said. Without
-# setup-backup.sh or its library here the output gives the command. Always
-# returns 0.
+# setup-backup.sh or its library here, or when bk_disable fails or ends any
+# other way (a signal, an error in the library), the output gives the command.
+# Always returns 0.
 RM_KB_STAYS=false
 remove_key_backup() {
     local what="${1:-}" self="${2:-}" lib="${SCRIPT_DIR}/lib" rc=0
@@ -1702,6 +1708,9 @@ remove_key_backup() {
         rm_baseline_say warn "setup-backup.sh or its library is not beside this script, so the encrypted key backup stays on and fails on every run once this node's keys are gone; run update-scripts.sh, then: sudo bash setup-backup.sh disable --yes"
     elif [[ $rc -eq 0 && "$RM_JSON" == "true" ]]; then
         json_event log "Encrypted key backup removed; the uploaded archives are not touched"
+    elif [[ $rc -ne 0 && $rc -ne 2 ]]; then
+        # Ended without its own word: a signal, or an error in the library.
+        rm_baseline_say warn "The encrypted key backup was not removed completely (exit ${rc}); finish with: sudo bash setup-backup.sh disable --yes"
     fi
     return 0
 }
