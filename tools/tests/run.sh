@@ -18,7 +18,9 @@
 #
 # Exit status: 0 when every file exits 0, 1 when any fails or no test file was
 # found (or the shard holds none), 2 when a named file does not exist or
-# TN_TEST_JOBS or TN_TEST_SHARD is malformed.
+# TN_TEST_JOBS or TN_TEST_SHARD is malformed. Under GitHub Actions
+# (GITHUB_ACTIONS=true) each failing file also gets an ::error:: line after
+# the summary, ten lines at most.
 #
 # Maintainer tooling: update-scripts.sh does not track tools/ and this file has
 # no .sha256 sidecar. bash 3.2 safe; needs only rm, cat, sort, cut, wc, sleep
@@ -172,8 +174,41 @@ while [ "$n" -lt "$jobs" ]; do
 done
 wait
 
+# esc TEXT -- TEXT with the escapes the message of a workflow command needs.
+esc() {
+    local s="$1" p='%'
+    s="${s//$p/%25}"
+    s="${s//$'\r'/%0D}"
+    s="${s//$'\n'/%0A}"
+    printf '%s' "$s"
+}
+
+# annotate INDEX RC -- one ::error:: line for the failing file ordered[INDEX]:
+# its name and exit status, then its first ten FAIL lines, or its last line
+# when it printed no FAIL line.
+annotate() {
+    local i="$1" rc="$2" line last="" msg="" n=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "FAIL  "*)
+                n=$((n + 1))
+                [ "$n" -le 10 ] && msg="$msg"$'\n'"$line"
+                ;;
+        esac
+        [ -n "$line" ] && last="$line"
+    done 2>/dev/null < "$logdir/$i.log"
+    if [ "$n" -gt 10 ]; then
+        msg="$msg"$'\n'"and $((n - 10)) more FAIL lines"
+    elif [ "$n" -eq 0 ]; then
+        msg=$'\n'"no FAIL line; the last line: ${last:-none}"
+    fi
+    printf '::error title=fixture test failed::%s\n' "$(esc "${ordered[$i]#"$dir"/}: exit $rc$msg")"
+}
+
 # --- the summary, in the order the files were given ---------------------------------
 failed=0
+fail_ix=()
+fail_rc=()
 printf '\n'
 for f in "${files[@]}"; do
     i=0
@@ -189,8 +224,31 @@ for f in "${files[@]}"; do
     [ -n "$rc" ] || continue
     name="${f#"$dir"/}"
     printf '%-36s exit %s\n' "$name" "$rc"
-    [ "$rc" = 0 ] || failed=$((failed + 1))
+    if [ "$rc" != 0 ]; then
+        failed=$((failed + 1))
+        fail_ix+=("$i")
+        fail_rc+=("$rc")
+    fi
 done
 printf '%s test file(s), %s failed (bash %s)\n' "$total" "$failed" "$BASH_VERSION"
+
+# Under GitHub Actions (GITHUB_ACTIONS=true; the docker jobs pass it in) each
+# failing file also gets an ::error:: line, which the run's summary page shows
+# without the log. GitHub shows ten error annotations per step, so there are
+# ten lines at most: past ten failing files, the first nine get one each and
+# the tenth names the others.
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "$failed" -gt 0 ]; then
+    k=0
+    rest=""
+    while [ "$k" -lt "$failed" ]; do
+        if [ "$failed" -le 10 ] || [ "$k" -lt 9 ]; then
+            annotate "${fail_ix[$k]}" "${fail_rc[$k]}"
+        else
+            rest="$rest ${ordered[${fail_ix[$k]}]#"$dir"/} (exit ${fail_rc[$k]})"
+        fi
+        k=$((k + 1))
+    done
+    [ -z "$rest" ] || printf '::error title=fixture test failed::%s\n' "$(esc "$((failed - 9)) more failing files:$rest")"
+fi
 [ "$failed" -eq 0 ] || exit 1
 exit 0

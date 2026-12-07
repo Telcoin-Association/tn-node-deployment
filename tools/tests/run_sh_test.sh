@@ -5,7 +5,8 @@
 #   bash tools/tests/run_sh_test.sh
 #
 # Runs run.sh on small test files written under TN_TEST_TMP and checks: the
-# exit status and summary for passing and failing files, that a file's lines
+# exit status and summary for passing and failing files, the ::error:: lines
+# for failing files under GitHub Actions (ten at most), that a file's lines
 # print as one block when files run side by side, largest file first, the
 # TN_TEST_SHARD slices, closed standard input, the rc 2 refusals, that the lock
 # holds under a mkdir that exits 0 in two processes at once (uutils), and that
@@ -18,6 +19,9 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 RUN="$TN_TEST_REPO/tools/tests/run.sh"
+# The annotation cases set GITHUB_ACTIONS themselves; every other case runs
+# without it, also inside a GitHub job.
+unset GITHUB_ACTIONS
 T="$TN_TEST_TMP"
 D="$T/t"
 mkdir -p "$D"
@@ -80,6 +84,51 @@ check_rc "failing file: rc 1" 1 "$rc"
 check "failing file: its exit line" 1 "$(has_prefix "== $D/fail_test.sh: exit 3 (" "$OUT")"
 check_has "failing file: summary line" "$(printf '%-36s exit 3' "$D/fail_test.sh")" "$OUT"
 check_has "failing file: final line" "2 test file(s), 1 failed (bash $BASH_VERSION)" "$OUT"
+
+# --- ::error:: lines under GitHub Actions ---------------------------------------
+cat > "$D/fails_test.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'ok    one\nFAIL  two at 100%%\n      expected (<) vs actual (>):\nFAIL  three\n'
+exit 1
+EOF
+{
+    printf '#!/usr/bin/env bash\n'
+    for k in 1 2 3 4 5 6 7 8 9 10 11 12; do printf 'echo "FAIL  m%s"\n' "$k"; done
+    printf 'exit 1\n'
+} > "$D/many_test.sh"
+for k in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    printf '#!/usr/bin/env bash\necho "FAIL  c%s"\nexit 1\n' "$k" > "$D/c${k}_test.sh"
+done
+# errors TEXT -- the lines of TEXT that start with ::error.
+errors() {
+    printf '%s\n' "$1" | grep '^::error' || true
+}
+A='::error title=fixture test failed::'
+rc=0
+OUT="$(GITHUB_ACTIONS=true TN_TEST_JOBS=2 "$BASH" "$RUN" "$D/a_test.sh" "$D/fails_test.sh" "$D/fail_test.sh" "$D/many_test.sh" 2>&1)" || rc=$?
+check_rc "annotations: the runner's rc" 1 "$rc"
+check "annotations: one line per failing file, in the given order, after the final line" \
+    "4 test file(s), 3 failed (bash $BASH_VERSION)
+${A}$D/fails_test.sh: exit 1%0AFAIL  two at 100%25%0AFAIL  three
+${A}$D/fail_test.sh: exit 3%0Ano FAIL line; the last line: f5
+${A}$D/many_test.sh: exit 1%0AFAIL  m1%0AFAIL  m2%0AFAIL  m3%0AFAIL  m4%0AFAIL  m5%0AFAIL  m6%0AFAIL  m7%0AFAIL  m8%0AFAIL  m9%0AFAIL  m10%0Aand 2 more FAIL lines" \
+    "$(printf '%s\n' "$OUT" | sed -n '/^4 test file(s), /,$p')"
+rc=0
+OUT="$(GITHUB_ACTIONS=true TN_TEST_JOBS=2 "$BASH" "$RUN" "$D/a_test.sh" "$D/b_test.sh" 2>&1)" || rc=$?
+check "annotations: a green run has none, rc 0" "0|" "$rc|$(errors "$OUT")"
+rc=0
+OUT="$(TN_TEST_JOBS=2 "$BASH" "$RUN" "$D/a_test.sh" "$D/fails_test.sh" 2>&1)" || rc=$?
+check "annotations: none outside GitHub Actions, rc 1" "1|" "$rc|$(errors "$OUT")"
+rc=0
+OUT="$(GITHUB_ACTIONS=true TN_TEST_JOBS=4 "$BASH" "$RUN" "$D"/c??_test.sh 2>&1)" || rc=$?
+check_rc "annotations, 12 failing files: rc 1" 1 "$rc"
+check "annotations, 12 failing files: ten lines, the tenth names the last three" \
+    "10|${A}$D/c09_test.sh: exit 1%0AFAIL  c09|${A}3 more failing files: $D/c10_test.sh (exit 1) $D/c11_test.sh (exit 1) $D/c12_test.sh (exit 1)" \
+    "$(errors "$OUT" | wc -l | tr -d ' ')|$(errors "$OUT" | sed -n 9p)|$(errors "$OUT" | sed -n 10p)"
+OUT="$(GITHUB_ACTIONS=true TN_TEST_JOBS=4 "$BASH" "$RUN" "$D"/c0?_test.sh "$D/c10_test.sh" 2>&1)" || rc=$?
+check "annotations, 10 failing files: one line each" "10|${A}$D/c10_test.sh: exit 1%0AFAIL  c10" \
+    "$(errors "$OUT" | wc -l | tr -d ' ')|$(errors "$OUT" | sed -n 10p)"
+rm -f "$D/fails_test.sh" "$D/many_test.sh" "$D"/c??_test.sh
 
 # --- largest first, summary in the given order --------------------------------
 rc=0

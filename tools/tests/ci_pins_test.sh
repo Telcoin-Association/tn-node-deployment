@@ -205,6 +205,8 @@ check "fixture-tests-bash32 pins the image by digest" "yes" "$(has 'bash:3.2@sha
 root_job="$(job_body "$GH/workflows/ci.yml" fixture-tests-root)"
 check "fixture-tests-root runs the suite in the ubuntu:24.04 image" "yes" "$(has 'bash tools/tests/run.sh' "$root_job")"
 check "fixture-tests-root pins the image by digest" "yes" "$(has 'ubuntu:24.04@sha256:' "$root_job")"
+check "the docker fixture jobs pass GITHUB_ACTIONS in (run.sh's ::error:: lines)" "yes yes" \
+    "$(has 'docker run --rm -e GITHUB_ACTIONS ' "$b32_job") $(has 'docker run --rm -e GITHUB_ACTIONS ' "$root_job")"
 mac_fixture_job="$(job_body "$GH/workflows/ci.yml" fixture-tests-macos)"
 check "fixture-tests-macos runs the suite under /bin/bash" "yes" "$(has '/bin/bash tools/tests/run.sh' "$mac_fixture_job")"
 check "fixture-tests-macos stays off pull requests (not a required check)" "yes" \

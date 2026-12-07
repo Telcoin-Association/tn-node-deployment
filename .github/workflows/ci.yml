@@ -136,7 +136,10 @@ jobs:
       # A documentation-only change (tools/ci-scope.sh kind) needs no fixture
       # run, so the step exits 0 at once. Not a step `if:`: a skipped required
       # check counts as passed. run.sh runs the files in parallel
-      # (TN_TEST_JOBS, default: the processors).
+      # (TN_TEST_JOBS, default: the processors). Under GitHub Actions it ends
+      # with an ::error:: line per failing file (ten at most), so the run's
+      # summary page names the files and their FAIL lines; the docker jobs
+      # pass GITHUB_ACTIONS in with -e for that.
       - name: tools/tests under bash 5
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -171,7 +174,7 @@ jobs:
               echo "documentation-only change: nothing to test"
               exit 0
           fi
-          docker run --rm -v "$PWD:/w" -w /w \
+          docker run --rm -e GITHUB_ACTIONS -v "$PWD:/w" -w /w \
               bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
               bash tools/tests/run.sh
 
@@ -200,7 +203,7 @@ jobs:
               echo "documentation-only change: nothing to test"
               exit 0
           fi
-          docker run --rm -v "$PWD:/w" -w /w \
+          docker run --rm -e GITHUB_ACTIONS -v "$PWD:/w" -w /w \
               ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
               bash tools/tests/run.sh
 
