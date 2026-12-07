@@ -19,6 +19,8 @@ When you need every option of a script, follow the links into the [README](READM
 >
 > - A closed install trusts only the trusted nodes file you give: the trusted nodes and bootstrap servers the network publishes are not merged in, there is no `/etc/telcoin/trusted-nodes.local.yaml`, `--trusted-nodes` takes no `default` or `none` and `--set trusted_nodes=` no `default`, and a genesis validator does not take `committee_peers.yaml` as its bootstrap peers map (section 2.9).
 > - `trusted_nodes.yaml` and `committee_peers.yaml` are not pinned, so a mainnet install fetches four chain-config files at `v1.0.0`, not six; a closed mainnet install trusts no node unless you pass `--trusted-nodes`, takes the bootstrap servers as its bootstrap peers map when you pass no `--bootstrap-peers`, and writes no `committee_peers`.
+>
+> `tools/pin-p2p-allow.sh` is on `main` only. It is maintainer tooling: no host installs it, `update-scripts.sh` does not track `tools/`, and it changes nothing this runbook tells an operator to run.
 
 Contents:
 
@@ -719,7 +721,8 @@ The firewall does not depend on the admission mode, though: it filters by the sn
 - The node runs a release that serves `tn_admissionSnapshot`, is synced, and holds an authoritative snapshot: right after a restart it may not have its committee window yet, and `on` refuses until it has.
 - The host is x86_64, the one architecture the tool is published for.
 - These scripts pin the tool's release: `TN_P2P_ALLOW_VERSION` (`v0.1.3`) and `TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh`.
-  Both are set; a later script release moves them together.
+  Both are set; a later script release moves them together, with `tools/pin-p2p-allow.sh`,
+  which verifies the release before it writes the pin.
 
 ```bash
 sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee on
