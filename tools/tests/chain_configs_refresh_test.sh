@@ -22,9 +22,20 @@
 # every way the refresh ends), and not when they were in place. Every way back
 # to the menu after the lock releases it before the "Press Enter" prompt.
 # Mainnet as it shipped before v1.0.0 (neither a tag nor pins, the functions
-# that read them replaced) is refused before any prompt, lock or git; mainnet
-# at v1.0.0 is asked like testnet; devnet still pulls. The chain-id guard and a cancelled prompt still stop the
-# refresh. The menu label.
+# that read them replaced) is refused before any prompt, lock or git; mainnet at
+# v1.0.0 is asked like testnet; devnet still pulls. The chain-id guard and a
+# cancelled prompt still stop the refresh. With an admission mode recorded and
+# trusted_nodes.yaml and bootstrap_servers.yaml pinned (stand-in pins), the
+# trusted nodes map is merged again from the files the helper put in the pinned
+# directory before anything is copied, network-config and .node-meta follow the
+# copy, the restart keeps them (no rollback of a refresh) and the P2P committee
+# allowlist is synced; a merge that is refused leaves the chain configs
+# unchanged; a new pin for one of those files alone is something to refresh; on
+# a host set up by an older release a node binary that cannot check the map the
+# node runs with is a warning; a run stopped after the copy puts nothing back
+# and does not say it did. With neither file pinned, the refresh of a node with
+# an admission mode reads no admission record and writes no map, network-config
+# or .node-meta, whatever the record holds. The menu label.
 #
 #   bash tools/tests/chain_configs_refresh_test.sh
 #   docker run --rm -v "$PWD:/w" -w /w bash:3.2 bash tools/tests/chain_configs_refresh_test.sh
@@ -55,7 +66,7 @@ FX="$TN_TEST_DIR/genesis.d/testnet"
 REC="$T/rec"
 EV="$REC/ev"
 export REC
-mkdir -p "$T/h" "$T/bin" "$REC" "$T/fx/etc/telcoin" "$T/diverged"
+mkdir -p "$T/h" "$T/bin" "$REC/bk" "$T/fx/etc/telcoin" "$T/diverged"
 grep -v '^main "\$@"$' "$TN_TEST_REPO/edit-config.sh" > "$T/h/edit-config.sh"
 ln -s "$TN_TEST_REPO/lib" "$T/h/lib"
 # The git stand-in records its argv. fetch exits GIT_FETCH_RC; rev-parse
@@ -159,6 +170,24 @@ tn_as_service_user() {
 # tn_root_dir_ok.
 _tn_root_layout_dir() { [[ -z "${LAYOUT_FAIL:-}" ]] || return 1; mkdir -p -- "$1" && chmod "$3" "$1"; }
 tn_write_root_file() { cat > "$1" && chmod "$2" "$1"; }
+# For the refresh of a node with an admission mode: the backups of the merge go to
+# $REC/bk, the node binary's check of a map passes (with PARSE_RC=4 it cannot run,
+# as when the binary cannot be started), and the node command is a binary's.
+tn_backup_file() {
+    local copy
+    copy="$(mktemp "$REC/bk/${2:-${1##*/}}.XXXXXX")" || return 2
+    cat -- "$1" > "$copy" || return 2
+    printf '%s %s\n' "$copy" "$(sha256sum < "$copy" | cut -d' ' -f1)"
+}
+tn_restore_backup() {
+    [[ "$(sha256sum < "$1" | cut -d' ' -f1)" == "$2" ]] || return 1
+    tn_write_root_file "$3" "$4" < "$1"
+}
+tn_node_parse_check() {
+    [[ -z "${PARSE_RC:-}" ]] || { printf 'could not run the node binary of %s (exit 126)\n' "$1"; return "$PARSE_RC"; }
+    return 0
+}
+tn_launch_runner() { printf 'binary:/opt/telcoin/telcoin-network\n'; }
 # shellcheck disable=SC2034  # read by edit-config.sh
 TARGET_SERVICE=telcoin
 SERVICE_USER=telcoin
@@ -909,6 +938,206 @@ refresh
 check "devnet, a worktree: pulled, its files copied, restarted" \
     "-C $SRC pull|committee: devnet|yes|no" \
     "$(sed -n 1p "$REC/git.argv")|$(cat "$DD/genesis/committee.yaml")|$(has "$(ev)" "systemctl restart telcoin")|$(has "$OUT" "Source directory not found")"
+
+# --- an admission mode recorded: the trusted nodes map merged again with the refresh ------
+# Stand-in pins for testnet's trusted_nodes.yaml and bootstrap_servers.yaml (the
+# published mainnet fixtures), served by the git stand-in with the three files of
+# the tag; committee_peers.yaml stays unpinned. The real pin functions answer
+# again once XPINS is empty.
+TD="$TN_TEST_DIR/trusted.d/mainnet"
+mkdir -p "$T/blobs"
+cp "$FX"/*.yaml "$TD/trusted_nodes.yaml" "$TD/bootstrap_servers.yaml" "$T/blobs/"
+eval "real_trusted_nodes_pin() $(declare -f tn_trusted_nodes_pin | sed 1d)"
+eval "real_bootstrap_servers_pin() $(declare -f tn_bootstrap_servers_pin | sed 1d)"
+XPINS=""
+tn_trusted_nodes_pin() {
+    if [[ -n "$XPINS" && "${1:-}" == testnet ]]; then sha256sum < "$T/blobs/trusted_nodes.yaml" | cut -d' ' -f1; return 0; fi
+    real_trusted_nodes_pin "$@"
+}
+tn_bootstrap_servers_pin() {
+    if [[ -n "$XPINS" && "${1:-}" == testnet ]]; then sha256sum < "$T/blobs/bootstrap_servers.yaml" | cut -d' ' -f1; return 0; fi
+    real_bootstrap_servers_pin "$@"
+}
+CFGD="$T/fx/etc/telcoin"
+MAP="$CFGD/trusted-nodes.yaml"
+MINE="$CFGD/trusted-nodes.local.yaml"
+LAUNCHF="$T/fx/usr/local/libexec/telcoin/tn-start"
+mkdir -p "${LAUNCHF%/*}"
+printf '#!/bin/bash\nexec /opt/telcoin/telcoin-network node --datadir /var/lib/telcoin --http -vvv\n' > "$LAUNCHF"
+# shellcheck disable=SC2034  # read by edit-config.sh
+TARGET_LAUNCH_FILE="$LAUNCHF"
+cat > "$T/h/firewall-setup.sh" <<'FWS'
+#!/bin/sh
+printf 'firewall-setup %s\n' "$*" >> "$REC/ev"
+FWS
+OWNK="own$(printf '%0128d' 0 | tr 0 x)"
+# ni_own -- this node's node-info.yaml: a key and network keys no published map names
+ni_own() {
+    printf 'bls_public_key: %s\np2p_info:\n  primary:\n    network_address: /ip4/198.51.100.99/udp/49590/quic-v1\n    network_key: 4XTTMownp\n  workers:\n    - network_address: /ip4/198.51.100.99/udp/49594/quic-v1\n      network_key: 4XTTMownw\n' "$OWNK" > "$DD/node-info.yaml"
+}
+# closed_node [META LINE...] -- the stale node of node(), in mode closed with no map
+# of the operator's, P2P_COMMITTEE on, this node's node-info.yaml, no installed map;
+# a checkout, no pinned directory, the stand-in serving the five files
+closed_node() {
+    local l
+    node testnet
+    printf 'ADMISSION_MODE=closed\nTRUSTED_NODES_LOCAL_FILE=\nTRUSTED_NODES_FILE=\nP2P_COMMITTEE=on\n' >> "$META"
+    for l in "$@"; do printf '%s\n' "$l" >> "$META"; done
+    ni_own
+    rm -f "$MAP" "$MINE"
+    checkout
+    nopin
+    GIT_BLOBS="$T/blobs"
+}
+keys() { grep -c '^[A-Za-z0-9]' "$1" 2>/dev/null || true; }
+metakey() { grep "^$1=" "$META" 2>/dev/null || true; }
+XPINS=1
+closed_node
+refresh
+check_rc "merge: rc 0" 0 "$RC"
+check "merge: the helper reads the five pinned files and lists committee_peers.yaml" \
+    "fetch rev-parse cat-file cat-file cat-file cat-file cat-file ls-tree" "$(verbs)"
+check "merge: the published files are in the pinned directory" "yes yes" \
+    "$(cmp -s "$TD/trusted_nodes.yaml" "$PIN/trusted_nodes.yaml" && echo yes) $(cmp -s "$TD/bootstrap_servers.yaml" "$PIN/bootstrap_servers.yaml" && echo yes)"
+check "merge: merged before the copy" "Merging the trusted nodes map again|Copying chain configs" \
+    "$(grep -o -E 'Merging the trusted nodes map again|Copying chain configs' "$T/out" | tr '\n' '|' | sed 's/|$//')"
+check "merge: 17 trusted nodes installed, said so" "17 yes" \
+    "$(keys "$MAP") $(has "$OUT" "Trusted nodes: 17 installed in ${MAP}: 7 from trusted_nodes.yaml and 10 bootstrap servers at ${TAG}")"
+check "merge: network-config holds them, and mode Closed" "1 yes" \
+    "$(grep -c '^trusted_nodes:' "$DD/network-config") $(has "$(cat "$DD/network-config")" "  mode: Closed")"
+check "merge: the records" "TRUSTED_NODES_LOCAL_FILE= TRUSTED_NODES_FILE=${MAP}" "$(metakey TRUSTED_NODES_LOCAL_FILE) $(metakey TRUSTED_NODES_FILE)"
+check "merge: the data dir holds the pinned files" "$PINNED" "$(dsums)"
+check "merge: restarted, then the P2P committee allowlist synced, the lock released" "yes yes false" \
+    "$(has "$(ev)" "systemctl restart telcoin") $(has "$(ev)" "firewall-setup --p2p-committee sync") $EDIT_LOCK_HELD"
+# The restart fails: a refresh is not put back, the merged map stays with the
+# chain configs it was merged from.
+closed_node
+ACTIVE_RC=1
+refresh
+ACTIVE_RC=0
+check "merge, the restart fails: nothing put back, said so" "17|${PINNED}|yes|no" \
+    "$(keys "$MAP")|$(dsums)|$(has "$OUT" "Node failed to restart. Check logs:")|$(has "$OUT" "the edit was put back")"
+# The committee check refuses the restart: saved, not applied.
+closed_node
+EPOCH_RC=1
+refresh
+EPOCH_RC=0
+check "merge, the restart refused: saved, not applied, nothing put back" "17|${PINNED}|yes" \
+    "$(keys "$MAP")|$(dsums)|$(has "$OUT" "Changes saved, not applied.")"
+# A new pin for bootstrap_servers.yaml alone (one server fewer): the data dir's
+# three files are current, the pinned directory's servers are not, so it refreshes
+# and the map follows.
+awk 'BEGIN { n = 0 } /^[A-Za-z0-9]/ { n++ } n != 10' "$TD/bootstrap_servers.yaml" > "$T/blobs/bootstrap_servers.yaml"
+refresh
+check "a new servers pin alone: not taken as current, merged again, restarted" "no 16 yes" \
+    "$(has "$OUT" "Nothing to refresh") $(keys "$MAP") $(has "$(ev)" "systemctl restart telcoin")"
+refresh
+check "the same pins again: nothing to refresh" yes "$(has "$OUT" "Nothing to refresh")"
+cp "$TD/bootstrap_servers.yaml" "$T/blobs/bootstrap_servers.yaml"
+# The operator's map names a published server with another network key: the
+# merge is refused, the chain configs and the map stay as they were.
+S1="$(grep -m1 '^[A-Za-z0-9]' "$TD/bootstrap_servers.yaml" | tr -d ':')"
+closed_node "TRUSTED_NODES_LOCAL_FILE=$MINE"
+grep -v '^TRUSTED_NODES_LOCAL_FILE=$' "$META" > "$T/meta.tmp"
+cat "$T/meta.tmp" > "$META"
+printf '%s:\n  primary:\n    network_address: /ip4/203.0.113.40/udp/49590/quic-v1\n    network_key: 4XTTMhub40p\n  workers:\n    0:\n      network_address: /ip4/203.0.113.40/udp/49594/quic-v1\n      network_key: 4XTTMhub40w\n' "$S1" > "$MINE"
+chmod 0644 "$MINE"
+before="$(dsums)"
+refresh
+check "a refused merge: the reason, then Chain configs unchanged." "yes|The trusted nodes map was not merged again (see above). Chain configs unchanged." \
+    "$(has "$OUT" "has network key 4XTTMhub40p… for its primary in ${MINE}")|$(sed -n 's/^  \[ERROR\] //p' "$T/out" | tail -n 1)"
+check "a refused merge: nothing copied, no map, no restart, unlocked before the prompt" "${before}|no|no|${BACK}" \
+    "$(dsums)|$(exists "$MAP")|$(has "$(ev)" "systemctl restart")|$(ev | tail -n 2)"
+# A host set up by an older release: TRUSTED_NODES_FILE names the operator's map the
+# node runs with, and there is no TRUSTED_NODES_LOCAL_FILE. When the node binary
+# cannot be run to check that map, it is kept as the copy with a warning and the
+# refresh goes on, as the merged map's check does.
+HUB="hubAA$(printf '%0126d' 0 | tr 0 a)"
+closed_node
+grep -v '^TRUSTED_NODES_LOCAL_FILE=\|^TRUSTED_NODES_FILE=' "$META" > "$T/meta.tmp"
+printf 'TRUSTED_NODES_FILE=%s\n' "$MAP" >> "$T/meta.tmp"
+cat "$T/meta.tmp" > "$META"
+printf '%s:\n  primary:\n    network_address: /ip4/203.0.113.10/udp/49590/quic-v1/p2p/12D3KooWHubAAP\n    network_key: 4XTTMhubAAp\n  workers:\n    0:\n      network_address: /ip4/203.0.113.10/udp/49594/quic-v1/p2p/12D3KooWHubAAW\n      network_key: 4XTTMhubAAw\n' "$HUB" > "$T/hub.yaml"
+cp "$T/hub.yaml" "$MAP"
+PARSE_RC=4
+refresh
+PARSE_RC=""
+check "an older host, the node check cannot run: warned for the map the node runs with, kept as the copy" "yes|yes" \
+    "$(has "$OUT" "[WARN] could not check ${MAP} with the node binary (could not run the node binary of binary:/opt/telcoin/telcoin-network (exit 126)); the node already runs with it, so it is kept as ${MINE} unchecked")|$(cmp -s "$T/hub.yaml" "$MINE" && echo yes)"
+check "an older host, the node check cannot run: merged, copied, restarted" "18|${PINNED}|yes|TRUSTED_NODES_LOCAL_FILE=${MINE}" \
+    "$(keys "$MAP")|$(dsums)|$(has "$(ev)" "systemctl restart telcoin")|$(metakey TRUSTED_NODES_LOCAL_FILE)"
+# A run stopped once the chain configs are copied (at the restart question, or while
+# the records follow network-config after the copy) puts nothing back and does not
+# say it did: the refresh is done. The run goes through edit-config's exit trap in a
+# subshell, the stop standing in for a SIGINT.
+# refresh_stopped AT -- refresh as above, stopped at the restart question (AT
+# restart) or as the admission records are written (AT records)
+refresh_stopped() {
+    edit_unlock
+    edit_reset_backups
+    : > "$EV"
+    (
+        trap edit_on_exit EXIT
+        confirm() {
+            printf 'asked: %s\n' "$1" >> "$EV"
+            case "$1" in
+                *Restart*) EDIT_SIGNAL=INT; exit 130 ;;
+            esac
+            return 0
+        }
+        if [[ "$1" == records ]]; then
+            # shellcheck disable=SC2034  # read by edit-config.sh's exit trap
+            edit_admission_record() { EDIT_SIGNAL=INT; exit 130; }
+        fi
+        refresh_chain_configs < /dev/null
+    ) > "$T/out" 2>&1
+    RC=$?
+    OUT="$(cat "$T/out")"
+}
+closed_node
+refresh_stopped restart
+check "stopped at the restart question after the copy: nothing put back, no rolled-back line" "130|no|${PINNED}|17|1|TRUSTED_NODES_FILE=${MAP}" \
+    "$RC|$(has "$OUT" "rolled back")|$(dsums)|$(keys "$MAP")|$(grep -c '^trusted_nodes:' "$DD/network-config")|$(metakey TRUSTED_NODES_FILE)"
+closed_node
+refresh_stopped records
+check "stopped after the copy, as the records are written: nothing put back, no rolled-back line" "130|no|${PINNED}|17|1" \
+    "$RC|$(has "$OUT" "rolled back")|$(dsums)|$(keys "$MAP")|$(grep -c '^trusted_nodes:' "$DD/network-config")"
+XPINS=""
+GIT_BLOBS="$FX"
+# --- no pinned trusted_nodes.yaml or bootstrap_servers.yaml: nothing to merge -------------
+# The refresh reads no admission record, launch file or node-info.yaml, and writes no
+# trusted nodes map, network-config or .node-meta: with a key set twice, a mode the
+# scripts do not know, no node-info.yaml, or a usable closed record, it copies and
+# restarts as a node with no mode does.
+# unpinned NAME [META LINE...] -- the stale node of node() with those .node-meta lines
+# and this node's node-info.yaml (none for the NAME "no node-info.yaml"), a checkout,
+# no pinned directory; then the refresh and its checks
+unpinned() {
+    local name="$1" l
+    shift
+    node testnet
+    for l in "$@"; do printf '%s\n' "$l" >> "$META"; done
+    ni_own
+    [[ "$name" != "no node-info.yaml" ]] || rm -f "$DD/node-info.yaml"
+    rm -f "$MAP" "$MINE"
+    checkout
+    nopin
+    cp "$META" "$T/meta.before"
+    refresh
+    check "unpinned, ${name}: copied, asked, restarted as without a mode" "0|${PINNED}|${ASK}
+lock
+baseline
+${RESTART}" "$RC|$(dsums)|$(ev)"
+    check "unpinned, ${name}: nothing merged, no error, no map, no network-config, .node-meta as it was" "no||no|no|same" \
+        "$(has "$OUT" "Merging the trusted nodes map")|$(errors)|$(exists "$MAP")|$(exists "$DD/network-config")|$(cmp -s "$T/meta.before" "$META" && echo same)"
+}
+unpinned "ADMISSION_MODE set twice" ADMISSION_MODE=closed ADMISSION_MODE=open
+unpinned "ADMISSION_MODE=strict" ADMISSION_MODE=strict
+unpinned "no node-info.yaml" ADMISSION_MODE=closed TRUSTED_NODES_LOCAL_FILE= TRUSTED_NODES_FILE=
+unpinned "a closed record" ADMISSION_MODE=closed TRUSTED_NODES_LOCAL_FILE= TRUSTED_NODES_FILE=
+rm -f "$T/h/firewall-setup.sh"
+# shellcheck disable=SC2034  # read by edit-config.sh
+TARGET_LAUNCH_FILE=""
 
 # --- the menu label ------------------------------------------------------------------------
 MENU="$(grep -E '^        echo " 1[0-4]\) ' "$TN_TEST_REPO/edit-config.sh")"

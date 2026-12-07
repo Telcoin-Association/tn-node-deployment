@@ -5,7 +5,8 @@
 #
 #   the values     admission takes open, grace or closed (the node's Open, Grace,
 #                  Closed too) and refuses another word; trusted_nodes takes an
-#                  absolute path or none and needs a recorded admission mode;
+#                  absolute path, default or none, and a path or default needs a
+#                  recorded admission mode;
 #   the release    below MIN_ADMISSION_VERSION the edit is refused, naming the
 #                  floor, with nothing written; a release that cannot be told
 #                  warns and goes on; a docker image is judged by the release
@@ -13,20 +14,29 @@
 #   the render     tn_network_config_render (the library's own, as the service
 #                  user) gets the data dir, the mode, the installed trusted nodes
 #                  map or none, and the bootstrap peers map when the node command
-#                  loads one; .node-meta records ADMISSION_MODE and
-#                  TRUSTED_NODES_FILE as setup-node writes them; the map is
-#                  installed root 0644 through tn_write_root_file from a file;
-#                  show and the menu reflect the settings; trusted_nodes=none
-#                  removes the entry, the map and the record; a bootstrap peers
+#                  loads one; the operator's map is kept as
+#                  trusted-nodes.local.yaml and the map merged from it (on
+#                  testnet, which pins no published file, a byte copy) installed
+#                  as trusted-nodes.yaml, both root 0644 through
+#                  tn_write_root_file from a file; .node-meta records
+#                  ADMISSION_MODE, TRUSTED_NODES_LOCAL_FILE and TRUSTED_NODES_FILE
+#                  as setup-node writes them; show and the menu reflect the
+#                  settings; trusted_nodes=none removes the entry, both maps and
+#                  the record, and default the operator's copy; a bootstrap peers
 #                  edit carries committee_peers along;
 #   the shape      a malformed trusted nodes map, or one with an address the
 #                  node cannot dial, is refused before anything is written
 #                  (the table of trusted_shapes.sh, which
 #                  setup_node_admission_test.sh runs too), and so is a
 #                  bootstrap peers map with such an address;
+#   older hosts    a .node-meta with TRUSTED_NODES_FILE alone has that map kept
+#                  as the operator's copy and recorded; an edit that changes
+#                  nothing else (the menu's too) does not restart the node and
+#                  says so; a node binary that cannot check that map is a
+#                  warning, one that rejects it a refusal;
 #   the restart    the committee guard and the epoch wait run before the
 #                  restart, a refusal puts every file back, and a node that does
-#                  not come back healthy has network-config, the map and
+#                  not come back healthy has network-config, both maps and
 #                  .node-meta rolled back byte for byte;
 #   the allowlist  with P2P_COMMITTEE on, an edit that changed the trusted
 #                  nodes map resyncs the P2P committee allowlist (its floor
@@ -47,7 +57,10 @@
 # and meta_set, edit_backup and the data-dir restore are the real ones, and
 # tn_as_service_user runs through the setpriv, id and getent PATH stubs of
 # network_config_test.sh (telcoin is uid and gid 991, setpriv runs the command as
-# the current user and drops the -T of mv, which busybox and macOS lack).
+# the current user and drops the -T of mv, which busybox and macOS lack). The data
+# dir holds this node's node-info.yaml (ni_own), whose key and network keys no map
+# of this test names, because the merge reads it; the cases that change it put it
+# back.
 # Maintainer tooling (not updater-tracked). bash 3.2 safe.
 # =============================================================================
 
@@ -65,6 +78,7 @@ DD="$FX/var/lib/telcoin"
 NC="$DD/network-config"
 META="$CFG/.node-meta"
 DEST="$CFG/trusted-nodes.yaml"
+LOCAL="$CFG/trusted-nodes.local.yaml"
 PEERS="$CFG/bootstrap-peers.yaml"
 LAUNCH="$FX/usr/local/libexec/telcoin/tn-start"
 MARKER="$FX/opt/telcoin/telcoin-network.version"
@@ -180,9 +194,14 @@ tn_local_rpc_url() { printf 'http://127.0.0.1:8545\n'; }
 tn_launch_runner() { printf '%s\n' "${ECA_SPEC:-binary:$ECA_DIR/fx/opt/telcoin/telcoin-network}"; }
 tn_node_has_flag() { return 0; }
 # the node's parse check: the map it is given goes to parse.map; ECA_PARSE_ERR
-# makes it refuse with that reason, as clap words it
+# makes it refuse with that reason, as clap words it; ECA_PARSE_RC=4 makes it fail
+# as a node binary that cannot be run does
 tn_node_parse_check() {
     printf '%s\n' "$3" > "$ECA_DIR/parse.map"
+    if [ -n "${ECA_PARSE_RC:-}" ]; then
+        printf 'could not run the node binary of %s (exit 126)\n' "$1"
+        return "$ECA_PARSE_RC"
+    fi
     [ -z "${ECA_PARSE_ERR:-}" ] && return 0
     printf "error: invalid value '…' for '--bootstrap-peers <MAP>': %s\n" "$ECA_PARSE_ERR"
     return 1
@@ -221,11 +240,11 @@ drv() {
 logf() { if [[ -f "$1" ]]; then cat "$1"; fi; }
 calls() { grep -E '^(guard|wait|render|systemctl restart)' "$T/calls.log" | tr '\n' ';'; }
 metakey() { grep "^$1=" "$META" 2>/dev/null || true; }
-# snap / same -- save network-config, the map and .node-meta, then compare
-snap() { local f; for f in "$NC" "$DEST" "$META"; do rm -f "$T/snap/${f##*/}"; [[ ! -e "$f" ]] || cp -p "$f" "$T/snap/${f##*/}"; done; }
+# snap / same -- save network-config, both maps and .node-meta, then compare
+snap() { local f; for f in "$NC" "$DEST" "$LOCAL" "$META"; do rm -f "$T/snap/${f##*/}"; [[ ! -e "$f" ]] || cp -p "$f" "$T/snap/${f##*/}"; done; }
 same() {
     local f out=""
-    for f in "$NC" "$DEST" "$META"; do
+    for f in "$NC" "$DEST" "$LOCAL" "$META"; do
         if [[ -e "$T/snap/${f##*/}" ]]; then
             cmp -s "$T/snap/${f##*/}" "$f" || out="${out} ${f##*/}-changed"
         elif [[ -e "$f" ]]; then
@@ -248,13 +267,13 @@ launch() {  # launch [peers]
 reset() {
     local l
     cp "$T/in/default.yaml" "$NC"
-    rm -f "$DEST" "$PEERS" "$T/active.seq" "$T/nrestarts.seq"
+    rm -f "$DEST" "$LOCAL" "$PEERS" "$T/active.seq" "$T/nrestarts.seq"
     launch
     printf 'v0.17.0\n' > "$MARKER"
     printf 'DATA_DIR=%s\nNETWORK=testnet\n' "$DD" > "$META"
     for l in "$@"; do printf '%s\n' "$l" >> "$META"; done
     chmod 0600 "$META"
-    unset ECA_SPEC ECA_GUARD_RC ECA_JSON ECA_NO_WAIT
+    unset ECA_SPEC ECA_GUARD_RC ECA_JSON ECA_NO_WAIT ECA_PARSE_RC
 }
 
 # ---- inputs -------------------------------------------------------------------
@@ -276,6 +295,13 @@ chmod 0644 "$T/in/"*.yaml
 # peers.yaml, so that map is the whole committee
 mkdir -p "$DD/genesis"
 printf -- '---\nauthorities:\n  %s:\n    protocol_key: %s\n    execution_address: "0x0000000000000000000000000000000000000002"\nepoch: 0\nbootstrap_servers: {}\n' "$K2" "$K2" > "$DD/genesis/committee.yaml"
+# ni_own -- this node's node-info.yaml: one worker, a key and network keys no map
+# of this test names, so a merged map is a byte copy of the operator's
+OWNK="own$(printf '%0128d' 0 | tr 0 x)"
+ni_own() {
+    printf 'bls_public_key: %s\np2p_info:\n  primary:\n    network_address: /ip4/198.51.100.99/udp/49590/quic-v1\n    network_key: 4XTTMownp\n  workers:\n    - network_address: /ip4/198.51.100.99/udp/49594/quic-v1\n      network_key: 4XTTMownw\n' "$OWNK" > "$DD/node-info.yaml"
+}
+ni_own
 
 # ---- admission ------------------------------------------------------------------
 reset
@@ -291,11 +317,13 @@ check "admission=closed: render, guard, wait, guard, restart" \
 check "admission=closed: network-config edited as the service user" yes \
     "$(has "$(logf "$T/calls.log")" "setpriv --reuid 991 --regid 991 --clear-groups --no-new-privs -- sh")"
 check "admission=closed: .node-meta written root 0600" "$META 0600 root" "$(grep -F "$META" "$T/rootw.log" | cut -d" " -f1-3 | sort -u)"
-check "admission=closed: TRUSTED_NODES_FILE recorded beside the mode, as setup-node writes it" "TRUSTED_NODES_FILE=" "$(metakey TRUSTED_NODES_FILE)"
+check "admission=closed: TRUSTED_NODES_LOCAL_FILE and TRUSTED_NODES_FILE recorded beside the mode, as setup-node writes them" \
+    "TRUSTED_NODES_LOCAL_FILE= TRUSTED_NODES_FILE=" "$(metakey TRUSTED_NODES_LOCAL_FILE) $(metakey TRUSTED_NODES_FILE)"
 check "admission=closed: the done line" yes "$(has "$OUT" "applied and telcoin healthy")"
 drv show
 check "show: the admission mode from network-config" yes "$(has "$OUT" "Admission mode:              Closed")"
 check "show: no trusted nodes" yes "$(has "$OUT" "Trusted nodes:               none")"
+check "show: none of the operator's" yes "$(has "$OUT" "Your trusted nodes:          none")"
 snap
 drv set admission=closed
 check "admission=closed again: nothing changed, no restart" "0|yes|" \
@@ -310,23 +338,32 @@ check "admission=strict: refused, named" "1 yes" "$RC $(has "$OUT" "admission ta
 check "admission=strict: nothing rendered, nothing restarted, files byte-identical" "|same" "$(calls)|$(same)"
 
 # ---- mainnet: closed without trusted nodes warns, as setup-node does ------------
-W9="Admission closed without --trusted-nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to run --admission closed --trusted-nodes <hubs>."
+W9="Admission closed with no trusted nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to trust the published trusted nodes and bootstrap servers: run with --set trusted_nodes=default, or --set trusted_nodes=<hubs>."
 # on_mainnet -- NETWORK=mainnet in .node-meta instead of testnet
 on_mainnet() { grep -v '^NETWORK=' "$META" > "$T/meta.tmp"; printf 'NETWORK=mainnet\n' >> "$T/meta.tmp"; cat "$T/meta.tmp" > "$META"; }
 reset
 drv set admission=closed
-check "testnet, admission=closed without trusted nodes: no warning" "0 no" "$RC $(has "$OUT" "Admission closed without")"
+check "testnet, admission=closed without trusted nodes: no warning" "0 no" "$RC $(has "$OUT" "Admission closed with no")"
+# Mainnet pins trusted_nodes.yaml and bootstrap_servers.yaml at v1.0.0: the published
+# files of tools/tests/trusted.d/mainnet, the files at that tag, are in its pinned
+# directory, so a closed mainnet node trusts the 17 published nodes unless it is given
+# none, and only then warns.
 reset
 on_mainnet
+mkdir -p "$CFG/chain-configs/mainnet"
+cp "$TN_TEST_DIR/trusted.d/mainnet/trusted_nodes.yaml" "$TN_TEST_DIR/trusted.d/mainnet/bootstrap_servers.yaml" "$CFG/chain-configs/mainnet/"
+drv set admission=closed
+check "mainnet, admission=closed with no map of the operator's: the 17 published nodes, no warning" "0 17 no" \
+    "$RC $(grep -c '^[A-Za-z0-9]' "$DEST" 2>/dev/null) $(has "$OUT" "Admission closed with no")"
+drv set admission=grace
+check "mainnet, admission=grace without trusted nodes: no warning" "0 no" "$RC $(has "$OUT" "Admission closed with no")"
+drv set trusted_nodes=none
 drv set admission=closed
 check "mainnet, admission=closed without trusted nodes: written, with the warning" "0 yes yes" \
-    "$RC $(has "$OUT" "$W9") $(has "$OUT" "Set the hubs with trusted_nodes.")"
-drv set admission=grace
-check "mainnet, admission=grace without trusted nodes: no warning" "0 no" "$RC $(has "$OUT" "Admission closed without")"
-drv set admission=closed
+    "$RC $(has "$OUT" "$W9") $(has "$OUT" "--set trusted_nodes=default")"
 drv set "trusted_nodes=$T/in/t1.yaml"
 drv set admission=closed
-check "mainnet, admission=closed with trusted nodes: no warning" "0 no" "$RC $(has "$OUT" "Admission closed without")"
+check "mainnet, admission=closed with trusted nodes: no warning" "0 no" "$RC $(has "$OUT" "Admission closed with no")"
 export ECA_JSON=true
 drv set trusted_nodes=none
 check "mainnet, trusted_nodes=none on a closed node: the warning as an event" "0 yes" \
@@ -334,7 +371,8 @@ check "mainnet, trusted_nodes=none on a closed node: the warning as an event" "0
 unset ECA_JSON
 drv set admission=open
 drv set trusted_nodes=none
-check "mainnet, trusted_nodes=none on an open node: no warning" "0 no" "$RC $(has "$OUT" "Admission closed without")"
+check "mainnet, trusted_nodes=none on an open node: no warning" "0 no" "$RC $(has "$OUT" "Admission closed with no")"
+rm -rf "$CFG/chain-configs/mainnet"
 
 # ---- the release ----------------------------------------------------------------
 reset
@@ -366,19 +404,27 @@ drv set "trusted_nodes=$T/in/t1.yaml"
 check "trusted_nodes without a mode: refused" "1 yes" "$RC $(has "$OUT" "trusted_nodes needs an admission mode")"
 check "trusted_nodes without a mode: nothing written" "|same" "$(calls)|$(same)"
 drv set trusted_nodes=relative.yaml
-check "trusted_nodes=relative path: refused" "1 yes" "$RC $(has "$OUT" "trusted_nodes takes an absolute path or none")"
+check "trusted_nodes=relative path: refused" "1 yes" "$RC $(has "$OUT" "trusted_nodes takes an absolute path, default or none")"
+drv set trusted_nodes=default
+check "trusted_nodes=default without a mode: refused, nothing written" "1|yes||same" \
+    "$RC|$(has "$OUT" "trusted_nodes needs an admission mode")|$(calls)|$(same)"
 reset ADMISSION_MODE=closed
 drv set "trusted_nodes=$T/in/t1.yaml"
 check_rc "trusted_nodes=FILE: rc 0" 0 "$RC"
-check "trusted_nodes=FILE: installed byte for byte" yes "$(cmp -s "$T/in/t1.yaml" "$DEST" && echo yes)"
-check "trusted_nodes=FILE: installed root 0644 from a file" "$DEST 0644 root file" "$(grep -F "$DEST" "$T/rootw.log")"
+check "trusted_nodes=FILE: kept as the operator's copy byte for byte" yes "$(cmp -s "$T/in/t1.yaml" "$LOCAL" && echo yes)"
+check "trusted_nodes=FILE: installed byte for byte (merged, nothing published on testnet)" yes "$(cmp -s "$T/in/t1.yaml" "$DEST" && echo yes)"
+check "trusted_nodes=FILE: the copy, then the merged map, root 0644 from a file" "$LOCAL 0644 root file
+$DEST 0644 root file" "$(grep -v -F "$META" "$T/rootw.log")"
+check "trusted_nodes=FILE: says what went in" yes "$(has "$OUT" "Trusted nodes: 1 installed in $DEST: 1 from $LOCAL")"
 check "trusted_nodes=FILE: rendered with the installed map" "render $DD closed $DEST none;guard;wait;guard;systemctl restart telcoin;" "$(calls)"
 check "trusted_nodes=FILE: network-config holds the map under trusted_nodes" "$(printf 'trusted_nodes:\n  # hubs for the closed validator\n  %s:\n    primary:' "$K1")" \
     "$(grep -A3 '^trusted_nodes:' "$NC")"
 check "trusted_nodes=FILE: one trusted_nodes entry" 1 "$(grep -c '^trusted_nodes' "$NC")"
-check "trusted_nodes=FILE: TRUSTED_NODES_FILE recorded" "TRUSTED_NODES_FILE=$DEST" "$(metakey TRUSTED_NODES_FILE)"
+check "trusted_nodes=FILE: TRUSTED_NODES_LOCAL_FILE and TRUSTED_NODES_FILE recorded" "TRUSTED_NODES_LOCAL_FILE=$LOCAL TRUSTED_NODES_FILE=$DEST" \
+    "$(metakey TRUSTED_NODES_LOCAL_FILE) $(metakey TRUSTED_NODES_FILE)"
 drv show
 check "show: the trusted nodes map" yes "$(has "$OUT" "Trusted nodes:               $DEST")"
+check "show: the operator's copy" yes "$(has "$OUT" "Your trusted nodes:          $LOCAL")"
 drv set admission=grace
 check "admission=grace with a map: the map is written again" "0 yes" \
     "$RC $(has "$(calls)" "render $DD grace $DEST none")"
@@ -395,9 +441,10 @@ drv set "bootstrap_peers=$T/in/peers.yaml"
 check "bootstrap_peers=FILE with a mode: committee_peers follows" "0 yes 1" \
     "$RC $(has "$(calls)" "render $DD closed $DEST $PEERS") $(grep -c '^committee_peers:' "$NC")"
 drv set trusted_nodes=none
-check "trusted_nodes=none: rc 0, no trusted_nodes entry, the map removed" "0 0 gone" \
-    "$RC $(grep -c '^trusted_nodes' "$NC") $([[ -e "$DEST" ]] && echo there || echo gone)"
-check "trusted_nodes=none: TRUSTED_NODES_FILE emptied, as setup-node writes it" "TRUSTED_NODES_FILE=" "$(metakey TRUSTED_NODES_FILE)"
+check "trusted_nodes=none: rc 0, no trusted_nodes entry, both maps removed" "0 0 gone gone" \
+    "$RC $(grep -c '^trusted_nodes' "$NC") $([[ -e "$DEST" ]] && echo there || echo gone) $([[ -e "$LOCAL" ]] && echo there || echo gone)"
+check "trusted_nodes=none: TRUSTED_NODES_LOCAL_FILE none, TRUSTED_NODES_FILE emptied, as setup-node writes them" \
+    "TRUSTED_NODES_LOCAL_FILE=none TRUSTED_NODES_FILE=" "$(metakey TRUSTED_NODES_LOCAL_FILE) $(metakey TRUSTED_NODES_FILE)"
 check "trusted_nodes=none: the mode and committee peers stay" "ADMISSION_MODE=closed 1" "$(metakey ADMISSION_MODE) $(grep -c '^committee_peers:' "$NC")"
 snap
 drv set trusted_nodes=none
@@ -405,14 +452,15 @@ check "trusted_nodes=none again: nothing changed, no restart" "0|yes||same" \
     "$RC|$(has "$OUT" "nothing changed")|$(calls | sed 's/^render[^;]*;//')|$(same)"
 reset
 drv set trusted_nodes=none
-check "trusted_nodes=none, nothing set: no render, no restart, both keys recorded empty" \
-    "0||yes|ADMISSION_MODE= TRUSTED_NODES_FILE=" \
-    "$RC|$(calls)|$(has "$OUT" "only its record in .node-meta changed, which the node does not read, so telcoin was not restarted")|$(metakey ADMISSION_MODE) $(metakey TRUSTED_NODES_FILE)"
+check "trusted_nodes=none, nothing set: no render, no restart, the three keys recorded, TRUSTED_NODES_LOCAL_FILE none" \
+    "0||yes|ADMISSION_MODE= TRUSTED_NODES_LOCAL_FILE=none TRUSTED_NODES_FILE=" \
+    "$RC|$(calls)|$(has "$OUT" "only its record in .node-meta changed, which the node does not read, so telcoin was not restarted")|$(metakey ADMISSION_MODE) $(metakey TRUSTED_NODES_LOCAL_FILE) $(metakey TRUSTED_NODES_FILE)"
 snap
 drv set trusted_nodes=none
 check "trusted_nodes=none, nothing set, again: nothing changed" "0 yes same" "$RC $(has "$OUT" "nothing changed") $(same)"
-# an older .node-meta without TRUSTED_NODES_FILE, network-config already Closed:
-# the key is filled in, and the node is not restarted for it
+# a .node-meta without TRUSTED_NODES_FILE (a --json keygen records the operator's
+# map alone), network-config already Closed: the key is filled in, and the node is
+# not restarted for it
 reset
 drv set admission=closed
 grep -v '^TRUSTED_NODES_FILE=' "$META" > "$T/meta.tmp"
@@ -424,14 +472,91 @@ check "admission=closed, the node already Closed, the key absent: recorded, no r
 check "admission=closed, only .node-meta changed: the done event" yes \
     "$(has "$(logf "$T/events")" '"event":"done","ok":true,"field":"admission","value":"closed","msg":"admission is already closed for the node; only its record in .node-meta changed')"
 unset ECA_JSON
-grep -v '^TRUSTED_NODES_FILE=' "$META" > "$T/meta.tmp"
+# an older .node-meta, without either key of the trusted nodes maps: both filled in
+grep -v '^TRUSTED_NODES_FILE=\|^TRUSTED_NODES_LOCAL_FILE=' "$META" > "$T/meta.tmp"
 cat "$T/meta.tmp" > "$META"
 DRV_IN="$T/in/menu.txt"
 printf '3\n\n' > "$DRV_IN"
 drv menu-admission
-check "menu: Closed again, the key absent: recorded, no restart offered" "TRUSTED_NODES_FILE=||yes" \
-    "$(metakey TRUSTED_NODES_FILE)|$(calls | sed 's/^render[^;]*;//')|$(has "$OUT" "only its record in .node-meta changed, which the node does not read, so no restart is needed")"
+check "menu: Closed again, both keys absent: recorded, no restart offered" "TRUSTED_NODES_LOCAL_FILE= TRUSTED_NODES_FILE=||yes" \
+    "$(metakey TRUSTED_NODES_LOCAL_FILE) $(metakey TRUSTED_NODES_FILE)|$(calls | sed 's/^render[^;]*;//')|$(has "$OUT" "only its record in .node-meta changed, which the node does not read, so no restart is needed")"
 DRV_IN=""
+
+# ---- a host set up by an older release ------------------------------------------
+# .node-meta records TRUSTED_NODES_FILE, the operator's map as it was installed and as
+# network-config holds it, and no TRUSTED_NODES_LOCAL_FILE. The first edit keeps that
+# map as the operator's copy and records it; on testnet, which pins no published
+# file, the merged map is the same bytes, so an edit that changes nothing else
+# changes nothing the node reads and does not restart it.
+# legacy -- such a host in mode closed with the hubs of t2.yaml, every file kept (snap)
+legacy() {
+    reset ADMISSION_MODE=closed
+    drv set "trusted_nodes=$T/in/t2.yaml"
+    grep -v '^TRUSTED_NODES_LOCAL_FILE=' "$META" > "$T/meta.tmp"
+    cat "$T/meta.tmp" > "$META"
+    rm -f "$LOCAL"
+    snap
+}
+LEGACY_RECORDS="TRUSTED_NODES_LOCAL_FILE=$LOCAL TRUSTED_NODES_FILE=$DEST"
+LEGACY_ONLY="only its records in .node-meta and trusted-nodes.local.yaml changed, which the node does not read"
+legacy
+check "legacy host: TRUSTED_NODES_FILE alone, no copy, network-config holds the map" "TRUSTED_NODES_FILE=$DEST|no|2" \
+    "$(metakey TRUSTED_NODES_LOCAL_FILE)$(metakey TRUSTED_NODES_FILE)|$([[ -e "$LOCAL" ]] && echo yes || echo no)|$(grep -c -e "^  $K1:" -e "^  $K2:" "$NC")"
+drv set admission=closed
+check "legacy host, admission=closed again: rc 0, rendered, not restarted" "0|render $DD closed $DEST none;" "$RC|$(calls)"
+check "legacy host, admission=closed again: the map and network-config byte-identical, the copy made, .node-meta changed" \
+    "trusted-nodes.local.yaml-new .node-meta-changed" "$(same)"
+check "legacy host, admission=closed again: the copy holds the map the node runs with, both keys recorded" "yes|$LEGACY_RECORDS" \
+    "$(cmp -s "$T/in/t2.yaml" "$LOCAL" && echo yes)|$(metakey TRUSTED_NODES_LOCAL_FILE) $(metakey TRUSTED_NODES_FILE)"
+check "legacy host, admission=closed again: says the node was not restarted and why" yes \
+    "$(has "$OUT" "admission is already closed for the node; ${LEGACY_ONLY}, so telcoin was not restarted")"
+snap
+drv set admission=closed
+check "legacy host, admission=closed once more: nothing changed" "0|yes||same" \
+    "$RC|$(has "$OUT" "admission is already closed; nothing changed")|$(calls | sed 's/^render[^;]*;//')|$(same)"
+legacy
+drv set bootstrap_peers=none
+check "legacy host, bootstrap_peers=none with no peers map: rc 0, rendered, not restarted" "0|render $DD closed $DEST none;" "$RC|$(calls)"
+check "legacy host, bootstrap_peers=none: the map, network-config and the launch file byte-identical, the copy and the record written" \
+    "trusted-nodes.local.yaml-new .node-meta-changed|0|yes|$LEGACY_RECORDS" \
+    "$(same)|$(grep -c -- '--bootstrap-peers' "$LAUNCH")|$(cmp -s "$T/in/t2.yaml" "$LOCAL" && echo yes)|$(metakey TRUSTED_NODES_LOCAL_FILE) $(metakey TRUSTED_NODES_FILE)"
+check "legacy host, bootstrap_peers=none: says the node was not restarted and why" yes \
+    "$(has "$OUT" "bootstrap_peers is already none for the node; ${LEGACY_ONLY}, so telcoin was not restarted")"
+legacy
+DRV_IN="$T/in/menu.txt"
+printf '3\n\n' > "$DRV_IN"
+drv menu-admission
+DRV_IN=""
+check "legacy host, menu: Closed again: rendered, no restart offered" "render $DD closed $DEST none;|no|no|" \
+    "$(calls)|$(has "$OUT" "Admission mode saved")|$(has "$OUT" "Applying changes")|$(grep '^systemctl daemon-reload' "$T/calls.log")"
+check "legacy host, menu: the map and network-config byte-identical, the copy and the record written" \
+    "trusted-nodes.local.yaml-new .node-meta-changed|$LEGACY_RECORDS" "$(same)|$(metakey TRUSTED_NODES_LOCAL_FILE) $(metakey TRUSTED_NODES_FILE)"
+check "legacy host, menu: says no restart is needed and why" yes \
+    "$(has "$OUT" "Admission mode is already set that way for the node; ${LEGACY_ONLY}, so no restart is needed.")"
+# The node binary cannot be run to check the map the node already runs with: a
+# warning, and the edit applies as it did before the map was kept as a copy. A map
+# the node rejects still stops the edit, and so does the operator's new map that
+# cannot be checked.
+legacy
+export ECA_PARSE_RC=4
+drv set admission=open
+check "legacy host, the node check cannot run, admission=open: applied, restarted" "0|render $DD open $DEST none;guard;wait;guard;systemctl restart telcoin;|yes" \
+    "$RC|$(calls)|$(has "$(cat "$NC")" "  mode: Open")"
+check "legacy host, the node check cannot run: warned for the map the node runs with, kept as the copy" "yes|yes|yes" \
+    "$(has "$OUT" "[WARN] could not check $DEST with the node binary (could not run the node binary of binary:$T/fx/opt/telcoin/telcoin-network (exit 126)); the node already runs with it, so it is kept as $LOCAL unchecked")|$(cmp -s "$T/in/t2.yaml" "$LOCAL" && echo yes)|$(cmp -s "$T/in/t2.yaml" "$DEST" && echo yes)"
+reset ADMISSION_MODE=closed
+snap
+export ECA_PARSE_RC=4
+drv set "trusted_nodes=$T/in/t1.yaml"
+unset ECA_PARSE_RC
+check "the node check cannot run, trusted_nodes=FILE: the operator's new map is refused, nothing changed" "1|yes||same" \
+    "$RC|$(has "$OUT" "could not check $T/in/t1.yaml with the node binary: could not run the node binary")|$(calls)|$(same)"
+legacy
+export ECA_PARSE_ERR="invalid network key"
+drv set admission=open
+unset ECA_PARSE_ERR
+check "legacy host, the node rejects the map it runs with: refused, nothing rendered or restarted, every file as it was" "1|yes||same" \
+    "$RC|$(has "$OUT" "the node rejects $DEST as a trusted nodes map (invalid network key;")|$(calls)|$(same)"
 
 # ---- the shape: refused before anything is written ----------------------------
 # bad NAME WANT -- $T/in/bad.yaml is refused naming WANT, nothing written
@@ -510,14 +635,14 @@ chmod 0644 "$T/in/good.yaml"
 drv set "trusted_nodes=$T/in/good.yaml"
 check "a 132-character key and worker 0: installed" "0 yes" "$RC $(cmp -s "$T/in/good.yaml" "$DEST" && echo yes)"
 check "the node is given the map with its workers as a list" "$(sed 's/^    0:   # the one worker$/    -/' "$T/in/good.yaml")" "$(cat "$T/parse.map")"
-printf 'p2p_info:\n  primary:\n    network_address: /ip4/127.0.0.1/udp/49590/quic-v1\n    network_key: k\n  workers:\n    - network_address: /ip4/127.0.0.1/udp/49594/quic-v1\n      network_key: k0\n    - network_address: /ip4/127.0.0.1/udp/49595/quic-v1\n      network_key: k1\n' > "$DD/node-info.yaml"
+printf 'bls_public_key: %s\np2p_info:\n  primary:\n    network_address: /ip4/127.0.0.1/udp/49590/quic-v1\n    network_key: k\n  workers:\n    - network_address: /ip4/127.0.0.1/udp/49594/quic-v1\n      network_key: k0\n    - network_address: /ip4/127.0.0.1/udp/49595/quic-v1\n      network_key: k1\n' "$OWNK" > "$DD/node-info.yaml"
 { prim "$K1"; printf '  workers:\n'; wk 0; wk 1; } > "$T/in/two.yaml"
 chmod 0644 "$T/in/two.yaml"
 drv set "trusted_nodes=$T/in/two.yaml"
 check "workers 0 and 1 on a node whose node-info.yaml lists two: installed" "0 yes" "$RC $(cmp -s "$T/in/two.yaml" "$DEST" && echo yes)"
 cp "$T/in/good.yaml" "$T/in/bad.yaml"
 bad "worker 0 alone on a node of two workers" "the workers of ${K1:0:16}... name 1 of the 2 workers this node runs: each entry holds workers 0 to 1"
-rm -f "$DD/node-info.yaml"
+ni_own
 hub "$K1" 10 | awk '{ printf "%s\r\n", $0 }' > "$T/in/good.yaml"
 drv set "trusted_nodes=$T/in/good.yaml"
 check "CRLF line ends: installed as given, the node given the map without them" "0 yes yes" \
@@ -775,12 +900,12 @@ drv set admission=closed
 check "admission=closed, this node's entry with its own keys: committee_peers is the map, no warning" \
     "0|$(echo 'committee_peers:'; sed 's/^/  /' "$T/in/peers-both.yaml")|no" \
     "$RC|$(sed -n '/^committee_peers:/,$p' "$NC")|$(has "$OUT" "WARN")"
-rm -f "$DD/node-info.yaml"
+ni_own
 
 # ---- the library and --help -----------------------------------------------------
 help="$(bash "$TN_TEST_REPO/edit-config.sh" --help 2>&1)"
 check "--help names admission and trusted_nodes" "yes yes" \
-    "$(has "$help" "admission=open|grace|closed") $(has "$help" "trusted_nodes=<path>|none")"
+    "$(has "$help" "admission=open|grace|closed") $(has "$help" "trusted_nodes=<path>|default|none")"
 mkdir -p "$T/old"
 cp -R "$TN_TEST_REPO/lib" "$T/old/lib"
 sed 's/^tn_network_config_render() {/tn_ncr_gone() {/' "$TN_TEST_REPO/lib/common.sh" > "$T/old/lib/common.sh"

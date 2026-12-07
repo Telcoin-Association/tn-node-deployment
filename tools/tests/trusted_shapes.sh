@@ -30,7 +30,9 @@
 #                     the hub K2 well formed after it.
 #
 # The shapes are the malformed maps of a review of both scripts plus the
-# entries the node itself was seen to refuse, keep undialed or take. The hubs
+# entries the node itself was seen to refuse, keep undialed or take; rpc-null
+# and header-doc are the layout of the maps telcoin-network publishes (a
+# comment header, then "---", and rpc: ~ on each endpoint). The hubs
 # carry the network keys and peer ids of two real hubs, so every row can be
 # run on the node itself with K1 and K2 real BLS keys: each class above is
 # what the node did with its row. Maintainer tooling (not updater-tracked).
@@ -46,6 +48,8 @@ kept quoted
 kept quoted-fields
 kept crlf
 kept bom
+kept rpc-null
+kept header-doc
 was workers-list is not a worker id
 was node-info-entry name is not a field of a trusted node
 was no-network-key has no network_key
@@ -116,6 +120,10 @@ shape_map() {
         quoted) _shape_hub "$k1" 20 | sed 's|network_address: \(.*\)$|network_address: "\1"|' ;;
         quoted-fields) _shape_hub "$k1" 20 | sed -E 's/^( *)(primary|workers|network_address):/\1"\2":/' ;;
         bom) printf '\357\273\277'; _shape_hub "$k1" 20 ;;
+        rpc-null) _shape_hub "$k1" 20 | awk '{ print } /^    network_key:/ { print "    rpc: ~" } /^      network_key:/ { print "      rpc: ~" }' ;;
+        header-doc)
+            printf '# Trusted nodes for this validator: hubs it keeps a connection to.\n#\n# Each entry is keyed by the BLS public key of the hub.\n---\n'
+            _shape_hub "$k1" 20 ;;
         workers-list)
             _shape_hub "$k1" 20 | sed -e '/^    0:$/d' -e 's|^      network_address|    - network_address|' ;;
         node-info-entry)

@@ -7,8 +7,9 @@
 # Runs run.sh on small test files written under TN_TEST_TMP and checks: the
 # exit status and summary for passing and failing files, that a file's lines
 # print as one block when files run side by side, largest file first, the
-# TN_TEST_SHARD slices, closed standard input, the rc 2 refusals, and that the
-# runner leaves no tn_run.* directory behind. bash 3.2 safe.
+# TN_TEST_SHARD slices, closed standard input, the rc 2 refusals, that the lock
+# holds under a mkdir that exits 0 in two processes at once (uutils), and that
+# the runner leaves no tn_run.* directory behind. bash 3.2 safe.
 # =============================================================================
 
 set -u
@@ -124,6 +125,49 @@ for bad in 0 x 01 -1; do
     check_rc "TN_TEST_JOBS=$bad: rc 2" 2 "$rc"
     check_has "TN_TEST_JOBS=$bad: message" "run.sh: TN_TEST_JOBS must be a whole number above 0, not \"$bad\"" "$OUT"
 done
+
+# --- the lock holds where mkdir says yes to two -------------------------------------
+# uutils mkdir 0.10.0 (Ubuntu 26.04) exits 0 in both of two processes that create
+# one directory at the same moment. The stand-in answers the same way: a call
+# with one operand and no option runs the real mkdir and exits 0 whenever the
+# directory exists afterwards; any other call is the real mkdir. So that the
+# moment is not left to chance, the first such call to succeed returns only once
+# a second one has succeeded too; every worker takes the lock first thing, so a
+# second call comes (the wait ends after 100 polls all the same, so a lone call
+# cannot hang the test). Two workers then hold a mkdir lock at once, and one of
+# their rmdirs finds the directory gone.
+mkdir -p "$T/bin" "$T/mk"
+cat > "$T/bin/mkdir" <<'EOF'
+#!/bin/sh
+if [ $# -ne 1 ]; then exec "$RS_MKDIR" "$@"; fi
+case "$1" in -*) exec "$RS_MKDIR" "$@" ;; esac
+"$RS_MKDIR" "$1" 2>/dev/null || [ -d "$1" ] || exit 1
+echo ok >> "$RS_MK/ok"
+if ( set -C; : > "$RS_MK/first" ) 2>/dev/null; then
+    n=0
+    until [ "$(wc -l < "$RS_MK/ok")" -ge 2 ] || [ "$n" -ge 100 ]; do
+        sleep 0.05 2>/dev/null || sleep 1
+        n=$((n + 1))
+    done
+fi
+exit 0
+EOF
+chmod 0755 "$T/bin/mkdir"
+for k in 1 2 3 4 5 6 7 8; do
+    printf '#!/usr/bin/env bash\necho q%s\n' "$k" > "$D/q${k}_test.sh"
+done
+want="$(printf '%s\n' "$D"/q*_test.sh | sort)"
+real_mkdir="$(type -P mkdir)"
+rc=0
+OUT="$(RS_MKDIR="$real_mkdir" RS_MK="$T/mk" PATH="$T/bin:$PATH" TN_TEST_JOBS=4 \
+    "$BASH" "$RUN" "$D"/q*_test.sh 2> "$T/mk.err")" || rc=$?
+check_rc "mkdir says yes to two: rc 0" 0 "$rc"
+check "mkdir says yes to two: nothing on standard error" "" "$(cat "$T/mk.err")"
+check "mkdir says yes to two: each file's header once" "$want" \
+    "$(printf '%s\n' "$OUT" | awk '/^== .* \(bash / { sub(/^== /, ""); sub(/ \(bash .*$/, ""); print }' | sort)"
+check "mkdir says yes to two: each file's exit line once" "$want" \
+    "$(printf '%s\n' "$OUT" | awk '/^== .*: exit 0 \(/ { sub(/^== /, ""); sub(/: exit 0 \(.*$/, ""); print }' | sort)"
+check_has "mkdir says yes to two: final line" "8 test file(s), 0 failed (bash $BASH_VERSION)" "$OUT"
 
 # --- more workers than files, and the temp directory ---------------------------------
 rc=0

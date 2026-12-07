@@ -36,7 +36,9 @@ readonly MAINNET_EXPLORER="https://telscan.io"
 # 0 each of them refuses before anything on the host changes. It was flipped to 1
 # for the launch, in the same change that pins the mainnet chain configs
 # (tn_chain_config_pin), the mainnet bootstrap servers
-# (MAINNET_BOOTSTRAP_SERVERS_SHA256) and the worker gateway (lib/gateway.sh
+# (MAINNET_BOOTSTRAP_SERVERS_SHA256), the trusted nodes
+# (MAINNET_TRUSTED_NODES_SHA256), the genesis validators' peer map
+# (MAINNET_COMMITTEE_PEERS_SHA256) and the worker gateway (lib/gateway.sh
 # GW_MAINNET_IMAGE_PIN with GW_MAINNET_PIN_RELEASE), and sets
 # MIN_SOURCE_VERSION_MAINNET, all from telcoin-network v1.0.0.
 # ui/test_mainnet_flag.py fails when this is 1 and any of them is empty.
@@ -129,7 +131,7 @@ readonly DEFAULT_WORKER_PORT="49594"
 readonly DEFAULT_RPC_PORT="8545"
 # network-gated: the comment names the testnet fleet; 9101 is the default on every network
 readonly DEFAULT_METRICS_PORT="9101"   # node loopback Prometheus endpoint (matches the adiri fleet)
-readonly COMMON_VERSION="2.2.13"
+readonly COMMON_VERSION="2.2.14"
 
 # The operator runbook, for any message that should point operators at it.
 readonly TN_OPERATOR_GUIDE_URL="https://github.com/Telcoin-Association/tn-node-deployment/blob/main/OPERATOR.md"
@@ -3744,6 +3746,418 @@ tn_local_worker_count() {
     printf '%s\n' "$ports" | awk 'END { print NR }'
 }
 
+# tn_trusted_nodes_merge DEST DATA_DIR LOCAL TRUSTED SERVERS PEERS [progress-fn] --
+# write to DEST the trusted nodes map of a closed install (this repository's #105):
+# the entries of LOCAL, the operator's map, then those of TRUSTED, the network's
+# pinned trusted_nodes.yaml, then those of SERVERS, its pinned
+# bootstrap_servers.yaml. Each is an absolute path or none. A BLS key keeps the
+# entry of the first source that names it, so the operator's entry wins over a
+# published one, and this node's own key (bls_public_key of
+# DATA_DIR/node-info.yaml) is left out of every source, with an info line. N is
+# the number of workers this node runs (tn_local_worker_count DATA_DIR): a
+# published entry that lists more keeps workers 0 to N-1, with an info line, and
+# one that lacks any of them is left out with a warning, because the node refuses
+# a trusted entry without every worker id it runs. The operator's entries are
+# never trimmed or left out for their workers, whether DEST is a copy of LOCAL
+# or not: tn_trusted_nodes_shape_ok, which the callers run on DEST, holds them
+# to 0 to N-1. PEERS, the bootstrap map when it is the pinned
+# committee_peers.yaml, is compared and never merged. The sources are refused as
+# the node refuses them at start: one BLS key with two network keys for one swarm
+# (the primary or a worker id), one network key under two BLS keys, or a key
+# other than this node's with one of this node's network keys (node-info.yaml;
+# not checked against PEERS, as the node does not check its bootstrap map against
+# its own keys). An entry left out because an earlier source names its key is
+# compared too, so a published entry that contradicts the operator's stops the
+# merge instead of being dropped unseen; an entry left out as this node's own key,
+# or for lacking a worker id this node runs, is not, as the node never reads it.
+# When the operator's file is one of the two, the refusal says to correct the entry
+# there; when both are published files, it says neither can be corrected and names
+# none (no trusted nodes) as the way through. Each file is read as
+# _tn_node_info_flat reads block YAML, so a list of workers and a map of worker ids
+# read alike and comments, "---", a byte order mark and CRLF line ends are read
+# past. Each entry, the operator's too (without its comments), is written in block
+# YAML: the key, then primary and workers by id, each with its network_address and
+# network_key and an rpc only when it is not null (one value quoted as needed, a
+# flow map as written), so a published entry with rpc: ~ and one without rpc give
+# the same text. When no published entry is added and no operator entry is left
+# out, DEST is a byte copy of LOCAL (empty when LOCAL is none). Info and warning
+# lines go to progress-fn (_tn_c4_say, kinds log and warn), with its stdout sent
+# to stderr, or to stderr without one, so a caller that captures the result with
+# $(...) reads the counts line alone.
+#   rc 0  DEST written; prints "<o> <p> <b>", the entries kept from LOCAL, TRUSTED
+#         and SERVERS
+#   rc 1  refused: a contradiction above, or a source that is not a map keyed by
+#         BLS public key or is indented with a tab; the reason on stdout
+#   rc 4  a file cannot be read (a node-info.yaml without bls_public_key
+#         included), an argument is not one of the above, or DEST cannot be
+#         written; the reason on stdout
+tn_trusted_nodes_merge() {
+    local dest="${1:-}" dd="${2:-}" fn="${7:-}" tab=$'\t' ni nwk name f flat rc stream="" prog out line counts=""
+    if [[ $# -lt 6 || "$dest" != /* || -z "$dd" ]]; then
+        printf 'tn_trusted_nodes_merge: expected DEST DATA_DIR LOCAL TRUSTED SERVERS PEERS [progress-fn], DEST an absolute path.\n'
+        return 4
+    fi
+    ni="${dd%/}/node-info.yaml"
+    # one stream for one awk: per input a "#src<TAB>NAME<TAB>PATH" line, then the
+    # file flattened (node-info.yaml first, then the sources in merge order)
+    for name in node LOCAL TRUSTED SERVERS PEERS; do
+        case "$name" in
+            node) f="$ni" ;;
+            LOCAL) f="$3" ;;
+            TRUSTED) f="$4" ;;
+            SERVERS) f="$5" ;;
+            *) f="$6" ;;
+        esac
+        if [[ "$name" != node ]]; then
+            [[ "$f" != none ]] || continue
+            if [[ "$f" != /* ]]; then
+                printf "Trusted nodes: '%s' is neither an absolute path nor none, so the trusted nodes map was not merged.\n" "$f"
+                return 4
+            fi
+        fi
+        rc=0
+        if [[ -f "$f" && -r "$f" ]]; then
+            flat="$(_tn_node_info_flat "$f")" || rc=$?
+        else
+            rc=2
+        fi
+        if [[ "$name" == node && "$rc" -ne 0 ]]; then
+            printf "cannot read this node's BLS key from %s, so the trusted nodes map was not merged\n" "$ni"
+            return 4
+        elif [[ "$rc" -eq 3 ]]; then
+            printf 'Trusted nodes: %s is indented with a tab, which YAML forbids, so the trusted nodes map was not merged.\n' "$f"
+            return 1
+        elif [[ "$rc" -ne 0 ]]; then
+            printf 'Trusted nodes: cannot read %s, so the trusted nodes map was not merged.\n' "$f"
+            return 4
+        fi
+        stream="${stream}#src${tab}${name}${tab}${f}"$'\n'"${flat}"$'\n'
+    done
+    nwk="$(tn_local_worker_count "$dd")" || nwk=1
+    [[ "$nwk" =~ ^[1-9][0-9]*$ ]] || nwk=1
+    # The awk text holds no single quote; sq carries one. Its tables are keyed by
+    # source (LOCAL, TRUSTED, SERVERS, PEERS), BLS key and swarm: "p" the primary,
+    # "w<id>" a worker. It prints, on success, "copy" (DEST is LOCAL byte for
+    # byte) or the map as "map<TAB><line>", then the info and warning lines as
+    # "<kind><TAB><text>" and "count<TAB><o> <p> <b>"; a refusal is its reason
+    # alone and exit 1; exit 4 is a node-info.yaml without bls_public_key.
+    # shellcheck disable=SC2016
+    prog='
+        function short(k) { return substr(k, 1, 16) "…" }
+        function swarm(sw) { return (sw == "p") ? "primary" : "worker " substr(sw, 2) }
+        function refuse(m) { print m; exit 1 }
+        function say(kind, m) { MS[++nm] = kind "\t" m }
+        function bls(k) { return k ~ ("^" b58 "+$") && length(k) >= 131 && length(k) <= 132 }
+        # a scalar as YAML: plain when it is plainly safe, else single-quoted
+        function yv(v) {
+            if (v ~ /^[A-Za-z0-9\/][-A-Za-z0-9\/:._~%+=@]*$/) return v
+            gsub(sq, sq sq, v)
+            return sq v sq
+        }
+        # fix(s0, f0): the end of a refusal whose first entry is in source s0, file
+        # f0, and whose second is in a later source: the operator can correct
+        # their own file, never a published one
+        function fix(s0, f0) {
+            if (s0 == "LOCAL") return "Correct or remove the entry in " f0 "."
+            return "Both files are published with the network" sq "s chain configs, so neither can be corrected here; set the trusted nodes to none to install without the published nodes, and report it."
+        }
+        # bind(s, k, sw): the network key of swarm sw of entry k of source s,
+        # against this node, the keys bound so far and their owners
+        function bind(s, k, sw,    nk) {
+            nk = N[s, k, sw]
+            if (nk == "") return
+            if (s != "PEERS" && (nk in MINE))
+                refuse("Trusted nodes: " short(k) " has network key " short(nk) " for its " swarm(sw) " in " F[s] ", which is one of this node" sq "s own network keys (" F["node"] "); the node refuses to start with it. Correct or remove the entry in " F[s] ".")
+            if (((sw, k) in BK) && BK[sw, k] != nk)
+                refuse("Trusted nodes: " short(k) " has network key " short(BK[sw, k]) " for its " swarm(sw) " in " BF[sw, k] " and " short(nk) " in " F[s] "; the node refuses to start with both. " fix(BS[sw, k], BF[sw, k]))
+            if ((nk in PK) && PK[nk] != k)
+                refuse("Trusted nodes: network key " short(nk) " is the " swarm(PS[nk]) " network key of " short(PK[nk]) " in " PF[nk] " and the " swarm(sw) " network key of " short(k) " in " F[s] "; the node refuses to start with both. " fix(PN[nk], PF[nk]))
+            if (!((sw, k) in BK)) { BK[sw, k] = nk; BF[sw, k] = F[s]; BS[sw, k] = s }
+            if (!(nk in PK)) { PK[nk] = k; PF[nk] = F[s]; PS[nk] = sw; PN[nk] = s }
+        }
+        # endpoint(s, k, sw, ind): the lines of one endpoint, indented by ind; an
+        # rpc given as one value is written through yv, unless it is a flow map
+        # or list, which is written as its raw text
+        function endpoint(s, k, sw, ind,    j, r) {
+            if (A[s, k, sw] != "") ML[++nl] = ind "network_address: " yv(A[s, k, sw])
+            if (N[s, k, sw] != "") ML[++nl] = ind "network_key: " yv(N[s, k, sw])
+            r = R[s, k, sw]
+            if (r != "") {
+                j = substr(r, 1, 1) substr(r, length(r), 1)
+                ML[++nl] = ind "rpc: " ((j == "{}" || j == "[]") ? r : yv(r))
+                return
+            }
+            r = 0
+            for (j = 1; j <= RN[s, k, sw]; j++) {
+                if (RV[s, k, sw, j] == "" || index(RK[s, k, sw, j], ".")) continue
+                if (!r++) ML[++nl] = ind "rpc:"
+                ML[++nl] = ind "  " RK[s, k, sw, j] ": " yv(RV[s, k, sw, j])
+            }
+        }
+        BEGIN {
+            FS = "\t"
+            # every character listed: in a UTF-8 locale a range matches more
+            b58 = "[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]"
+            nwk += 0
+        }
+        $0 == "" { next }
+        $1 == "#src" { s = $2; F[s] = $3; next }
+        {
+            p = $1
+            v = substr($0, length(p) + 2)
+            if (s == "node") { NI[p] = v; next }
+            k = p
+            r = ""
+            if ((i = index(p, ".")) > 0) { k = substr(p, 1, i - 1); r = substr(p, i + 1) }
+            if (!((s, k) in E)) { E[s, k] = 1; O[s, ++NE[s]] = k }
+            if (index(r, "primary.") == 1) {
+                sw = "p"
+                f = substr(r, 9)
+            } else if (index(r, "workers.") == 1) {
+                r = substr(r, 9)
+                f = ""
+                if ((i = index(r, ".")) > 0) { f = substr(r, i + 1); r = substr(r, 1, i - 1) }
+                if (r !~ /^[0-9]+$/) next
+                id = r + 0
+                if (!((s, k, id) in W)) { W[s, k, id] = 1; WO[s, k, ++WC[s, k]] = id; if (id + 1 > WM[s, k]) WM[s, k] = id + 1 }
+                sw = "w" id
+            } else next
+            if (f == "network_address") A[s, k, sw] = v
+            else if (f == "network_key") N[s, k, sw] = v
+            else if (f == "rpc") R[s, k, sw] = v
+            else if (index(f, "rpc.") == 1) { j = ++RN[s, k, sw]; RK[s, k, sw, j] = substr(f, 5); RV[s, k, sw, j] = v }
+        }
+        END {
+            own = NI["bls_public_key"]
+            if (own == "") exit 4
+            # this node: its primary and every worker it runs (or the single worker
+            # of an old node-info.yaml)
+            if (NI["p2p_info.primary.network_key"] != "") MINE[NI["p2p_info.primary.network_key"]] = 1
+            for (i = 0; ("p2p_info.workers." i ".network_key") in NI; i++)
+                if (NI["p2p_info.workers." i ".network_key"] != "") MINE[NI["p2p_info.workers." i ".network_key"]] = 1
+            if (NI["p2p_info.worker.network_key"] != "") MINE[NI["p2p_info.worker.network_key"]] = 1
+            split("LOCAL TRUSTED SERVERS PEERS", SRC, " ")
+            for (si = 1; si <= 4; si++) {
+                s = SRC[si]
+                if (!(s in F)) continue
+                for (e = 1; e <= NE[s]; e++) {
+                    k = O[s, e]
+                    if (!bls(k))
+                        refuse("Trusted nodes: " F[s] " is not a map keyed by BLS public key (" short(k) " is not one), so the trusted nodes map was not merged.")
+                    if (k == own) {
+                        if (s != "PEERS") say("log", "Trusted nodes: " short(k) " left out of " F[s] ": it is this node" sq "s own key.")
+                        if (s == "LOCAL") lout = 1
+                        continue
+                    }
+                    full = 1
+                    for (i = 0; i < nwk; i++) if (!((s, k, i) in W)) full = 0
+                    if (s != "LOCAL" && s != "PEERS" && !full) {
+                        say("warn", "Trusted nodes: " short(k) " of " F[s] " runs " (WC[s, k] + 0) " worker(s) and this node runs " nwk "; the node refuses a trusted entry without every worker id it runs, so this entry is left out.")
+                        continue
+                    }
+                    # the swarms the node compares: those of an entry it trusts,
+                    # and every worker of an entry of its bootstrap map
+                    top = (s == "PEERS") ? WM[s, k] + 0 : nwk
+                    bind(s, k, "p")
+                    for (i = 0; i < top; i++) if ((s, k, i) in W) bind(s, k, "w" i)
+                    if (s == "PEERS" || (k in OUT)) continue
+                    OUT[k] = 1
+                    C[s]++
+                    if (s != "LOCAL") {
+                        added = 1
+                        if (WC[s, k] > nwk)
+                            say("log", "Trusted nodes: " short(k) " of " F[s] " runs " WC[s, k] " workers and this node runs " nwk ", so its entry keeps " (nwk == 1 ? "worker 0 alone." : "workers 0 to " (nwk - 1) "."))
+                    }
+                    ML[++nl] = k ":"
+                    ML[++nl] = "  primary:"
+                    endpoint(s, k, "p", "    ")
+                    ML[++nl] = "  workers:"
+                    for (i = 0; i < nwk; i++) {
+                        if (!((s, k, i) in W)) continue
+                        ML[++nl] = "    " i ":"
+                        endpoint(s, k, "w" i, "      ")
+                    }
+                    # an entry of LOCAL keeps its other worker ids too, in the
+                    # order written: the shape check of the callers refuses them
+                    # in DEST as it does in a byte copy of LOCAL
+                    if (s == "LOCAL")
+                        for (j = 1; j <= WC[s, k]; j++) {
+                            i = WO[s, k, j] + 0
+                            if (i < nwk) continue
+                            ML[++nl] = "    " i ":"
+                            endpoint(s, k, "w" i, "      ")
+                        }
+                }
+            }
+            if (!added && !lout) print "copy"
+            else for (i = 1; i <= nl; i++) print "map\t" ML[i]
+            for (i = 1; i <= nm; i++) print MS[i]
+            print "count\t" (C["LOCAL"] + 0) " " (C["TRUSTED"] + 0) " " (C["SERVERS"] + 0)
+        }'
+    rc=0
+    out="$(awk -v nwk="$nwk" -v sq="'" "$prog" <<<"$stream" 2>/dev/null)" || rc=$?
+    if [[ "$rc" -eq 4 ]]; then
+        printf "cannot read this node's BLS key from %s, so the trusted nodes map was not merged\n" "$ni"
+        return 4
+    elif [[ "$rc" -eq 1 && -n "$out" ]]; then
+        printf '%s\n' "$out"
+        return 1
+    elif [[ "$rc" -ne 0 ]]; then
+        printf 'Trusted nodes: the merge could not run, so the trusted nodes map was not merged.\n'
+        return 4
+    fi
+    if [[ "${out%%$'\n'*}" == copy ]]; then
+        if [[ "$3" == none ]]; then
+            { : > "$dest"; } 2>/dev/null || rc=$?
+        else
+            { cat -- "$3" > "$dest"; } 2>/dev/null || rc=$?
+        fi
+    else
+        { awk -F '\t' '$1 == "map" { print substr($0, 5) }' <<<"$out" > "$dest"; } 2>/dev/null || rc=$?
+    fi
+    if [[ "$rc" -ne 0 ]]; then
+        printf 'Trusted nodes: cannot write %s, so the trusted nodes map was not merged.\n' "$dest"
+        return 4
+    fi
+    while IFS= read -r line; do
+        case "${line%%"$tab"*}" in
+            log|warn) _tn_c4_say "${line%%"$tab"*}" "${line#*"$tab"}" "$fn" ;;
+            count) counts="${line#*"$tab"}" ;;
+        esac
+    done <<<"$out"
+    printf '%s\n' "$counts"
+}
+
+# tn_genesis_authority COMMITTEE_FILE BLS -- whether BLS, a BLS public key as
+# node-info.yaml writes it, is a validator of the genesis committee in
+# COMMITTEE_FILE: a key one level under its top-level "authorities:" entry. The file
+# is read as _tn_node_info_flat reads block YAML (its paths authorities.<key>...),
+# so comments, a leading "---", a byte order mark and CRLF line ends are read past.
+# Prints nothing.
+#   rc 0  BLS is one of the validators
+#   rc 1  it is not (an empty BLS is none)
+#   rc 3  COMMITTEE_FILE cannot be read, or is indented with a tab
+#   rc 4  COMMITTEE_FILE names no validator under authorities
+tn_genesis_authority() {
+    local cf="${1:-}" flat rc=0
+    [[ -n "$cf" && -f "$cf" && -r "$cf" ]] || return 3
+    flat="$(_tn_node_info_flat "$cf")" || rc=$?
+    [[ "$rc" -eq 0 ]] || return 3
+    TN_GA_BLS="${2:-}" awk -F '\t' '
+        index($1, "authorities.") == 1 {
+            k = substr($1, 13)
+            sub(/[.].*$/, "", k)
+            if (k == "") next
+            n++
+            if (k == ENVIRON["TN_GA_BLS"]) found = 1
+        }
+        END { exit(n == 0 ? 4 : (found ? 0 : 1)) }
+    ' <<<"$flat" 2>/dev/null
+}
+
+# The node keeps established connections for its privileged peers (the committee,
+# its trusted nodes and Closed admission grants) on each swarm: a reserve of 50 that
+# peers without privilege never take, sized for 25 at two connections each (one
+# inbound, one outbound), within the 128 a swarm holds in all, which is 64 such
+# peers (PRIVILEGED_ESTABLISHED_CONNECTION_RESERVE and MAX_ESTABLISHED_CONNECTIONS
+# in telcoin-network crates/network-libp2p/src/consensus.rs). Past 25 privileged
+# peers share the public connections too; past 64 they cannot all be connected at
+# once. tn_privileged_peers_check counts them against both.
+readonly TN_PRIVILEGED_PEERS_SIZED=25
+readonly TN_PRIVILEGED_PEERS_MAX=64
+
+# tn_privileged_peers_check DATA_DIR MAP -- count P, the privileged peers the node
+# of DATA_DIR keeps on each swarm, as far as they are known before it starts: the
+# distinct keys that are validators of the genesis committee other than this node
+# (the authorities of DATA_DIR/genesis/committee.yaml, besides the bls_public_key
+# of DATA_DIR/node-info.yaml) or keys of the trusted nodes map MAP (a path, or none
+# for no trusted node). This node's own key never counts, and a trusted key that
+# is also a validator counts once. Both files are read as _tn_node_info_flat reads
+# block YAML. Nothing is dropped or refused for the count: the caller prints the
+# line and keeps every entry.
+#   rc 0  P is at most TN_PRIVILEGED_PEERS_SIZED; prints nothing
+#   rc 1  P is above it and at most TN_PRIVILEGED_PEERS_MAX; prints the line that
+#         setup-node and edit-config show as an ordinary progress line
+#   rc 2  P is above TN_PRIVILEGED_PEERS_MAX; prints the line they show as a
+#         warning
+#   rc 4  the count could not be made (a file cannot be read, node-info.yaml has
+#         no bls_public_key, the committee file names no validator); the reason
+#         on stdout
+tn_privileged_peers_check() {
+    local dd="${1:-}" map="${2:-}" cf ni own flat rc=0 stream counts v t d p head
+    cf="${dd%/}/genesis/committee.yaml"
+    ni="${dd%/}/node-info.yaml"
+    if [[ -z "$dd" || -z "$map" ]]; then
+        printf 'tn_privileged_peers_check: expected DATA_DIR MAP.\n'
+        return 4
+    fi
+    own="$(tn_node_info_field "$ni" bls_public_key)" || {
+        printf "cannot count the privileged peers: cannot read this node's BLS key from %s\n" "$ni"
+        return 4
+    }
+    if [[ -f "$cf" && -r "$cf" ]]; then
+        flat="$(_tn_node_info_flat "$cf")" || rc=$?
+    else
+        rc=4
+    fi
+    if [[ "$rc" -ne 0 ]]; then
+        printf 'cannot count the privileged peers: cannot read %s\n' "$cf"
+        return 4
+    fi
+    stream="#committee"$'\n'"${flat}"$'\n'
+    if [[ "$map" != none ]]; then
+        if [[ -f "$map" && -r "$map" ]]; then
+            flat="$(_tn_node_info_flat "$map")" || rc=$?
+        else
+            rc=4
+        fi
+        if [[ "$rc" -ne 0 ]]; then
+            printf 'cannot count the privileged peers: cannot read %s\n' "$map"
+            return 4
+        fi
+        stream="${stream}#map"$'\n'"${flat}"$'\n'
+    fi
+    # "<v> <t> <d>": the validators besides this node, the trusted keys besides
+    # it, and the trusted keys that are validators; exit 4 for no validator
+    counts="$(TN_PP_OWN="$own" awk -F '\t' '
+        $0 == "#committee" || $0 == "#map" { s = $0; next }
+        $0 == "" { next }
+        s == "#committee" {
+            if (index($1, "authorities.") != 1) next
+            k = substr($1, 13)
+            sub(/[.].*$/, "", k)
+            if (k != "") V[k] = 1
+            next
+        }
+        {
+            k = $1
+            sub(/[.].*$/, "", k)
+            if (k != "") M[k] = 1
+        }
+        END {
+            own = ENVIRON["TN_PP_OWN"]
+            for (k in V) { nv++; if (k != own) v++ }
+            if (!nv) exit 4
+            for (k in M) if (k != own) { t++; if (k in V) d++ }
+            print v + 0, t + 0, d + 0
+        }' <<<"$stream" 2>/dev/null)" || {
+        printf 'cannot count the privileged peers: %s names no validator under authorities\n' "$cf"
+        return 4
+    }
+    read -r v t d <<<"$counts"
+    p=$((v + t - d))
+    (( p > TN_PRIVILEGED_PEERS_SIZED )) || return 0
+    head="${p} privileged peers on each swarm: ${v} genesis validators besides this node and ${t} trusted nodes (${d} of them validators too)."
+    if (( p <= TN_PRIVILEGED_PEERS_MAX )); then
+        printf '%s The node reserves %s connections per swarm for privileged peers, sized for %s at two connections each; past that they also use the connections public peers share, up to %s in all. Every entry is kept.\n' \
+            "$head" "$((TN_PRIVILEGED_PEERS_SIZED * 2))" "$TN_PRIVILEGED_PEERS_SIZED" "$((TN_PRIVILEGED_PEERS_MAX * 2))"
+        return 1
+    fi
+    printf '%s At two connections each that is more than the %s connections a swarm holds, so the node cannot keep all of them connected at once. Every entry is kept; consider removing some of your own trusted nodes.\n' \
+        "$head" "$((TN_PRIVILEGED_PEERS_MAX * 2))"
+    return 2
+}
+
 # tn_map_addr_check FILE -- rc 0 when every network_address in the trusted nodes
 # or bootstrap peers map FILE is one the node can dial:
 # /ip4/<address>/udp/<port>/quic-v1 or /ip6/<address>/udp/<port>/quic-v1,
@@ -4123,7 +4537,7 @@ ensure_chain_configs_available() {
     elif [[ -n "$tag" ]]; then
         dir="$(tn_chain_configs_dir "$net")"
         if [[ ! -e "${source_dir}/.git" ]] \
-            && ! { tn_chain_configs_check "$dir" "$net" && tn_bootstrap_servers_check "$dir" "$net"; } 2>/dev/null; then
+            && ! { tn_chain_configs_check "$dir" "$net" && tn_chain_config_extras_check "$dir" "$net"; } 2>/dev/null; then
             _tn_chain_configs_dest_ok "$dir" "$fn" || return $?
             _tn_chain_configs_clone_target "$source_dir" "$fn" || return 1
             _tn_chain_configs_consent "$source_dir" || return 0
@@ -8091,6 +8505,41 @@ readonly MAINNET_PARAMETERS_SHA256="ef669af21abaf85ef0e91d966e8f6c8d88632d6f60a5
 # A mainnet tag that carries the file while this pin is empty is refused.
 readonly TESTNET_BOOTSTRAP_SERVERS_SHA256=""
 readonly MAINNET_BOOTSTRAP_SERVERS_SHA256="0a91877fe8ab695e7143bfa0a15c3b4e21bdb2f757cc840e55b71e7e96e7c1bd"
+# The trusted nodes: chain-configs/<network>/trusted_nodes.yaml at the
+# network's chain-config tag, the nodes telcoin-network publishes for the
+# network's nodes to trust. Pinned like bootstrap_servers.yaml: with a pin the
+# file is read, checked and installed with the chain configs; a tag with the
+# file and no pin, or a pin and a tag without the file, refuses the install
+# (tn_chain_configs_from_tag).
+# Testnet: empty while the tag carries no such file, as
+# network-gated: testnet tag history; TESTNET_TRUSTED_NODES_SHA256 is read on testnet only
+# v0.16.0-adiri does. A tag move that carries it sets the pin in the same
+# change, from
+#   git show <tag>:chain-configs/testnet/trusted_nodes.yaml | sha256sum
+# Mainnet: the file at MAINNET_CHAIN_CONFIGS_TAG, which carries it, from
+#   git show <tag>:chain-configs/mainnet/trusted_nodes.yaml | sha256sum
+# A mainnet tag that carries the file while this pin is empty is refused.
+readonly TESTNET_TRUSTED_NODES_SHA256=""
+readonly MAINNET_TRUSTED_NODES_SHA256="4c0344aa4c6dc2ab407d329f77850e10408df8548d952828076e1607aab91959"
+# The genesis validators' peer map: chain-configs/<network>/committee_peers.yaml
+# at the network's chain-config tag, a peers map of the network addresses and
+# keys of the genesis validators. Pinned like bootstrap_servers.yaml: with a pin
+# the file is read, checked and installed with the chain configs; a tag with
+# the file and no pin, or a pin and a tag without the file, refuses the install
+# (tn_chain_configs_from_tag).
+# Testnet: empty while the tag carries no such file, as
+# network-gated: testnet tag history; TESTNET_COMMITTEE_PEERS_SHA256 is read on testnet only
+# v0.16.0-adiri does. A tag move that carries it sets the pin in the same
+# change, from
+#   git show <tag>:chain-configs/testnet/committee_peers.yaml | sha256sum
+# Mainnet: the file at MAINNET_CHAIN_CONFIGS_TAG, which carries it, from
+#   git show <tag>:chain-configs/mainnet/committee_peers.yaml | sha256sum
+# A mainnet tag that carries the file while this pin is empty is refused.
+readonly TESTNET_COMMITTEE_PEERS_SHA256=""
+readonly MAINNET_COMMITTEE_PEERS_SHA256="5e1115cce3927dbf6edaae14e722589b267cedba78945538912ef9733d606071"
+# The optional files of a network's chain-config set, in set order: each is
+# part of the set while the network pins it (tn_chain_config_extra_pin).
+readonly TN_CHAIN_CONFIG_EXTRAS="bootstrap_servers.yaml trusted_nodes.yaml committee_peers.yaml"
 
 # tn_chain_config_pin NETWORK FILE -- the pinned sha256 of FILE (genesis.yaml,
 # committee.yaml or parameters.yaml) for NETWORK: one hash, or several
@@ -8134,18 +8583,64 @@ tn_bootstrap_servers_pin() {
     return 0
 }
 
-# tn_bootstrap_servers_check DIR NETWORK [progress-fn] [NAME-PREFIX [NAME-SUFFIX]]
-# -- compare DIR/bootstrap_servers.yaml with NETWORK's pin (tn_bootstrap_servers_pin)
-# the way tn_chain_configs_check compares the other three, with the same messages
-# and naming. rc 0 when NETWORK pins none (nothing to check) or the file is a
-# regular file (not a symlink) with the pinned sha256; rc 1 otherwise.
-tn_bootstrap_servers_check() {
-    local dir="${1:-}" net="${2:-}" fn="${3:-}" pre="${1:-}/" suf="" f=bootstrap_servers.yaml want got
-    if [[ $# -ge 4 ]]; then
-        pre="$4"
-        suf="${5:-}"
+# tn_trusted_nodes_pin NETWORK -- the pinned sha256 of trusted_nodes.yaml at
+# NETWORK's chain-config tag (TESTNET_TRUSTED_NODES_SHA256,
+# MAINNET_TRUSTED_NODES_SHA256), as tn_bootstrap_servers_pin gives its file's:
+# rc 0 on testnet and mainnet, printing the pin, or nothing while the network's
+# tag carries no such file; rc 1 on devnet and any other network, whose
+# trusted_nodes.yaml is never read.
+tn_trusted_nodes_pin() {
+    case "${1:-}" in
+        testnet) [[ -z "$TESTNET_TRUSTED_NODES_SHA256" ]] || printf '%s\n' "$TESTNET_TRUSTED_NODES_SHA256" ;;
+        mainnet) [[ -z "$MAINNET_TRUSTED_NODES_SHA256" ]] || printf '%s\n' "$MAINNET_TRUSTED_NODES_SHA256" ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+# tn_committee_peers_pin NETWORK -- the pinned sha256 of committee_peers.yaml at
+# NETWORK's chain-config tag (TESTNET_COMMITTEE_PEERS_SHA256,
+# MAINNET_COMMITTEE_PEERS_SHA256), as tn_bootstrap_servers_pin gives its file's:
+# rc 0 on testnet and mainnet, printing the pin, or nothing while the network's
+# tag carries no such file; rc 1 on devnet and any other network, whose
+# committee_peers.yaml is never read.
+tn_committee_peers_pin() {
+    case "${1:-}" in
+        testnet) [[ -z "$TESTNET_COMMITTEE_PEERS_SHA256" ]] || printf '%s\n' "$TESTNET_COMMITTEE_PEERS_SHA256" ;;
+        mainnet) [[ -z "$MAINNET_COMMITTEE_PEERS_SHA256" ]] || printf '%s\n' "$MAINNET_COMMITTEE_PEERS_SHA256" ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+# tn_chain_config_extra_pin NETWORK FILE -- the pin of FILE, one of
+# TN_CHAIN_CONFIG_EXTRAS, for NETWORK, from the file's own pin function
+# (tn_bootstrap_servers_pin, tn_trusted_nodes_pin, tn_committee_peers_pin),
+# whose output and rc it passes on; every reader of the set goes through here,
+# so a test that replaces one of those functions changes the whole set. rc 1
+# for any other FILE.
+tn_chain_config_extra_pin() {
+    case "${2:-}" in
+        bootstrap_servers.yaml) tn_bootstrap_servers_pin "${1:-}" ;;
+        trusted_nodes.yaml)     tn_trusted_nodes_pin "${1:-}" ;;
+        committee_peers.yaml)   tn_committee_peers_pin "${1:-}" ;;
+        *) return 1 ;;
+    esac
+}
+
+# tn_chain_config_extra_check DIR NETWORK FILE [progress-fn] [NAME-PREFIX [NAME-SUFFIX]]
+# -- compare DIR/FILE, one of TN_CHAIN_CONFIG_EXTRAS, with NETWORK's pin for it
+# (tn_chain_config_extra_pin) the way tn_chain_configs_check compares the other
+# three, with the same messages and naming. rc 0 when NETWORK pins none for FILE
+# (nothing to check) or the file is a regular file (not a symlink) with the
+# pinned sha256; rc 1 otherwise.
+tn_chain_config_extra_check() {
+    local dir="${1:-}" net="${2:-}" f="${3:-}" fn="${4:-}" pre="${1:-}/" suf="" want got
+    if [[ $# -ge 5 ]]; then
+        pre="$5"
+        suf="${6:-}"
     fi
-    want="$(tn_bootstrap_servers_pin "$net")" || return 0
+    want="$(tn_chain_config_extra_pin "$net" "$f")" || return 0
     [[ -n "$want" ]] || return 0
     if [[ -L "${dir}/${f}" || ! -f "${dir}/${f}" ]]; then
         _tn_guard_say warn "${pre}${f}${suf} is missing or not a regular file." "$fn"
@@ -8160,12 +8655,47 @@ tn_bootstrap_servers_check() {
     return 0
 }
 
+# tn_bootstrap_servers_check DIR NETWORK [progress-fn] [NAME-PREFIX [NAME-SUFFIX]]
+# -- tn_chain_config_extra_check for DIR/bootstrap_servers.yaml: the same
+# arguments after the file, the same messages and rc.
+tn_bootstrap_servers_check() {
+    tn_chain_config_extra_check "${1:-}" "${2:-}" bootstrap_servers.yaml "${@:3}"
+}
+
+# tn_chain_config_extras_check DIR NETWORK [progress-fn] [NAME-PREFIX [NAME-SUFFIX]]
+# -- tn_chain_config_extra_check for each file of TN_CHAIN_CONFIG_EXTRAS, every
+# one checked and each failure reported. rc 0 when all pass (a file NETWORK pins
+# none for passes), 1 when any fails.
+tn_chain_config_extras_check() {
+    local f bad=0
+    for f in $TN_CHAIN_CONFIG_EXTRAS; do
+        tn_chain_config_extra_check "${1:-}" "${2:-}" "$f" "${@:3}" || bad=1
+    done
+    return "$bad"
+}
+
+# _tn_chain_configs_unpinned_extras NETWORK -- the files of TN_CHAIN_CONFIG_EXTRAS
+# NETWORK pins no sha256 for (an empty pin, or none at all: devnet and any other
+# network), one name a line, in set order. rc 0.
+_tn_chain_configs_unpinned_extras() {
+    local f
+    for f in $TN_CHAIN_CONFIG_EXTRAS; do
+        [[ -n "$(tn_chain_config_extra_pin "${1:-}" "$f" 2>/dev/null)" ]] || printf '%s\n' "$f"
+    done
+    return 0
+}
+
 # _tn_chain_configs_files NETWORK -- the files of NETWORK's pinned chain-config
 # set, one name a line: genesis.yaml, committee.yaml and parameters.yaml, then
-# bootstrap_servers.yaml when NETWORK pins one (tn_bootstrap_servers_pin).
+# each of TN_CHAIN_CONFIG_EXTRAS (bootstrap_servers.yaml, trusted_nodes.yaml,
+# committee_peers.yaml, in that order) that NETWORK pins
+# (tn_chain_config_extra_pin).
 _tn_chain_configs_files() {
+    local f
     printf '%s\n' genesis.yaml committee.yaml parameters.yaml
-    [[ -z "$(tn_bootstrap_servers_pin "${1:-}" 2>/dev/null)" ]] || printf '%s\n' bootstrap_servers.yaml
+    for f in $TN_CHAIN_CONFIG_EXTRAS; do
+        [[ -z "$(tn_chain_config_extra_pin "${1:-}" "$f" 2>/dev/null)" ]] || printf '%s\n' "$f"
+    done
     return 0
 }
 
@@ -8258,27 +8788,29 @@ tn_chain_configs_dir() {
 # warning names git's reason). A ref lookup that git cannot answer (it cannot
 # read the repository: another account's .git, a broken gitfile) refuses. A
 # local refs/tags/TAG is never moved. Every git command runs through
-# _tn_chain_configs_git. The three files go to a private staging directory
+# _tn_chain_configs_git. The files go to a private staging directory
 # (_tn_chain_configs_stage, removed on every path) and are checked against the
 # pins before anything is installed: the two directories root:root 0755
 # (_tn_root_layout_dir), each file root 0644 (tn_write_root_file), then the
 # destination is checked again. HEAD, the index, the working tree and the
 # submodules of DIR are never touched (no checkout, pull, reset or submodule
-# command). Messages go through _tn_guard_say. A network that pins a
-# bootstrap_servers.yaml (tn_bootstrap_servers_pin) has it as a fourth file of
-# the set (_tn_chain_configs_files), read, checked (tn_bootstrap_servers_check)
-# and installed with the three; on testnet with no such pin, a tag that carries
-# chain-configs/testnet/bootstrap_servers.yaml is refused. rc 0 the pinned
+# command). Messages go through _tn_guard_say. Each of bootstrap_servers.yaml,
+# trusted_nodes.yaml and committee_peers.yaml (TN_CHAIN_CONFIG_EXTRAS) that the
+# network pins (tn_chain_config_extra_pin) is a file of the set
+# (_tn_chain_configs_files), read, checked (tn_chain_config_extras_check) and
+# installed with the three; a tag that carries one of them with no pin for it
+# is refused, after one git ls-tree over every unpinned one. rc 0 the pinned
 # files are in place; 1 refused: NETWORK has no tag, the destination or its
 # parent is a symlink or not a directory, DIR is a symlink, owned by another
 # account or not readable by git, the files do not match the pins, or the tag
-# carries a bootstrap_servers.yaml these scripts pin no sha256 for (the
+# carries one of those three files these scripts pin no sha256 for (the
 # destination is untouched); 2 failed: an entry in the destination is in the way, DIR is not a
 # git checkout, the tag is neither on origin nor in the checkout, a file is
 # missing at the tag or cannot be read (a partial clone's blob is not fetched
 # for it), or the install failed.
 tn_chain_configs_from_tag() {
-    local dir="${1:-}" net="${2:-}" fn="${3:-}" tag dest ref="" stage f rc=0 out="" why="" grc fetched=0 bpin bad
+    local dir="${1:-}" net="${2:-}" fn="${3:-}" tag dest ref="" stage f rc=0 out="" why="" grc fetched=0 unpinned bad
+    local -a paths=()
     while [[ "$dir" == */ && "$dir" != / ]]; do dir="${dir%/}"; done
     tag="$(tn_chain_configs_tag "$net")"
     if [[ -z "$tag" ]]; then
@@ -8287,7 +8819,7 @@ tn_chain_configs_from_tag() {
     fi
     dest="$(tn_chain_configs_dir "$net")"
     _tn_chain_configs_dest_ok "$dest" "$fn" || return $?
-    if tn_chain_configs_check "$dest" "$net" 2>/dev/null && tn_bootstrap_servers_check "$dest" "$net" 2>/dev/null; then
+    if tn_chain_configs_check "$dest" "$net" 2>/dev/null && tn_chain_config_extras_check "$dest" "$net" 2>/dev/null; then
         _tn_guard_say log "The pinned ${net} chain configs are already in ${dest}." "$fn"
         _tn_chain_configs_in_place "$dest" && return 0
         # The right files with another owner or mode: they are installed again
@@ -8355,19 +8887,30 @@ tn_chain_configs_from_tag() {
             break
         fi
     done
-    # A tag that keeps its bootstrap servers in a file no pin covers, on any
-    # network (an empty pin, or none at all: rc 1): its committee.yaml names
-    # none, so a node set up from it would dial no one.
-    bpin="$(tn_bootstrap_servers_pin "$net" 2>/dev/null)" || bpin=""
-    if [[ $rc -eq 0 && -n "$ref" && -z "$bpin" ]] \
-        && [[ -n "$(_tn_chain_configs_git "$dir" ls-tree --name-only "$ref" -- "chain-configs/${net}/bootstrap_servers.yaml" 2>/dev/null)" ]]; then
-        _tn_guard_say warn "${tag} carries chain-configs/${net}/bootstrap_servers.yaml, but these scripts pin no sha256 for it; nothing was installed." "$fn"
-        rc=1
+    # A tag that carries one of the optional files (TN_CHAIN_CONFIG_EXTRAS) with
+    # no pin for it, on any network (an empty pin, or none at all: rc 1), is
+    # refused: each pin says what its tag carries. A tag that keeps its
+    # bootstrap servers in a file no pin covers names none in committee.yaml, so
+    # a node set up from it would dial no one; a forgotten trusted_nodes.yaml or
+    # committee_peers.yaml pin would drop that file without a word. One ls-tree
+    # lists every unpinned one the tag holds, and the first it prints is named;
+    # none is run when every one is pinned.
+    unpinned="$(_tn_chain_configs_unpinned_extras "$net")"
+    if [[ $rc -eq 0 && -n "$ref" && -n "$unpinned" ]]; then
+        for f in $unpinned; do
+            paths+=("chain-configs/${net}/${f}")
+        done
+        out="$(_tn_chain_configs_git "$dir" ls-tree --name-only "$ref" -- "${paths[@]}" 2>/dev/null)" || true
+        out="${out%%$'\n'*}"
+        if [[ -n "$out" ]]; then
+            _tn_guard_say warn "${tag} carries ${out}, but these scripts pin no sha256 for it; nothing was installed." "$fn"
+            rc=1
+        fi
     fi
     if [[ $rc -eq 0 && -n "$ref" ]]; then
         bad=0
         tn_chain_configs_check "$stage" "$net" "$fn" "chain-configs/${net}/" " at ${tag}" || bad=1
-        tn_bootstrap_servers_check "$stage" "$net" "$fn" "chain-configs/${net}/" " at ${tag}" || bad=1
+        tn_chain_config_extras_check "$stage" "$net" "$fn" "chain-configs/${net}/" " at ${tag}" || bad=1
         if [[ $bad -ne 0 ]]; then
             _tn_guard_say warn "The ${net} chain configs at ${tag} do not match the pins; nothing was installed." "$fn"
             rc=1
@@ -8379,7 +8922,7 @@ tn_chain_configs_from_tag() {
         fi
     elif [[ $rc -eq 0 ]]; then
         if ! tn_chain_configs_check "$stage" "$net" "$fn" "${dest}/" \
-            || ! tn_bootstrap_servers_check "$stage" "$net" "$fn" "${dest}/"; then
+            || ! tn_chain_config_extras_check "$stage" "$net" "$fn" "${dest}/"; then
             _tn_guard_say warn "The ${net} chain configs in ${dest} changed while they were read; nothing was installed." "$fn"
             rc=1
         elif ! _tn_chain_configs_install "$stage" "$dest" "$net" "$fn"; then
@@ -8407,7 +8950,7 @@ _tn_chain_configs_install() {
     for f in $(_tn_chain_configs_files "$net"); do
         tn_write_root_file "${dest}/${f}" 0644 < "${stage}/${f}" || return 1
     done
-    tn_chain_configs_check "$dest" "$net" "$fn" && tn_bootstrap_servers_check "$dest" "$net" "$fn"
+    tn_chain_configs_check "$dest" "$net" "$fn" && tn_chain_config_extras_check "$dest" "$net" "$fn"
 }
 
 # _tn_chain_configs_dest_ok DEST [progress-fn] -- rc 0 when the chain configs
@@ -12132,8 +12675,10 @@ tn_keytool() {
 # "<dotted.path><TAB><value>" line, list items numbered from 0
 # (p2p_info.workers.0.rpc.http). Quotes and trailing comments are removed; ~, null
 # and an empty value come out empty. Any indent width works, and a list may sit at
-# its key's own indent. Flow style ({...}, [...]) comes out as raw text. rc 3 for
-# a tab in the indentation, which YAML forbids.
+# its key's own indent. Flow style ({...}, [...]) comes out as raw text. A byte
+# order mark and CRLF line ends, which a file saved on Windows may carry, are read
+# past, as tn_trusted_nodes_shape_ok reads past them. rc 3 for a tab in the
+# indentation, which YAML forbids.
 _tn_node_info_flat() {
     awk '
         function lead(s) { match(s, /^ */); return RLENGTH }
@@ -12176,9 +12721,11 @@ _tn_node_info_flat() {
             if (v == "" || substr(v, 1, 1) == "#") { opener(k, n); return }
             put(k, scalar(v))
         }
-        BEGIN { SQ = sprintf("%c", 39); D = 0 }
+        BEGIN { SQ = sprintf("%c", 39); D = 0; bom = "\357\273\277" }
         {
             s = $0
+            # a byte order mark would otherwise start the first key
+            if (NR == 1 && index(s, bom) == 1) s = substr(s, length(bom) + 1)
             sub(/\r$/, "", s)
             if (s ~ /^[ \t]*$/ || s ~ /^[ \t]*#/) next
             if (s ~ /^(---|\.\.\.)([ \t]|$)/) next

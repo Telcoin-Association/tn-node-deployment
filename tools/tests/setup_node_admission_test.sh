@@ -12,30 +12,38 @@
 #                  edit_config_admission_test.sh runs too) and a peers map
 #                  with a DNS name stop the run in the preflight with nothing
 #                  written, also over a recorded map and in a --json keygen;
-#                  it refuses --trusted-nodes without --admission in a --json keygen
-#                  (elsewhere the read-back checks the pair) and refuses a
-#                  --release-tag below the floor before anything else;
+#                  it refuses --trusted-nodes FILE or default without --admission
+#                  in a --json keygen (elsewhere the read-back checks the pair)
+#                  and refuses a --release-tag below the floor before anything
+#                  else; none and default name no file;
 #   the read-back  admission_read_back fills a flag left out from .node-meta
-#                  (ADMISSION_MODE, TRUSTED_NODES_FILE, and with a mode
+#                  (ADMISSION_MODE, TRUSTED_NODES_LOCAL_FILE, or on a host set
+#                  up by an older release TRUSTED_NODES_FILE, and with a mode
 #                  BOOTSTRAP_PEERS_FILE) and stops on a bad mode, a missing file,
-#                  a key set twice or a map with no mode;
+#                  a key set twice or a map or default with no mode;
 #   the release    prepare_node_extra_flags asks tn_node_supports_admission:
 #                  below MIN_ADMISSION_VERSION setup stops, naming the floor,
 #                  before anything is installed or recorded; a release it cannot
-#                  tell warns and goes on; closed without a trusted nodes map
-#                  warns on mainnet;
-#   the install    the trusted nodes map goes to CONFIG_DIR/trusted-nodes.yaml
-#                  through tn_write_root_file, mode 0644, group root, fed from a
-#                  file; .node-meta records both keys beside BOOTSTRAP_PEERS_FILE;
-#   the render     setup_admission_config calls tn_network_config_render with the
+#                  tell warns and goes on;
+#   the install    the operator's trusted nodes map goes to
+#                  CONFIG_DIR/trusted-nodes.local.yaml through tn_write_root_file,
+#                  mode 0644, group root, fed from a file; .node-meta records
+#                  ADMISSION_MODE and TRUSTED_NODES_LOCAL_FILE beside
+#                  BOOTSTRAP_PEERS_FILE; none and default remove the copy;
+#   the render     setup_admission_config merges the copy into
+#                  CONFIG_DIR/trusted-nodes.yaml (setup_trusted_nodes_merge; on a
+#                  network that pins no trusted_nodes.yaml or
+#                  bootstrap_servers.yaml, as testnet here, a byte copy), records
+#                  TRUSTED_NODES_FILE, then calls tn_network_config_render with the
 #                  data dir, the mode and the installed maps (or none), and the
 #                  real renderer writes the three entries; without a mode nothing
-#                  is called and network-config keeps its bytes; a refused map
-#                  stops setup; step_create_service renders right after
-#                  prepare_node_extra_flags;
+#                  is merged or called and network-config keeps its bytes; a
+#                  refused map stops setup; closed with no trusted nodes warns on
+#                  mainnet, at the render; step_create_service renders right
+#                  after prepare_node_extra_flags;
 #   the runs       keygen then finalize, and an interactive run then a re-run
 #                  with no flags: the re-run leaves network-config (its
-#                  committee_peers too), the trusted nodes map and .node-meta
+#                  committee_peers too), both trusted nodes maps and .node-meta
 #                  byte-identical; --trusted-nodes alone over a recorded mode;
 #   the allowlist  every run that completes resyncs the P2P committee
 #                  allowlist (setup_committee_resync, through a firewall-setup.sh
@@ -46,6 +54,8 @@
 #                  not, and a failed resync warns with the command;
 #   the library    a lib/common.sh without the renderer is refused up front;
 #                  --help names both flags and the mainnet default.
+# The data dir holds a node-info.yaml of this node from the start (keygen writes it
+# before any render, and the merge reads its key), whose key is in no map here.
 #
 #   bash tools/tests/setup_node_admission_test.sh
 #   docker run --rm -v "$PWD:/w" -w /w bash:3.2 bash tools/tests/setup_node_admission_test.sh
@@ -141,6 +151,9 @@ RELEASE_TAG="${SNM_RELEASE_TAG:-}"
 INSTALL_METHOD="${SNM_INSTALL:-existing}"
 BINARY_PATH="$SNM_DIR/fx/opt/telcoin-network"
 DOCKER_IMAGE="${SNM_IMAGE:-}"
+# the chain-config directory step_write_config found, where a closed install reads
+# the published files it merges (none here unless a case names one)
+SETUP_CHAIN_CONFIGS_DIR="${SNM_CC_DIR:-}"
 SERVICE_USER=telcoin
 SERVICE_GROUP=telcoin
 exec 3>>"$SNM_DIR/events"
@@ -191,7 +204,7 @@ case "$1" in
     interactive) init_node_extra_flags; prepare_node_extra_flags; setup_admission_config; vars ;;
     resync) init_node_extra_flags; prepare_node_extra_flags; setup_admission_config; setup_committee_resync; vars ;;
     failafter) init_node_extra_flags; prepare_node_extra_flags; setup_admission_config; setup_fail "simulated: a later step failed"; vars ;;
-    summary) set +u; PASSPHRASE_METHOD=credential; step_final_summary ;;
+    summary) set +u; PASSPHRASE_METHOD=credential; setup_admission_config; step_final_summary ;;
 esac
 DRV
 
@@ -207,8 +220,15 @@ last() { printf '%s\n' "$OUT" | tail -n 1; }
 logf() { if [[ -f "$1" ]]; then cat "$1"; fi; }
 # reset -- no .node-meta, no installed maps, no network-config, no marker
 reset() {
-    rm -f "$META" "$CFG/trusted-nodes.yaml" "$CFG/bootstrap-peers.yaml" "$NC" "$T/fx/opt/telcoin-network.version"
+    rm -f "$META" "$CFG/trusted-nodes.yaml" "$CFG/trusted-nodes.local.yaml" "$CFG/bootstrap-peers.yaml" "$NC" "$T/fx/opt/telcoin-network.version"
 }
+# ni_own -- this node's node-info.yaml in the data dir: one worker, a key and network
+# keys that no map of this test names
+OWNK="own$(printf '%0128d' 0 | tr 0 x)"
+ni_own() {
+    printf 'bls_public_key: %s\np2p_info:\n  primary:\n    network_address: /ip4/198.51.100.99/udp/49590/quic-v1\n    network_key: 4XTTMownp\n  workers:\n    - network_address: /ip4/198.51.100.99/udp/49594/quic-v1\n      network_key: 4XTTMownw\n' "$OWNK" > "$DD/node-info.yaml"
+}
+ni_own
 marker() { printf '%s\n' "$1" > "$T/fx/opt/telcoin-network.version"; }
 meta() {
     local l
@@ -314,6 +334,16 @@ check "init: --trusted-nodes without --admission is left to an interactive run's
 SNM_TRUSTED="$TRUSTED" SNM_JSON=true SNM_PHASE=keygen drv init
 check "init: --trusted-nodes without --admission stops a --json keygen" "1 yes" \
     "$RC $(has "$OUT" "--trusted-nodes needs --admission open, grace or closed: the trusted nodes go into network-config together with the admission mode.")"
+# none and default name no file; default needs a mode as a file does, none does not
+for w in none default; do
+    SNM_MODE=closed SNM_TRUSTED="$w" drv init
+    check "init: --trusted-nodes ${w} is taken as the word" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${w}" "$RC $(last)"
+done
+SNM_TRUSTED=default SNM_JSON=true SNM_PHASE=keygen drv init
+check "init: --trusted-nodes default without --admission stops a --json keygen" "1 yes" \
+    "$RC $(has "$OUT" "--trusted-nodes needs --admission open, grace or closed")"
+SNM_TRUSTED=none SNM_JSON=true SNM_PHASE=keygen drv init
+check "init: --trusted-nodes none without --admission passes a --json keygen" "0 ADMISSION_MODE= TRUSTED_NODES_SRC=none" "$RC $(last)"
 # a --release-tag is judged in the preflight, before a build or a download
 SNM_MODE=closed SNM_RELEASE_TAG=v0.16.0 drv init
 check "init: --admission with a --release-tag below the floor stops" "1 yes" \
@@ -350,32 +380,68 @@ check "init: the peers size refusal is unchanged" "1 yes" "$RC $(has "$OUT" "is 
 reset
 drv readback
 check "read-back: no .node-meta, nothing" "0 ADMISSION_MODE= TRUSTED_NODES_SRC=" "$RC $(last)"
-meta "NETWORK=testnet" "ADMISSION_MODE=grace" "TRUSTED_NODES_FILE=${TRUSTED}"
+meta "NETWORK=testnet" "ADMISSION_MODE=grace" "TRUSTED_NODES_LOCAL_FILE=${TRUSTED}"
 drv readback
 check "read-back: both keys" "0 ADMISSION_MODE=grace TRUSTED_NODES_SRC=${TRUSTED}" "$RC $(last)"
 SNM_MODE=closed drv readback
 check "read-back: a flag given wins over the record" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${TRUSTED}" "$RC $(last)"
 SNM_TRUSTED="$PEERS" drv readback
 check "read-back: a map given wins over the record" "0 ADMISSION_MODE=grace TRUSTED_NODES_SRC=${PEERS}" "$RC $(last)"
-meta "ADMISSION_MODE=" "TRUSTED_NODES_FILE="
+SNM_TRUSTED=default drv readback
+check "read-back: default given wins over the record" "0 ADMISSION_MODE=grace TRUSTED_NODES_SRC=default" "$RC $(last)"
+meta "ADMISSION_MODE=" "TRUSTED_NODES_LOCAL_FILE="
 drv readback
 check "read-back: empty keys are none" "0 ADMISSION_MODE= TRUSTED_NODES_SRC=" "$RC $(last)"
+# a host set up by an older release recorded the operator's map as TRUSTED_NODES_FILE
+meta "ADMISSION_MODE=grace" "TRUSTED_NODES_FILE=${TRUSTED}"
+drv readback
+check "read-back: no TRUSTED_NODES_LOCAL_FILE, an older TRUSTED_NODES_FILE is the operator's map" \
+    "0 ADMISSION_MODE=grace TRUSTED_NODES_SRC=${TRUSTED}" "$RC $(last)"
+meta "ADMISSION_MODE=grace" "TRUSTED_NODES_FILE="
+drv readback
+check "read-back: an older empty TRUSTED_NODES_FILE is no entries" "0 ADMISSION_MODE=grace TRUSTED_NODES_SRC=" "$RC $(last)"
+meta "ADMISSION_MODE=grace" "TRUSTED_NODES_LOCAL_FILE=" "TRUSTED_NODES_FILE=${CFG}/trusted-nodes.yaml"
+drv readback
+check "read-back: an empty TRUSTED_NODES_LOCAL_FILE wins over TRUSTED_NODES_FILE, the merged map" \
+    "0 ADMISSION_MODE=grace TRUSTED_NODES_SRC=" "$RC $(last)"
+meta "ADMISSION_MODE=closed" "TRUSTED_NODES_LOCAL_FILE=none"
+drv readback
+check "read-back: none" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=none" "$RC $(last)"
+meta "TRUSTED_NODES_LOCAL_FILE=none"
+drv readback
+check "read-back: none needs no mode" "0 ADMISSION_MODE= TRUSTED_NODES_SRC=none" "$RC $(last)"
+meta "ADMISSION_MODE=closed" "TRUSTED_NODES_LOCAL_FILE=${TRUSTED}" "TRUSTED_NODES_LOCAL_FILE=none"
+drv readback
+check "read-back: TRUSTED_NODES_LOCAL_FILE set twice stops" "1 yes" \
+    "$RC $(has "$OUT" "TRUSTED_NODES_LOCAL_FILE is set more than once in ${META}; remove the extra lines and run setup again.")"
+meta "ADMISSION_MODE=closed" "TRUSTED_NODES_LOCAL_FILE=${T}/in/absent.yaml"
+drv readback
+check "read-back: a recorded copy that is gone stops" "1 yes" \
+    "$RC $(has "$OUT" "TRUSTED_NODES_LOCAL_FILE in ${META}: ${T}/in/absent.yaml does not exist. Put the file back, or pass --trusted-nodes FILE, default or none.")"
+rm -f "$META"
+SNM_TRUSTED=default drv readback
+check "read-back: default with no mode stops" "1 yes" \
+    "$RC $(has "$OUT" "--trusted-nodes default but no admission mode: pass --admission open, grace or closed.")"
 meta "ADMISSION_MODE=Closed"
 drv readback
 check "read-back: a recorded mode that is not open, grace or closed stops" "1 yes" \
     "$RC $(has "$OUT" "ADMISSION_MODE=Closed in ${META} is not open, grace or closed. Fix the line, or pass --admission.")"
 meta "ADMISSION_MODE=closed" "TRUSTED_NODES_FILE=${T}/in/absent.yaml"
 drv readback
-check "read-back: a recorded map that is gone stops" "1 yes" \
-    "$RC $(has "$OUT" "TRUSTED_NODES_FILE in ${META}: ${T}/in/absent.yaml does not exist. Put the file back, or pass --trusted-nodes FILE.")"
+check "read-back: an older recorded map that is gone stops" "1 yes" \
+    "$RC $(has "$OUT" "TRUSTED_NODES_FILE in ${META}: ${T}/in/absent.yaml does not exist. Put the file back, or pass --trusted-nodes FILE, default or none.")"
 meta "ADMISSION_MODE=closed" "ADMISSION_MODE=open"
 drv readback
 check "read-back: a key set twice stops" "1 yes" "$RC $(has "$OUT" "ADMISSION_MODE is set more than once in ${META}")"
-meta "TRUSTED_NODES_FILE=${TRUSTED}"
+meta "TRUSTED_NODES_LOCAL_FILE=${TRUSTED}"
 drv readback
 check "read-back: a recorded map with no mode stops" "1 yes" \
     "$RC $(has "$OUT" "A trusted nodes map (${TRUSTED}) but no admission mode: pass --admission open, grace or closed.")"
-meta "ADMISSION_MODE=closed" "TRUSTED_NODES_FILE=${TRUSTED}" "STATE_EXPORT=4"
+meta "TRUSTED_NODES_FILE=${TRUSTED}"
+drv readback
+check "read-back: an older recorded map with no mode stops" "1 yes" \
+    "$RC $(has "$OUT" "A trusted nodes map (${TRUSTED}) but no admission mode: pass --admission open, grace or closed.")"
+meta "ADMISSION_MODE=closed" "TRUSTED_NODES_LOCAL_FILE=${TRUSTED}" "STATE_EXPORT=4"
 SNM_JSON=true SNM_PHASE=finalize drv finalize-flags
 check "read-back: finalize_node_extra_flags reads both" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${TRUSTED}" "$RC $(last)"
 # committee_peers comes from the bootstrap peers map, so a mode brings it back
@@ -402,7 +468,7 @@ marker v0.16.0-adiri
 SNM_MODE=closed SNM_TRUSTED="$TRUSTED" drv prepare
 check "release: below the floor stops, naming it" "1 yes" \
     "$RC $(has "$OUT" "--admission needs node release 0.17.0 or later, and this run installs v0.16.0-adiri, which ignores the admission settings of network-config. Pick a newer release, or leave --admission and --trusted-nodes out.")"
-check "release: below the floor installs nothing" "no|" "$([[ -e "$CFG/trusted-nodes.yaml" ]] && echo yes || echo no)|$(logf "$T/rootw.log")"
+check "release: below the floor installs nothing" "no|" "$([[ -e "$CFG/trusted-nodes.local.yaml" || -e "$CFG/trusted-nodes.yaml" ]] && echo yes || echo no)|$(logf "$T/rootw.log")"
 check "release: below the floor records nothing" "" "$(logf "$META")"
 SNM_RELEASE_TAG=v0.16.0 SNM_INSTALL=release SNM_MODE=open drv prepare
 check "release: RELEASE_TAG is the one asked" "1 yes" "$RC $(has "$OUT" "this run installs v0.16.0, which ignores")"
@@ -417,21 +483,47 @@ check "release: a binary that cannot be told warns and goes on" "0 yes" \
 reset
 marker v0.17.0-adiri
 SNM_MODE=closed SNM_TRUSTED="$TRUSTED" drv prepare
-check "install: at the floor, the map is installed" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${CFG}/trusted-nodes.yaml" "$RC $(last)"
-check_has "install: through tn_write_root_file, 0644, group root, from a file" "${CFG}/trusted-nodes.yaml 0644 root file" "$(logf "$T/rootw.log")"
-check "install: the bytes of the map" same "$(cmp -s "$TRUSTED" "$CFG/trusted-nodes.yaml" && echo same || echo differ)"
-check "install: mode 0644" 644 "$(stat -c '%a' "$CFG/trusted-nodes.yaml" 2>/dev/null)"
-check "install: the ok line" yes "$(has "$OUT" "Trusted nodes map installed: ${CFG}/trusted-nodes.yaml")"
+check "install: at the floor, the operator's map is installed as the copy" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${CFG}/trusted-nodes.local.yaml" "$RC $(last)"
+check "install: through tn_write_root_file, 0644, group root, from a file, the copy alone" "${CFG}/trusted-nodes.local.yaml 0644 root file" \
+    "$(grep 'trusted-nodes' "$T/rootw.log" 2>/dev/null || true)"
+check "install: the bytes of the map" same "$(cmp -s "$TRUSTED" "$CFG/trusted-nodes.local.yaml" && echo same || echo differ)"
+check "install: mode 0644" 644 "$(stat -c '%a' "$CFG/trusted-nodes.local.yaml" 2>/dev/null)"
+check "install: the ok line" yes "$(has "$OUT" "Your trusted nodes map installed: ${CFG}/trusted-nodes.local.yaml")"
 check "meta: ADMISSION_MODE recorded" "ADMISSION_MODE=closed" "$(metakey ADMISSION_MODE)"
-check "meta: TRUSTED_NODES_FILE names the installed map" "TRUSTED_NODES_FILE=${CFG}/trusted-nodes.yaml" "$(metakey TRUSTED_NODES_FILE)"
+check "meta: TRUSTED_NODES_LOCAL_FILE names the copy, TRUSTED_NODES_FILE is left to the merge" \
+    "TRUSTED_NODES_LOCAL_FILE=${CFG}/trusted-nodes.local.yaml|" "$(metakey TRUSTED_NODES_LOCAL_FILE)|$(metakey TRUSTED_NODES_FILE)"
 check "meta: beside the other node flag keys" "BOOTSTRAP_PEERS_FILE= STATE_EXPORT=off" "$(metakey BOOTSTRAP_PEERS_FILE) $(metakey STATE_EXPORT)"
 check "render: prepare_node_extra_flags renders nothing itself" "" "$(logf "$T/render.log")"
+check "install: prepare_node_extra_flags merges nothing itself" no "$([[ -e "$CFG/trusted-nodes.yaml" ]] && echo yes || echo no)"
+# the second write: the render merges the copy into the map the node runs with, here
+# (testnet, nothing pinned) the copy's bytes alone
+SNM_MODE=closed SNM_TRUSTED="$CFG/trusted-nodes.local.yaml" drv render
+check "install: the render installs the merged map through tn_write_root_file, from a file" \
+    "0 ${CFG}/trusted-nodes.yaml 0644 root file" "$RC $(grep 'trusted-nodes' "$T/rootw.log" 2>/dev/null || true)"
+check "install: the merged map is the operator's, byte for byte" same "$(cmp -s "$TRUSTED" "$CFG/trusted-nodes.yaml" && echo same || echo differ)"
+check "install: the merge's ok line" yes "$(has "$OUT" "Trusted nodes: 1 installed in ${CFG}/trusted-nodes.yaml: 1 from ${CFG}/trusted-nodes.local.yaml")"
+check "meta: TRUSTED_NODES_FILE names the merged map" "TRUSTED_NODES_FILE=${CFG}/trusted-nodes.yaml" "$(metakey TRUSTED_NODES_FILE)"
 reset
 marker v0.17.0
 drv prepare
-check "meta: no --admission records both keys empty" "0 ADMISSION_MODE= TRUSTED_NODES_FILE=" "$RC $(metakey ADMISSION_MODE) $(metakey TRUSTED_NODES_FILE)"
+check "meta: no --admission records the mode and the copy empty, and no TRUSTED_NODES_FILE" "0 ADMISSION_MODE= TRUSTED_NODES_LOCAL_FILE=|" \
+    "$RC $(metakey ADMISSION_MODE) $(metakey TRUSTED_NODES_LOCAL_FILE)|$(metakey TRUSTED_NODES_FILE)"
 check "release: no --admission asks nothing" "no" "$(has "$OUT" "--admission needs")"
-check "install: no --trusted-nodes installs nothing" "no|" "$([[ -e "$CFG/trusted-nodes.yaml" ]] && echo yes || echo no)|$(grep 'trusted-nodes' "$T/rootw.log" 2>/dev/null || true)"
+check "install: no --trusted-nodes installs nothing" "no|" "$([[ -e "$CFG/trusted-nodes.local.yaml" || -e "$CFG/trusted-nodes.yaml" ]] && echo yes || echo no)|$(grep 'trusted-nodes' "$T/rootw.log" 2>/dev/null || true)"
+# none and default remove a copy an earlier run kept; none is recorded as such
+for w in none default; do
+    reset
+    marker v0.17.0
+    cp "$TRUSTED" "$CFG/trusted-nodes.local.yaml"
+    meta "ADMISSION_MODE=closed" "TRUSTED_NODES_LOCAL_FILE=${CFG}/trusted-nodes.local.yaml"
+    SNM_TRUSTED="$w" drv prepare
+    rec=""
+    [[ "$w" == default ]] || rec=none
+    check "install: --trusted-nodes ${w} removes the copy and records ${rec:-an empty TRUSTED_NODES_LOCAL_FILE}" "0 no TRUSTED_NODES_LOCAL_FILE=${rec}" \
+        "$RC $([[ -e "$CFG/trusted-nodes.local.yaml" ]] && echo yes || echo no) $(metakey TRUSTED_NODES_LOCAL_FILE)"
+done
+reset
+marker v0.17.0
 # an interactive run reads the record back; a --json keygen does not
 meta "ADMISSION_MODE=grace"
 drv prepare
@@ -445,31 +537,37 @@ check "prepare: a --json keygen starts from its flags" "0 ADMISSION_MODE=" "$RC 
 # -----------------------------------------------------------------------------
 reset
 cp "$T/in/nc-before" "$NC"
-cp "$TRUSTED" "$CFG/trusted-nodes.yaml"
+cp "$TRUSTED" "$CFG/trusted-nodes.local.yaml"
 cp "$PEERS" "$CFG/bootstrap-peers.yaml"
-SNM_MODE=closed SNM_TRUSTED="$CFG/trusted-nodes.yaml" SNM_PEERS="$CFG/bootstrap-peers.yaml" drv render
-check "render: the arguments" "0 ${DD} closed ${CFG}/trusted-nodes.yaml ${CFG}/bootstrap-peers.yaml" "$RC $(logf "$T/render.log")"
+SNM_MODE=closed SNM_TRUSTED="$CFG/trusted-nodes.local.yaml" SNM_PEERS="$CFG/bootstrap-peers.yaml" drv render
+check "render: the arguments, the merged map" "0 ${DD} closed ${CFG}/trusted-nodes.yaml ${CFG}/bootstrap-peers.yaml" "$RC $(logf "$T/render.log")"
 check "render: network-config holds the three entries" "$(cat "$T/in/nc-closed")" "$(cat "$NC")"
 check "render: as the service user" yes "$(has "$(logf "$T/calls.log")" "setpriv --reuid 991 --regid 991 --clear-groups --no-new-privs -- sh")"
 check "render: the ok line" yes "$(has "$OUT" "Admission settings written to ${NC} (mode Closed)")"
 cp "$NC" "$T/nc-first"
-SNM_MODE=closed SNM_TRUSTED="$CFG/trusted-nodes.yaml" SNM_PEERS="$CFG/bootstrap-peers.yaml" drv render
+SNM_MODE=closed SNM_TRUSTED="$CFG/trusted-nodes.local.yaml" SNM_PEERS="$CFG/bootstrap-peers.yaml" drv render
 check "render: a second render leaves network-config byte-identical" "0 same" "$RC $(cmp -s "$T/nc-first" "$NC" && echo same || echo differ)"
+check "render: a second render does not write the same merged map again" "" "$(grep 'trusted-nodes' "$T/rootw.log" 2>/dev/null || true)"
 SNM_MODE=grace drv render
 check "render: no maps, both none" "0 ${DD} grace none none" "$RC $(logf "$T/render.log")"
 check "render: none drops the two entries" "$(printf 'hostname: "validator-1"\nadmission:\n  mode: Grace')" "$(cat "$NC")"
+check "render: no operator's map, nothing published: the merged map goes, TRUSTED_NODES_FILE empty" "no|TRUSTED_NODES_FILE=|yes" \
+    "$([[ -e "$CFG/trusted-nodes.yaml" ]] && echo yes || echo no)|$(metakey TRUSTED_NODES_FILE)|$(has "$OUT" "Trusted nodes: none; ${CFG}/trusted-nodes.yaml removed")"
 SNM_MODE=grace SNM_JSON=true drv render
 check "render: --json logs the settings" yes "$(has "$(logf "$T/events")" '"msg":"admission: grace, trusted nodes none, committee peers none"')"
 cp "$T/in/nc-closed" "$NC"
 drv render
 check "render: no mode calls nothing" "0||" "$RC|$(logf "$T/render.log")|$(logf "$T/calls.log")"
 check "render: no mode leaves network-config as it was" same "$(cmp -s "$T/in/nc-closed" "$NC" && echo same || echo differ)"
-cp "$T/in/scalar.yaml" "$CFG/trusted-nodes.yaml"
-SNM_MODE=closed SNM_TRUSTED="$CFG/trusted-nodes.yaml" drv render
-check "render: a refused map stops setup" "1 yes" \
-    "$RC $(has "$OUT" "The admission settings were not written to ${NC} (see the message above), so setup stops before the node is started.")"
-check "render: the renderer says why" yes "$(has "$OUT" "does not start with a map keyed by BLS public key")"
-check "render: a refused map leaves network-config as it was" same "$(cmp -s "$T/in/nc-closed" "$NC" && echo same || echo differ)"
+# a map that is not one: the merged map is checked as the operator's is, so setup
+# stops before the render
+cp "$T/in/scalar.yaml" "$CFG/trusted-nodes.local.yaml"
+SNM_MODE=closed SNM_TRUSTED="$CFG/trusted-nodes.local.yaml" drv render
+check "render: a refused map stops setup before the render" "1 yes|" \
+    "$RC $(has "$OUT" "The trusted nodes map merged from ${CFG}/trusted-nodes.local.yaml: ")|$(logf "$T/render.log")"
+check "render: the check says why" yes "$(has "$OUT" "line 1 is not a BLS public key and a colon, with the entry indented below it; it was not installed.")"
+check "render: a refused map leaves network-config as it was, and installs nothing" "same|no" \
+    "$(cmp -s "$T/in/nc-closed" "$NC" && echo same || echo differ)|$([[ -e "$CFG/trusted-nodes.yaml" ]] && echo yes || echo no)"
 # step_create_service: right after prepare_node_extra_flags, before anything it writes
 check "order: step_create_service renders right after prepare_node_extra_flags" \
     "prepare_node_extra_flags setup_admission_config" \
@@ -484,35 +582,46 @@ reset
 marker v0.17.0
 cp "$T/in/nc-before" "$NC"
 SNM_JSON=true SNM_PHASE=keygen SNM_MODE=closed SNM_TRUSTED="$TRUSTED" SNM_PEERS="$PEERS" drv keygen
-check "keygen: records both and renders nothing" "0 ADMISSION_MODE=closed TRUSTED_NODES_FILE=${CFG}/trusted-nodes.yaml|" \
-    "$RC $(metakey ADMISSION_MODE) $(metakey TRUSTED_NODES_FILE)|$(logf "$T/render.log")"
-check "keygen: network-config untouched" same "$(cmp -s "$T/in/nc-before" "$NC" && echo same || echo differ)"
+check "keygen: records the mode and the copy, no TRUSTED_NODES_FILE, and renders nothing" \
+    "0 ADMISSION_MODE=closed TRUSTED_NODES_LOCAL_FILE=${CFG}/trusted-nodes.local.yaml||" \
+    "$RC $(metakey ADMISSION_MODE) $(metakey TRUSTED_NODES_LOCAL_FILE)|$(metakey TRUSTED_NODES_FILE)|$(logf "$T/render.log")"
+check "keygen: network-config untouched, nothing merged" "same|no" \
+    "$(cmp -s "$T/in/nc-before" "$NC" && echo same || echo differ)|$([[ -e "$CFG/trusted-nodes.yaml" ]] && echo yes || echo no)"
 SNM_JSON=true SNM_PHASE=finalize drv finalize
-check "finalize: keygen's choice, read back" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${CFG}/trusted-nodes.yaml" "$RC $(last)"
-check "finalize: rendered with the installed maps" "${DD} closed ${CFG}/trusted-nodes.yaml ${CFG}/bootstrap-peers.yaml" "$(logf "$T/render.log")"
-check "finalize: the trusted nodes map is not written again" "" "$(grep 'trusted-nodes' "$T/rootw.log" 2>/dev/null || true)"
+check "finalize: keygen's choice, read back" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${CFG}/trusted-nodes.local.yaml" "$RC $(last)"
+check "finalize: rendered with the merged map and the installed peers map" "${DD} closed ${CFG}/trusted-nodes.yaml ${CFG}/bootstrap-peers.yaml" "$(logf "$T/render.log")"
+check "finalize: the copy is not written again; the merged map is written once" "${CFG}/trusted-nodes.yaml 0644 root file" \
+    "$(grep 'trusted-nodes' "$T/rootw.log" 2>/dev/null || true)"
+check "finalize: TRUSTED_NODES_FILE names the merged map" "TRUSTED_NODES_FILE=${CFG}/trusted-nodes.yaml" "$(metakey TRUSTED_NODES_FILE)"
+check "finalize: the merge's line is a log event" yes \
+    "$(has "$(logf "$T/events")" "\"msg\":\"Trusted nodes: 1 installed in ${CFG}/trusted-nodes.yaml: 1 from ${CFG}/trusted-nodes.local.yaml\"")"
 check "finalize: network-config" "$(cat "$T/in/nc-closed")" "$(cat "$NC")"
 reset
 marker v0.17.0
 cp "$T/in/nc-before" "$NC"
 SNM_MODE=closed SNM_TRUSTED="$TRUSTED" SNM_PEERS="$PEERS" drv interactive
 check "interactive: rendered" "0 $(cat "$T/in/nc-closed")" "$RC $(cat "$NC")"
+check "interactive: two writes, the copy and then the merged map" \
+    "${CFG}/trusted-nodes.local.yaml 0644 root file|${CFG}/trusted-nodes.yaml 0644 root file" \
+    "$(grep 'trusted-nodes' "$T/rootw.log" 2>/dev/null | tr '\n' '|' | sed 's/|$//')"
 cp "$NC" "$T/nc-run1"
 cp "$META" "$T/meta-run1"
 cp "$CFG/trusted-nodes.yaml" "$T/trusted-run1"
+cp "$CFG/trusted-nodes.local.yaml" "$T/trusted-local-run1"
 drv interactive
-check "re-run: the recorded settings, read back" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${CFG}/trusted-nodes.yaml" "$RC $(last)"
+check "re-run: the recorded settings, read back" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${CFG}/trusted-nodes.local.yaml" "$RC $(last)"
 check "re-run: rendered with the recorded peers map" "${DD} closed ${CFG}/trusted-nodes.yaml ${CFG}/bootstrap-peers.yaml" "$(logf "$T/render.log")"
 check "re-run: network-config byte-identical, committee_peers kept" same "$(cmp -s "$T/nc-run1" "$NC" && echo same || echo differ)"
 check "re-run: .node-meta byte-identical" same "$(cmp -s "$T/meta-run1" "$META" && echo same || echo differ)"
-check "re-run: the trusted nodes map byte-identical and not rewritten" "same|" \
-    "$(cmp -s "$T/trusted-run1" "$CFG/trusted-nodes.yaml" && echo same || echo differ)|$(grep 'trusted-nodes' "$T/rootw.log" 2>/dev/null || true)"
+check "re-run: both trusted nodes maps byte-identical and not rewritten" "same same|" \
+    "$(cmp -s "$T/trusted-run1" "$CFG/trusted-nodes.yaml" && echo same || echo differ) $(cmp -s "$T/trusted-local-run1" "$CFG/trusted-nodes.local.yaml" && echo same || echo differ)|$(grep 'trusted-nodes' "$T/rootw.log" 2>/dev/null || true)"
 # --trusted-nodes alone over the recorded mode: the mode is kept, the new map goes in
 sed 's/^# hubs for the closed validator$/# the second hub list/' "$TRUSTED" > "$T/in/trusted-b.yaml"
 chmod 0644 "$T/in/trusted-b.yaml"
 SNM_TRUSTED="$T/in/trusted-b.yaml" drv interactive
-check "re-run: --trusted-nodes alone keeps the recorded mode" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${CFG}/trusted-nodes.yaml" "$RC $(last)"
-check "re-run: --trusted-nodes alone installs the new map" same "$(cmp -s "$T/in/trusted-b.yaml" "$CFG/trusted-nodes.yaml" && echo same || echo differ)"
+check "re-run: --trusted-nodes alone keeps the recorded mode" "0 ADMISSION_MODE=closed TRUSTED_NODES_SRC=${CFG}/trusted-nodes.local.yaml" "$RC $(last)"
+check "re-run: --trusted-nodes alone installs the new map, as the copy and merged" "same same" \
+    "$(cmp -s "$T/in/trusted-b.yaml" "$CFG/trusted-nodes.local.yaml" && echo same || echo differ) $(cmp -s "$T/in/trusted-b.yaml" "$CFG/trusted-nodes.yaml" && echo same || echo differ)"
 check_has "re-run: --trusted-nodes alone renders the new map" "  # the second hub list" "$(cat "$NC")"
 # --trusted-nodes alone, nothing recorded: the read-back's pair check stops it
 reset
@@ -530,9 +639,15 @@ cp "$PEERS" "$CFG/bootstrap-peers.yaml"
 meta "BOOTSTRAP_PEERS_FILE=${CFG}/bootstrap-peers.yaml"
 drv prepare
 check "interactive: no mode, a recorded peers map is not read back" "0 BOOTSTRAP_PEERS_FILE=" "$RC $(metakey BOOTSTRAP_PEERS_FILE)"
-SNM_MODE=closed SNM_TRUSTED="$CFG/trusted-nodes.yaml" drv summary
+cp "$TRUSTED" "$CFG/trusted-nodes.local.yaml"
+SNM_MODE=closed SNM_TRUSTED="$CFG/trusted-nodes.local.yaml" drv summary
 check_has "summary: the admission mode" "$(printf '  %-22s %s' Admission: closed)" "$OUT"
-check_has "summary: the trusted nodes map" "$(printf '  %-22s %s' 'Trusted nodes:' "${CFG}/trusted-nodes.yaml")" "$OUT"
+check_has "summary: the merged map, and where its entries came from" \
+    "$(printf '  %-22s %s' 'Trusted nodes:' "${CFG}/trusted-nodes.yaml (1 yours, 0 published, 0 bootstrap servers)")" "$OUT"
+SNM_MODE=closed SNM_TRUSTED=none drv summary
+check_has "summary: none" "$(printf '  %-22s %s' 'Trusted nodes:' none)" "$OUT"
+drv summary
+check "summary: no mode, no trusted nodes line" no "$(has "$OUT" "Trusted nodes:")"
 # a mainnet validator without --admission: nothing written, nothing recorded
 reset
 marker v0.17.0
@@ -540,24 +655,49 @@ cp "$T/in/nc-before" "$NC"
 SNM_NETWORK=mainnet drv interactive
 check "mainnet: no --admission, no admission settings" "0 ADMISSION_MODE= TRUSTED_NODES_SRC=||same" \
     "$RC $(last)|$(logf "$T/render.log")|$(cmp -s "$T/in/nc-before" "$NC" && echo same || echo differ)"
-# closed with no trusted nodes map: a warning on mainnet, where validators are
-# expected to run --admission closed --trusted-nodes <hubs>
-W_CLOSED="Admission closed without --trusted-nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to run --admission closed --trusted-nodes <hubs>."
-for c in "mainnet closed none yes" "mainnet closed trusted no" "mainnet grace none no" "testnet closed none no"; do
+# closed with no trusted nodes at all: a warning on mainnet, where validators are
+# expected to trust the published trusted nodes and bootstrap servers. It comes with
+# the render, after the merge, when the merged map is empty. Mainnet pins
+# trusted_nodes.yaml and bootstrap_servers.yaml at v1.0.0, and the published files of
+# tools/tests/trusted.d/mainnet (the files at that tag) are the chain configs of these
+# runs, so a closed mainnet install trusts the 17 published nodes unless it is given
+# none.
+TD="$TN_TEST_DIR/trusted.d/mainnet"
+W_CLOSED="Admission closed with no trusted nodes: the node admits only the previous, current and next committees and the bootstrap peers. Mainnet validators are expected to trust the published trusted nodes and bootstrap servers: run with --trusted-nodes default, or --trusted-nodes <hubs>."
+for c in "mainnet closed none no" "mainnet closed trusted no" "mainnet closed word-none yes" "mainnet closed word-default no" \
+    "mainnet grace none no" "testnet closed none no"; do
     # shellcheck disable=SC2086  # the case is four words, split on purpose
     set -- $c
     reset
     marker v0.17.0
     cp "$T/in/nc-before" "$NC"
-    tr=""
-    [[ "$3" == none ]] || tr="$TRUSTED"
-    SNM_NETWORK="$1" SNM_MODE="$2" SNM_TRUSTED="$tr" drv interactive
+    case "$3" in
+        none) tr="" ;;
+        trusted) tr="$TRUSTED" ;;
+        *) tr="${3#word-}" ;;
+    esac
+    SNM_NETWORK="$1" SNM_MODE="$2" SNM_TRUSTED="$tr" SNM_CC_DIR="$TD" drv interactive
     check "warning: ${1}, ${2}, trusted map ${3}: warned ${4}" "0 ${4}" "$RC $(has "$OUT" "$W_CLOSED")"
 done
 reset
 marker v0.17.0
+cp "$T/in/nc-before" "$NC"
+SNM_NETWORK=mainnet SNM_MODE=closed SNM_CC_DIR="$TD" drv interactive
+check "warning: mainnet, closed, no map of the operator's: the 17 published nodes trusted, no warning" "0 17 no" \
+    "$RC $(grep -c '^[A-Za-z0-9]' "$CFG/trusted-nodes.yaml" 2>/dev/null) $(has "$OUT" "$W_CLOSED")"
+reset
+marker v0.17.0
 SNM_NETWORK=mainnet SNM_JSON=true SNM_PHASE=keygen SNM_MODE=closed drv keygen
-check "warning: a mainnet --json keygen warns too, as a log event" "0 yes" \
+check "warning: a mainnet --json keygen no longer warns: it cannot know the defaults" "0 no no" \
+    "$RC $(has "$OUT" "$W_CLOSED") $(has "$(logf "$T/events")" "$W_CLOSED")"
+SNM_NETWORK=mainnet SNM_JSON=true SNM_PHASE=finalize SNM_CC_DIR="$TD" drv finalize
+check "warning: the mainnet --json finalize after it trusts the published nodes: no warning" "0 no" \
+    "$RC $(has "$(logf "$T/events")" "$W_CLOSED")"
+reset
+marker v0.17.0
+SNM_NETWORK=mainnet SNM_JSON=true SNM_PHASE=keygen SNM_MODE=closed SNM_TRUSTED=none drv keygen
+SNM_NETWORK=mainnet SNM_JSON=true SNM_PHASE=finalize SNM_CC_DIR="$TD" drv finalize
+check "warning: the mainnet --json finalize after a keygen with --trusted-nodes none warns, as a log event" "0 yes" \
     "$RC $(has "$(logf "$T/events")" "\"msg\":\"WARNING: ${W_CLOSED}\"")"
 
 # -----------------------------------------------------------------------------
@@ -750,7 +890,7 @@ SNM_MODE=closed SNM_TRUSTED="$TRUSTED" SNM_PEERS="$T/in/peers-all.yaml" drv inte
 check "committee: this node's entry with its own keys, rendered with the map as before" \
     "0 ${DD} closed ${CFG}/trusted-nodes.yaml ${CFG}/bootstrap-peers.yaml|$(cat "$T/in/nc-closed-nopeers"; echo 'committee_peers:'; sed 's/^/  /' "$T/in/peers-all.yaml")" \
     "$RC $(logf "$T/render.log")|$(cat "$NC")"
-rm -f "$DD/node-info.yaml"
+ni_own
 # keygen, then finalize: the warning is a log event of the finalize
 reset
 marker v0.17.0
@@ -801,7 +941,7 @@ mkdir -p "$T/shapes"
 # untouched -- nothing installed, recorded or rendered, network-config as before
 untouched() {
     printf '%s|%s|%s' "$(logf "$T/rootw.log")$(logf "$T/render.log")" \
-        "$([[ -e "$META" ]] && echo meta)$([[ -e "$CFG/trusted-nodes.yaml" ]] && echo map)" \
+        "$([[ -e "$META" ]] && echo meta)$([[ -e "$CFG/trusted-nodes.yaml" || -e "$CFG/trusted-nodes.local.yaml" ]] && echo map)" \
         "$(cmp -s "$T/in/nc-before" "$NC" && echo same)"
 }
 while read -r class name reason; do
@@ -819,8 +959,10 @@ while read -r class name reason; do
     fi
     SNM_MODE=closed SNM_TRUSTED="$T/shapes/${name}.yaml" drv interactive
     if [[ "$class" == kept || "$class" == start ]]; then
-        check "shape ${name}, ${class}: installed and rendered" "0 yes yes" \
-            "$RC $(cmp -s "$T/shapes/${name}.yaml" "$CFG/trusted-nodes.yaml" && echo yes) $(has "$(logf "$T/render.log")" "closed ${CFG}/trusted-nodes.yaml none")"
+        # the copy holds the map as given, and with nothing pinned the merged map is
+        # the same bytes
+        check "shape ${name}, ${class}: installed, merged and rendered" "0 yes yes yes" \
+            "$RC $(cmp -s "$T/shapes/${name}.yaml" "$CFG/trusted-nodes.local.yaml" && echo yes) $(cmp -s "$T/shapes/${name}.yaml" "$CFG/trusted-nodes.yaml" && echo yes) $(has "$(logf "$T/render.log")" "closed ${CFG}/trusted-nodes.yaml none")"
         continue
     fi
     check "shape ${name}, ${class}: refused in the preflight" "1 yes yes" "$RC $(has "$OUT" "--trusted-nodes: ") $(has "$OUT" "$reason")"
@@ -842,16 +984,16 @@ check "shapes: a --json keygen with a DNS name stops, nothing written" "1 yes ||
 reset
 marker v0.17.0
 cp "$T/in/nc-before" "$NC"
-meta ADMISSION_MODE=closed "TRUSTED_NODES_FILE=$T/shapes/workers-list.yaml"
+meta ADMISSION_MODE=closed "TRUSTED_NODES_LOCAL_FILE=$T/shapes/workers-list.yaml"
 drv interactive
 check "shapes: a recorded map the node cannot read stops a re-run, nothing rendered" "1 yes yes" \
-    "$RC $(has "$OUT" "TRUSTED_NODES_FILE in ${META}: line ") $([[ ! -s "$T/render.log" ]] && cmp -s "$T/in/nc-before" "$NC" && echo yes)"
+    "$RC $(has "$OUT" "TRUSTED_NODES_LOCAL_FILE in ${META}: line ") $([[ ! -s "$T/render.log" ]] && cmp -s "$T/in/nc-before" "$NC" && echo yes)"
 # the node binary reads the map before network-config is written, and so before
 # a re-run restarts a running node: a recorded map it refuses stops the re-run
 reset
 marker v0.17.0
 cp "$T/in/nc-before" "$NC"
-meta ADMISSION_MODE=closed "TRUSTED_NODES_FILE=$T/shapes/well.yaml"
+meta ADMISSION_MODE=closed "TRUSTED_NODES_LOCAL_FILE=$T/shapes/well.yaml"
 SNM_PARSE_ERR="data did not match any variant of untagged enum PrimaryWorkersRepr at line 1 column 132" drv interactive
 check "shapes: a recorded map the node binary refuses stops a re-run, nothing rendered" "1 yes yes" \
     "$RC $(has "$OUT" "does not read ${T}/shapes/well.yaml (data did not match any variant") $([[ ! -s "$T/render.log" ]] && cmp -s "$T/in/nc-before" "$NC" && echo yes)"
@@ -873,7 +1015,7 @@ check "shapes: worker 0 alone, the data dir's node runs two: refused in the pref
 SNM_MODE=closed SNM_TRUSTED="$T/shapes/workers-three.yaml" drv init
 check "shapes: workers 0, 1 and 2, the data dir's node runs two: refused, naming worker 2" "1 yes" \
     "$RC $(has "$OUT" "worker 2 of ${SK1:0:16}... is not one this node runs: it runs 2 workers, so each entry holds workers 0 to 1")"
-rm -f "$DD/node-info.yaml"
+ni_own
 # the same address rule for the bootstrap peers map, which the node's own parse
 # check lets through
 sed 's|/ip4/198.51.100.21/udp/49590|/dns4/peer.example.org/udp/49590|' "$PEERS" > "$T/in/peers-dns.yaml"
@@ -904,6 +1046,7 @@ OUT="$(bash "$SN" --help 2>&1)" || RC=$?
 check "--help: both flags" "0 yes yes" "$RC $(has "$OUT" "--admission open|grace|closed") $(has "$OUT" "--trusted-nodes <file>")"
 check "--help: the mainnet default and expectation" "yes yes" \
     "$(has "$OUT" "network-config alone on every network, mainnet validators") $(has "$OUT" "Mainnet validators are expected to run")"
-check "--help: the read-back keys" "yes yes" "$(has "$OUT" "ADMISSION_MODE for --admission") $(has "$OUT" "TRUSTED_NODES_FILE for")"
+check "--help: the read-back keys" "yes yes" "$(has "$OUT" "ADMISSION_MODE for --admission") $(has "$OUT" "TRUSTED_NODES_LOCAL_FILE for")"
+check "--help: default and none" "yes yes" "$(has "$OUT" "--trusted-nodes <file>|default|none") $(has "$OUT" "none trusts no node")"
 
 finish

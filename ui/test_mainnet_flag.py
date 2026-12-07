@@ -15,7 +15,8 @@ check of the test itself); without it the repository's file is read.
 
 The flip constants are tied to the flag too: while `readonly TN_MAINNET_ENABLED=1`,
 MAINNET_CHAIN_CONFIGS_TAG, the three MAINNET_*_SHA256 pins,
-MAINNET_BOOTSTRAP_SERVERS_SHA256 and MIN_SOURCE_VERSION_MAINNET in lib/common.sh
+MAINNET_BOOTSTRAP_SERVERS_SHA256, MAINNET_TRUSTED_NODES_SHA256,
+MAINNET_COMMITTEE_PEERS_SHA256 and MIN_SOURCE_VERSION_MAINNET in lib/common.sh
 and GW_MAINNET_IMAGE_PIN with GW_MAINNET_PIN_RELEASE in lib/gateway.sh must all
 be set; the test names each one left empty. It checks presence only:
 tools/check-gateway-pin.sh checks the gateway pin against the signed release.
@@ -131,7 +132,8 @@ class MainnetFlagTieTest(unittest.TestCase):
 
 LIB_GATEWAY = os.path.join(os.path.dirname(HERE), "lib", "gateway.sh")
 FLIP = ("the release that sets TN_MAINNET_ENABLED=1 must also set MAINNET_CHAIN_CONFIGS_TAG, "
-        "the three MAINNET_*_SHA256 pins, MAINNET_BOOTSTRAP_SERVERS_SHA256 and "
+        "the three MAINNET_*_SHA256 pins, MAINNET_BOOTSTRAP_SERVERS_SHA256, "
+        "MAINNET_TRUSTED_NODES_SHA256, MAINNET_COMMITTEE_PEERS_SHA256 and "
         "MIN_SOURCE_VERSION_MAINNET in lib/common.sh and GW_MAINNET_IMAGE_PIN with "
         "GW_MAINNET_PIN_RELEASE in lib/gateway.sh")
 
@@ -139,11 +141,15 @@ FLIP = ("the release that sets TN_MAINNET_ENABLED=1 must also set MAINNET_CHAIN_
 # in the change that flips the flag. The bootstrap-servers pin is among them because
 # chain-configs/mainnet/bootstrap_servers.yaml exists upstream (telcoin-network
 # #1848), so the launch tag carries it and tn_chain_configs_from_tag refuses a
-# mainnet install without the pin. MIN_SOURCE_VERSION_MAINNET carries a trailing
+# mainnet install without the pin. The trusted-nodes and committee-peers pins
+# joined them after the flip, for the same reason: the launch tag v1.0.0 carries
+# trusted_nodes.yaml and committee_peers.yaml, and a tag that carries either with
+# no pin is refused (this repository's #105). MIN_SOURCE_VERSION_MAINNET carries a trailing
 # comment, so each library line allows one: the quoted value alone is read. The
 # gateway keeps its pin and release on one line.
 _LIB_NAMES = ("MAINNET_CHAIN_CONFIGS_TAG", "MAINNET_GENESIS_SHA256", "MAINNET_COMMITTEE_SHA256",
               "MAINNET_PARAMETERS_SHA256", "MAINNET_BOOTSTRAP_SERVERS_SHA256",
+              "MAINNET_TRUSTED_NODES_SHA256", "MAINNET_COMMITTEE_PEERS_SHA256",
               "MIN_SOURCE_VERSION_MAINNET")
 _GW_NAMES = ("GW_MAINNET_IMAGE_PIN", "GW_MAINNET_PIN_RELEASE")
 _FLIP_NAMES = _LIB_NAMES + _GW_NAMES
@@ -193,6 +199,8 @@ _SET = {
     "MAINNET_COMMITTEE_SHA256": "b" * 64,
     "MAINNET_PARAMETERS_SHA256": "c" * 64,
     "MAINNET_BOOTSTRAP_SERVERS_SHA256": "d" * 64,
+    "MAINNET_TRUSTED_NODES_SHA256": "f" * 64,
+    "MAINNET_COMMITTEE_PEERS_SHA256": "0" * 64,
     "MIN_SOURCE_VERSION_MAINNET": "v1.0.0",
     "GW_MAINNET_IMAGE_PIN": "ghcr.io/example/gateway@sha256:" + "e" * 64,
     "GW_MAINNET_PIN_RELEASE": "v1.0.0",
