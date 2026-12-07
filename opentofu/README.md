@@ -314,6 +314,8 @@ Turn one on only when you want that copy in your own account, and give it the ca
 Only the principals in `writers` may upload to it and only those in `readers` may read it.
 Nothing on the hosts uploads the archive: you do, from your workstation, as [Upload the archive to the backup store](#upload-the-archive-to-the-backup-store) says.
 The BLS passphrase never goes into it.
+The encrypted key backups that a host makes by itself are another thing: `setup-backup.sh enable` turns them on, and they need storage and a host identity of their own, set up as [docs/key-backup.md](../docs/key-backup.md) says, because `node_keys_backup` gives the hosts no access to its store.
+A host gets `setup-backup.sh` with the first scripts release that holds it; `scripts-v2.3.0` does not.
 
 `data_disk_snapshots` takes scheduled snapshots of the data disk, which the output `data_disk_snapshots.policy` names, and keeps `daily_retention` daily and `monthly_retention` monthly ones.
 On Google Cloud and Azure only daily snapshots are kept, because a Compute Engine snapshot schedule runs hourly, daily or weekly and Azure Backup for disks keeps daily snapshots only: set `monthly_retention = 0` there, or the plan refuses it.
