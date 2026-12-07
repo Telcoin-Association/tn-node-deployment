@@ -5,8 +5,8 @@
 #   bash tools/tests/ci_pins_test.sh
 #
 # Every `uses:` names a full 40-hex commit SHA with the tag in a comment; every
-# workflow has a top-level `permissions:` and every job its own; no workflow
-# runs on pull_request_target; every checkout sets persist-credentials: false;
+# workflow has a top-level `permissions:` and every job its own; every job of
+# ci.yml sets timeout-minutes; no workflow runs on pull_request_target; every checkout sets persist-credentials: false;
 # CODEOWNERS and dependabot.yml exist. Each display name the main-branch
 # ruleset requires names exactly one job; the hardening lints, the UI tests
 # and the macOS job run the lints and the UI shell tests directly, with no
@@ -61,6 +61,16 @@ check "CODEOWNERS: every owned path names at least two owners" "0" \
     "$(grep -E '^[*/]' "$GH/CODEOWNERS" 2>/dev/null | grep -cvE '@[A-Za-z0-9-]+[[:space:]]+@[A-Za-z0-9-]+')"
 check "CODEOWNERS: no owner placeholder is left" "0" "$(grep -ci 'TODO' "$GH/CODEOWNERS" 2>/dev/null)"
 check "dependabot covers github-actions and pip" "2" "$(grep -cE 'package-ecosystem: (github-actions|pip)$' "$GH/dependabot.yml" 2>/dev/null)"
+check "ci.yml: every job sets timeout-minutes" "" "$(awk '
+    /^jobs:/ { injobs = 1; next }
+    /^[^[:space:]#]/ { injobs = 0 }
+    injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+        if (job != "" && !tm) print job
+        job = $1; tm = 0; next
+    }
+    injobs && /^    timeout-minutes:[[:space:]]*[1-9][0-9]*[[:space:]]*$/ { tm = 1 }
+    END { if (job != "" && !tm) print job }
+' "$GH/workflows/ci.yml")"
 check "ci.yml keeps the ruleset check names" "" "$(for j in parse-linux parse-macos shellcheck ui-tests checksums; do
     grep -q "^  ${j}:$" "$GH/workflows/ci.yml" || echo "$j"
 done)"
