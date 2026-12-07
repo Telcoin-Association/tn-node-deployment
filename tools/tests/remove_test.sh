@@ -18,8 +18,9 @@
 # with what --p2p-committee auto left (its units, runner, engine copy and record
 # directory, also as leftovers; a symlinked record directory or engine copy
 # left alone), and the encrypted key backup turned off with the last node before
-# its keys go (every scope, the menu, the leftover path; kept, said, while
-# another node unit remains or when it reads other files; without
+# its keys go (every scope, the menu, the leftover path; with another node unit
+# left, off when it reads this node's files; kept, said, when it reads other
+# files, or with another node unit left when backup.env has no role; without
 # setup-backup.sh beside the script, the command printed).
 #
 #   bash tools/tests/remove_test.sh
@@ -1764,22 +1765,74 @@ for scope in service data keys; do
 done
 kb_before "key backup json keys: off before the keys are shredded" "shred -u -- $DATA/node-keys/*"
 
-# Another node unit remains: the backup stays, untouched, and the output says so.
+# Another node unit remains and the backup reads this node's data dir: it goes
+# as with the last node, before this node's keys are shredded, and the other
+# unit is not touched.
 mkfixture; mkkeybackup
 printf '[Service]\n' > "$SD/telcoin-validator.service"
 INSTALLED_UNITS=(telcoin telcoin-validator)
-remove_node_unit telcoin <<< "" > "$T/out" 2>&1
-kb_kept "key backup, one of two nodes"
-check_lacks "key backup, one of two nodes: no backup call" "telcoin-key-backup" "$(calls)"
-check "key backup, one of two nodes: said" yes "$(said 'Encrypted key backup kept: another node unit remains here')"
+remove_node_unit telcoin <<< "DELETE" > "$T/out" 2>&1
+kb_gone "key backup, one of two nodes, this data dir"
+kb_before "key backup, one of two nodes, this data dir: off before the keys are shredded" "shred -u -- $DATA/node-keys/*"
+check "key backup, one of two nodes, this data dir: said" yes "$(said 'Removing encrypted key backups from this host')"
+kept "key backup, one of two nodes, this data dir: the other unit" "$SD/telcoin-validator.service"
+check_lacks "key backup, one of two nodes, this data dir: the other unit not called" "telcoin-validator" "$(calls)"
 INSTALLED_UNITS=()
 mkfixture; mkkeybackup
 printf '[Service]\n' > "$SD/telcoin-validator.service"
+( set -e; RM_JSON=true; json_remove validator keys ) 3> "$T/json" > "$T/out" 2>&1; rc=$?
+check_rc "key backup json, one of two nodes, this data dir: rc 0" 0 "$rc"
+kb_gone "key backup json, one of two nodes, this data dir"
+kb_before "key backup json, one of two nodes, this data dir: off before the keys are shredded" "shred -u -- $DATA/node-keys/*"
+check_has "key backup json, one of two nodes, this data dir: log event" \
+    '{"event":"log","msg":"Encrypted key backup removed; the uploaded archives are not touched"}' "$(cat "$T/json")"
+kept "key backup json, one of two nodes, this data dir: the other unit" "$SD/telcoin-validator.service"
+check_lacks "key backup json, one of two nodes, this data dir: the other unit not called" "telcoin-validator" "$(calls)"
+
+# Another node unit remains and the backup reads that node's data dir: it
+# stays, untouched, and the output says why.
+mkfixture; mkkeybackup validator /srv/node-2
+printf '[Service]\n' > "$SD/telcoin-validator.service"
+INSTALLED_UNITS=(telcoin telcoin-validator)
+remove_node_unit telcoin <<< "" > "$T/out" 2>&1
+kb_kept "key backup, one of two nodes, other data dir"
+check_lacks "key backup, one of two nodes, other data dir: no backup call" "telcoin-key-backup" "$(calls)"
+check "key backup, one of two nodes, other data dir: said" yes \
+    "$(said 'Encrypted key backup kept: it backs up /srv/node-2 (role validator), not this node'"'"'s data dir')"
+INSTALLED_UNITS=()
+mkfixture; mkkeybackup validator /srv/node-2
+printf '[Service]\n' > "$SD/telcoin-validator.service"
 ( set -e; RM_JSON=true; json_remove validator service ) 3> "$T/json" > "$T/out" 2>&1; rc=$?
-check_rc "key backup json, one of two nodes: rc 0" 0 "$rc"
-check_lacks "key backup json, one of two nodes: no backup call" "telcoin-key-backup" "$(calls)"
-check_has "key backup json, one of two nodes: log event" \
-    '{"event":"log","msg":"Encrypted key backup kept: another node unit remains here"}' "$(cat "$T/json")"
+check_rc "key backup json, one of two nodes, other data dir: rc 0" 0 "$rc"
+check_lacks "key backup json, one of two nodes, other data dir: no backup call" "telcoin-key-backup" "$(calls)"
+check_has "key backup json, one of two nodes, other data dir: log event" \
+    '{"event":"log","msg":"Encrypted key backup kept: it backs up /srv/node-2 (role validator), not this node'"'"'s data dir"}' "$(cat "$T/json")"
+
+# Another node unit remains and backup.env has no role: it may be that node's
+# backup, so it stays, said.
+mkfixture; mkkeybackup
+printf 'NODE_NAME=node-1\n' > "$ETC/backup/backup.env"
+printf '[Service]\n' > "$SD/telcoin-validator.service"
+INSTALLED_UNITS=(telcoin telcoin-validator)
+remove_node_unit telcoin <<< "" > "$T/out" 2>&1
+kb_kept "key backup, one of two nodes, no role"
+check_lacks "key backup, one of two nodes, no role: no backup call" "telcoin-key-backup" "$(calls)"
+check "key backup, one of two nodes, no role: said" yes \
+    "$(said 'Encrypted key backup kept: another node unit remains here, and /etc/telcoin/backup/backup.env does not say which node it backs up')"
+INSTALLED_UNITS=()
+
+# Another node unit remains and the backup is the worker gateway's: the node's
+# removal takes the gateway, so the backup goes before it.
+mkfixture; mkkeybackup gateway
+mkdir -p "$ETC/gateway"
+printf 'MODE=same-host\nIMAGE=gw:1\n' > "$ETC/gateway/gateway.meta"
+printf '[Service]\n' > "$SD/telcoin-gateway.service"
+printf '[Service]\n' > "$SD/telcoin-validator.service"
+INSTALLED_UNITS=(telcoin telcoin-validator)
+remove_node_unit telcoin <<< "" > "$T/out" 2>&1
+kb_gone "key backup, one of two nodes, gateway role"
+kb_before "key backup, one of two nodes, gateway role: off before the gateway goes" "systemctl disable --now telcoin-gateway.service"
+INSTALLED_UNITS=()
 
 # The backup reads other files than this node's: it stays, said.
 mkfixture; mkkeybackup validator /srv/other-node

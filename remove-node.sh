@@ -1592,16 +1592,17 @@ rm_key_backup_present() {
 # takes: /etc/telcoin/backup/backup.env says ROLE validator or observer and its
 # DATA_DIR (default /var/lib/telcoin) is one of the data dirs DIR... or lies
 # under one, or ROLE gateway while a worker gateway is installed (remove_gateway
-# takes it with the node). A backup.env that is missing, a symlink, or without
-# exactly one known ROLE counts as ours: the backup cannot run without it. rc 1
-# otherwise, with RM_KB_KEPT set to the reason. Reads only.
+# takes it with the node). rc 1 otherwise, with RM_KB_KEPT set to the reason.
+# rc 2 when backup.env does not say: it is missing, a symlink, without exactly
+# one known ROLE, or sets DATA_DIR more than once (the backup cannot run without
+# it either). Reads only.
 RM_KB_KEPT=""
 rm_key_backup_ours() {
     local env role dir d rc=0
     RM_KB_KEPT=""
     env="${TN_RM_ROOT}/etc/telcoin/backup/backup.env"
-    [[ -f "$env" && ! -L "$env" ]] || return 0
-    role="$(meta_get ROLE "$env" 2>/dev/null)" || return 0
+    [[ -f "$env" && ! -L "$env" ]] || return 2
+    role="$(meta_get ROLE "$env" 2>/dev/null)" || return 2
     case "$role" in
         validator|observer) ;;
         gateway)
@@ -1609,10 +1610,10 @@ rm_key_backup_ours() {
             RM_KB_KEPT="it backs up a worker gateway (role gateway), and none is installed here"
             return 1
             ;;
-        *) return 0 ;;
+        *) return 2 ;;
     esac
     dir="$(meta_get DATA_DIR "$env" 2>/dev/null)" || rc=$?
-    [[ $rc -ne 2 ]] || return 0
+    [[ $rc -ne 2 ]] || return 2
     [[ -n "$dir" ]] || dir=/var/lib/telcoin
     dir="${dir%/}"
     for d in "$@"; do
@@ -1634,21 +1635,24 @@ rm_key_backup_ours() {
 # leaves it (the key removal takes it with /etc/telcoin). SELF is the node unit
 # removed in this run ("" for none), DIR... the data dirs it removes. Nothing
 # is said or done without a backup unit (rm_key_backup_present). The backup
-# stays, said, while a node unit other than SELF remains or when it reads other
-# files (rm_key_backup_ours). Without setup-backup.sh or its library here the
-# output gives the command. Always returns 0.
+# stays, said, when it reads other files (rm_key_backup_ours), or when
+# backup.env does not say what it reads while a node unit other than SELF
+# remains. Without setup-backup.sh or its library here the output gives the
+# command. Always returns 0.
 remove_key_backup() {
     local self="${1:-}" lib="${SCRIPT_DIR}/lib" rc=0
     [[ $# -gt 0 ]] && shift
     rm_key_backup_present || return 0
-    if [[ -n "$(other_node_unit_files "$self")" ]]; then
-        rm_baseline_say log "Encrypted key backup kept: another node unit remains here"
-        return 0
-    fi
-    if ! rm_key_backup_ours "$@"; then
+    rm_key_backup_ours "$@" || rc=$?
+    if [[ $rc -eq 1 ]]; then
         rm_baseline_say log "Encrypted key backup kept: ${RM_KB_KEPT}"
         return 0
     fi
+    if [[ $rc -eq 2 && -n "$(other_node_unit_files "$self")" ]]; then
+        rm_baseline_say log "Encrypted key backup kept: another node unit remains here, and /etc/telcoin/backup/backup.env does not say which node it backs up"
+        return 0
+    fi
+    rc=0
     if [[ -f "${SCRIPT_DIR}/setup-backup.sh" && -f "${lib}/backup.sh" && -f "${lib}/tn-key-backup.sh" ]]; then
         if [[ "$RM_JSON" == "true" ]]; then
             json_event step "Removing the encrypted key backup (telcoin-key-backup)"
@@ -1792,7 +1796,7 @@ remove_gateway() {
 # =============================================================================
 
 # Tear down a SINGLE installed node unit and everything tied to it: the private
-# alerts, the encrypted key backup (the last node's) and the worker gateway
+# alerts, the encrypted key backup (when it reads this node's files) and the worker gateway
 # (before the node stops; the gateway's image is kept), the systemd unit, the docker container (when
 # the install method is docker), chain data, keys/config, the host-wide testnet
 # add-ons, shared components, and the service user. $1 is the unit base name
@@ -2175,8 +2179,8 @@ main_menu() {
 # Used by the Telcoin Node Manager UI through the root-owned telcoin-ui-helper.
 # DESTRUCTIVE: requires --yes, and the server gates it behind a typed "DELETE"
 # confirmation. Scope is cumulative:
-#   service -> remove the private alerts, the encrypted key backup (when no
-#              other node unit remains and it reads this node's files) and the
+#   service -> remove the private alerts, the encrypted key backup (when it
+#              reads this node's files) and the
 #              worker gateway (remove_alerts, remove_key_backup,
 #              remove_gateway, before the node stops; the gateway image is
 #              kept), then stop+disable+rm unit, its old backups (shredded) and
