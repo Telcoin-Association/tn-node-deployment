@@ -149,8 +149,9 @@ kb_sha256() {
 }
 
 # kb_config_check [pack] -- check KB_ROLE, KB_NODE_NAME, KB_DATA_DIR,
-# KB_DESTINATION (not for pack), KB_MIN_RECIPIENTS and the lock settings; fill in
-# the defaults of an empty data dir and minimum. rc 0, or 1 with KB_ERR.
+# KB_DESTINATION (not for pack), KB_MIN_RECIPIENTS and the lock settings (which
+# need an S3 destination, kb_dest_is_s3); fill in the defaults of an empty data
+# dir and minimum. rc 0, or 1 with KB_ERR.
 kb_config_check() {
     local re lower
     KB_ERR=""
@@ -211,7 +212,33 @@ kb_config_check() {
         KB_ERR="DESTINATION carries a credential; keep a stored credential in ${KB_ETC_DIR}/rclone.conf (root 0600) and name its remote instead"
         return 1
     fi
+    # rclone passes the --s3-object-lock-* flags to S3 only; any other backend
+    # ignores them and the archive would have no retention.
+    if [[ -n "$KB_LOCK_MODE" ]] && ! kb_dest_is_s3; then
+        KB_ERR="S3_OBJECT_LOCK_MODE works only with an S3 destination: an :s3 path, or a remote whose section in ${KB_ETC_DIR}/rclone.conf has type = s3; for other storage, drop the Object Lock settings and turn on the storage's own retention"
+        return 1
+    fi
     return 0
+}
+
+# kb_dest_is_s3 -- rc 0 when KB_DESTINATION is an on-the-fly :s3 path, or names
+# a remote whose section in rclone.conf has type = s3. A local path, another
+# backend, or a remote missing from rclone.conf (or no rclone.conf) is rc 1.
+kb_dest_is_s3() {
+    local d="$KB_DESTINATION" conf="${TN_ROOT_PREFIX:-}${KB_ETC_DIR}/rclone.conf"
+    case "$d" in
+        :s3:* | :s3,*) return 0 ;;
+        :* | /*) return 1 ;;
+        *:*) ;;
+        *) return 1 ;;
+    esac
+    [[ -f "$conf" && -r "$conf" ]] || return 1
+    LC_ALL=C awk -v want="[${d%%[,:]*}]" '
+        { line = $0; sub(/\r$/, "", line); sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+        substr(line, 1, 1) == "[" { inside = (line == want); next }
+        inside { gsub(/[ \t]/, "", line); if (line == "type=s3") found = 1 }
+        END { exit found ? 0 : 1 }
+    ' "$conf" 2>/dev/null
 }
 
 # kb_env_read FILE -- read backup.env key by key into the KB_* settings and check

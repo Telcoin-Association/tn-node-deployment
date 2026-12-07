@@ -26,7 +26,10 @@
 # rclone.conf uploads again; a failed upload exits
 # 2, keeps the last good upload in the status file and is retried next run; a
 # refusal and every bad backup.env (unknown key, a destination that starts with
-# "-" or carries a credential, lock mode without days) exit 1 and upload nothing;
+# "-" or carries a credential, lock mode without days, lock settings on a
+# destination that is not S3: another backend, a local path, a remote of another
+# type or missing from rclone.conf) exit 1 and upload nothing; the same
+# destinations without a lock, and :s3 or a type = s3 remote with one, pass;
 # a change to the lock settings alone uploads again; run uses only the pinned
 # binaries and exits 2 without them, even when nothing changed; the scratch dir
 # is removed.
@@ -547,6 +550,34 @@ MINR=5 write_env
 run_refused "fewer recipients than MIN_RECIPIENTS" "minimum"
 rm -f "$R/etc/telcoin/backup/backup.env"
 run_refused "no backup.env" "backup.env"
+
+# --- Object Lock settings need an S3 destination ------------------------------
+
+printf '%s\n' "[store]" "type = s3" "provider = Minio" "" "[dav]" "type = webdav" "url = https://dav.example" \
+    > "$R/etc/telcoin/backup/rclone.conf"
+for d in ":gcs,env_auth,bucket_policy_only=true:example-bucket/example-validator-1" "dav:example-validator-1" \
+    "missing:example-bucket/example-validator-1" "/mnt/backups/example-validator-1"; do
+    DEST="$d" write_env S3_OBJECT_LOCK_MODE=COMPLIANCE S3_OBJECT_LOCK_RETAIN_DAYS=30
+    run_refused "object lock on ${d}" "type = s3"
+    DEST="$d" write_env
+    run
+    check_rc "no object lock on ${d}: exits 0" 0 "$?"
+done
+for d in ":s3:example-bucket/example-validator-1" "store:example-bucket/example-validator-1" \
+    "store,region=example-region-1:example-bucket/example-validator-1"; do
+    DEST="$d" write_env S3_OBJECT_LOCK_MODE=COMPLIANCE S3_OBJECT_LOCK_RETAIN_DAYS=30
+    run
+    check_rc "object lock on ${d}: exits 0" 0 "$?"
+    check "object lock on ${d}: the lock reaches rclone" \
+        "pinned|copyto|SCRATCH/NAME|${d}/NAME|--config|$R/etc/telcoin/backup/rclone.conf|${WRITE_ONLY}--s3-object-lock-mode|COMPLIANCE|--s3-object-lock-retain-until-date|30d|" \
+        "$(rclone_tail 2 | head -n1)"
+    DEST="$d" write_env
+    run
+    check_rc "no object lock on ${d}: exits 0" 0 "$?"
+done
+rm -f "$R/etc/telcoin/backup/rclone.conf"
+DEST="store:example-bucket/example-validator-1" write_env S3_OBJECT_LOCK_MODE=COMPLIANCE S3_OBJECT_LOCK_RETAIN_DAYS=30
+run_refused "object lock on a named remote with no rclone.conf" "type = s3"
 
 write_env
 printf 'primary6\n' > "$T/data/node-keys/primary.key"
