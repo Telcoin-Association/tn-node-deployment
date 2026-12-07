@@ -21,8 +21,8 @@
 # TN_TEST_JOBS or TN_TEST_SHARD is malformed.
 #
 # Maintainer tooling: update-scripts.sh does not track tools/ and this file has
-# no .sha256 sidecar. bash 3.2 safe; needs only mkdir, rmdir, cat, sort, cut,
-# wc, sleep and mktemp (BusyBox is enough).
+# no .sha256 sidecar. bash 3.2 safe; needs only rm, cat, sort, cut, wc, sleep
+# and mktemp (BusyBox is enough).
 # =============================================================================
 
 set -u
@@ -110,9 +110,13 @@ total="${#ordered[@]}"
 
 # --- the pool ----------------------------------------------------------------
 # $logdir/next holds the index of the next file to start. Workers take it under
-# a mkdir lock (atomic on every file system), run the file with its output in
-# $logdir/<index>.log, write the exit status to $logdir/<index>.rc, then print
-# the log under the same lock so two files never interleave on the terminal.
+# a lock, run the file with its output in $logdir/<index>.log, write the exit
+# status to $logdir/<index>.rc, then print the log under the same lock so two
+# files never interleave on the terminal. The lock is the file $logdir/lock,
+# which the shell itself creates with noclobber set: bash opens it with O_EXCL,
+# so one worker wins however many try at once. It must not rest on a tool's exit
+# status: uutils mkdir 0.10.0 (Ubuntu 26.04) exits 0 in both of two processes
+# that create one directory at the same moment.
 logdir="$(mktemp -d "${TMPDIR:-/tmp}/tn_run.XXXXXX")" || {
     printf 'run.sh: mktemp failed\n' >&2
     exit 1
@@ -122,12 +126,12 @@ printf '0\n' > "$logdir/next"
 lock="$logdir/lock"
 
 take_lock() {
-    until mkdir "$lock" 2>/dev/null; do
+    until ( set -o noclobber; : > "$lock" ) 2>/dev/null; do
         sleep 0.2 2>/dev/null || sleep 1
     done
 }
 drop_lock() {
-    rmdir "$lock"
+    rm "$lock"
 }
 
 # run_one INDEX -- run ordered[INDEX] with its output in a log, record its exit
