@@ -947,7 +947,7 @@ Apply it when the node may restart: in Systems Manager, `Run Command`, run the d
 It runs `update-node.sh --json --apply --yes`.
 A one-way update (section 4.2; the check reports `storage_migration` true) waits on every node: the association prepares it, never applies it, and ends with `The update is prepared and waits`.
 Apply it with the same document once you accept that older releases cannot open the data dir afterwards.
-The association never runs `ui/install-ui.sh --update` or `setup-alerts.sh --refresh`: when its output (State Manager, the association, `Execution history`) shows `update-scripts.sh` printing one of them, run it yourself.
+The association never runs `ui/install-ui.sh --update`, `setup-alerts.sh --refresh` or `setup-backup.sh enable`: when its output (State Manager, the association, `Execution history`) shows `update-scripts.sh` printing one of them, run it yourself.
 A stack launched before `scripts-v2.2.0` installed `scripts-v2.1.0`, whose updater refuses every later release (section 4.1), so once setup has written `/etc/telcoin/.node-meta`, its association fails at `update-scripts.sh` on each daily run until you run the installer once in a Session Manager shell.
 That shell runs as `ssm-user` and the scripts belong to `ubuntu`, so run it the way the stack's own user data does:
 
@@ -1266,6 +1266,14 @@ In the same way, when the release changes the private alerts runner or its libra
 ```bash
 sudo bash ~/telcoin-node-scripts/setup-alerts.sh --refresh
 ```
+
+When the release changes the key backup runner or its library (`lib/tn-key-backup.sh`, `lib/backup.sh`) on a host with encrypted key backups on ([docs/key-backup.md](docs/key-backup.md)), it prints `The key backup runner or its library changed, and this host still runs the old runner and tools. Run enable again with the same options (they are in /etc/telcoin/backup/backup.env):` and the command:
+
+```bash
+sudo bash ~/telcoin-node-scripts/setup-backup.sh enable ... --yes
+```
+
+Put the options the backup was enabled with in place of `...`; until you run it, the host keeps the runner, age and rclone that the last `enable` installed.
 
 A host on `update-scripts.sh` 1.1.72 or older moves to signed releases once: its old updater takes the new `update-scripts.sh` through the old checksum channel (hashes from `main`, unsigned), which then fetches the release keys once through their published checksums (it warns `First signed release on this host: ...`), and from then on every update is a verified manifest.
 
@@ -1659,6 +1667,12 @@ Overwriting is best effort on SSDs, copy-on-write and cloud disks, and the scrip
 It shreds the Alloy ingest token file with the add-ons.
 It removes private alerts (section 4.14) first, before the node stops, so the removal sends your monitor no down heartbeat; after that the monitor gets none at all, so pause or delete it, as the script reminds you: `Pause or delete this node's monitor: a push monitor alerts on silence.`
 It removes a worker gateway (section 4.15) before the node stops too, and keeps the gateway's image and its Caddy site, naming the command that removes each.
+When it removes the node whose data dir the encrypted key backup reads ([docs/key-backup.md](docs/key-backup.md)), or the worker gateway a gateway-role backup reads, it turns that backup off before the node stops and before the keys or the gateway go, also while another node unit remains.
+It does what `setup-backup.sh disable` does: the units, the runner, age, rclone, the settings and the state go, and uploaded archives are not touched.
+`/etc/telcoin/backup/rclone.conf` stays, as with `disable`, until the key deletion removes `/etc/telcoin`; the `DELETE` warning names it.
+A backup of another data dir stays and the run says so, as does one whose `backup.env` does not say what it reads while another node unit remains.
+When the key deletion removes `/etc/telcoin`, and with it the settings of a backup that stays, the run says so at the end and prints `sudo bash setup-backup.sh enable ... --yes`: run it with the options that backup had.
+When `setup-backup.sh` or its library is not beside the script, or the backup was not removed completely, the run prints `sudo bash setup-backup.sh disable --yes`: run it.
 With the last node unit on the host it also removes the host baseline (section 4.13) and the P2P new-flow limit (`telcoin-p2p-limit.service`, `/etc/telcoin/p2p-limit.nft` and the nftables table); while another node unit remains, both stay whole for that node, and the run says so.
 With the last node it also removes the P2P committee allowlist (section 2.10) without running `firewall-setup.sh` or the tool: the `--p2p-committee auto` timer and service first, then the sync timer, the sync service and the boot unit, with their unit files, the nftables table `inet tn_p2p_allow`, `/usr/local/libexec/telcoin/tn-p2p-allow-sync`, the runner, the engine copy and the record directory of `auto`, and last `/var/lib/telcoin-p2p-allow`, which stays when nft refused the delete.
 It deletes the table and removes the state dir holding the tool's lock, as `off` does; when a sync holds the lock for 30 seconds, both stay and the run says so: run `remove-node.sh` again once the sync has finished.
@@ -1668,6 +1682,7 @@ When no other node install remains, it also removes the host files every install
 If you keep the service user, it asks `Also remove the log-reader group 'telcoin-log'?` before it removes that group.
 
 A removal that stopped part way can be finished: run `remove-node.sh` again, and it removes what is left while `/etc/telcoin`, the backups, the data directory, the start scripts, the allowlist's timer unit or its state dir remain.
+Its list of what is left names the encrypted key backup when that backup reads a data dir or worker gateway that is left, and it turns the backup off with them.
 Menu option `2) Wipe chain data only` keeps the keys and configuration and makes the node resync from scratch.
 It leaves private alerts on, so pause the node's monitor for the resync.
 
