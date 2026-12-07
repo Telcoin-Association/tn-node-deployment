@@ -71,9 +71,11 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 - A run that finds the role's files, the recipients, the destination, the Object Lock settings
   and `rclone.conf` unchanged since the last upload uploads nothing (`unchanged`), until that
   upload is 30 days old (half the Object Lock days when that is shorter, at least one day): then
-  it uploads a new archive, so a store that lost its archive gets one again and, with Object
-  Lock, a locked archive always exists. A run refuses a cleartext `node-keys/bls.key`, a missing
-  `bls.kw`, and anything in `node-keys/` that is not a regular file or directory.
+  it uploads a new archive, so a store that lost its archive gets one again and, with an Object
+  Lock of 3 days or more, a locked archive exists as long as the host is up and the runs succeed.
+  With 1 or 2 days, for up to about a day and an hour (1 day) or an hour (2 days) no archive is
+  locked. A run refuses a cleartext `node-keys/bls.key`, a missing `bls.kw`, and anything in
+  `node-keys/` that is not a regular file or directory.
 - The scheduled run uses only the age and rclone that `enable` installed: when either is missing
   or unusable, every run fails and says to run `enable`.
 - `setup-backup.sh detect` reports the cloud the host runs in and the identity rclone would sign
@@ -98,17 +100,23 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 
 ### remove-node 2.3.0
 
-- `remove-node.sh` turns the encrypted key backup off when it removes the node whose data dir the
-  backup reads, or the worker gateway a gateway-role backup reads, before the node stops and
-  before its keys go, the way `setup-backup.sh disable` does; uploaded archives are not touched.
+- `remove-node.sh` turns the encrypted key backup off when it removes the keys the backup reads
+  (`DELETE` typed in the menu, `--json --scope keys`, the leftover removal), before they go, or
+  the worker gateway a gateway-role backup reads, before the gateway goes, the way
+  `setup-backup.sh disable` does; uploaded archives are not touched.
   Left on, the backup would fail on every run once the keys are gone.
-  On a host with a second node unit, the backup is turned off too when it reads the node being
+  While the keys stay (Enter at the `DELETE` prompt, `--scope service` or `--scope data`) the
+  backup stays on and keeps backing them up, and the run says so and prints
+  `sudo bash setup-backup.sh disable --yes`.
+  On a host with a second node unit, the backup is turned off too when it reads the keys being
   removed; a backup of another data dir stays and the run says so. When the key deletion takes
   `/etc/telcoin` and with it the settings of a backup that stays, the run says so and prints the
   `setup-backup.sh enable` command that sets it up again.
 - The `DELETE` warning names `/etc/telcoin/backup/rclone.conf` when it is there, since the key
   deletion removes it with `/etc/telcoin`. A run that finishes a removal that stopped part way
-  lists the key backup when it reads what is left, and turns it off.
+  lists the key backup when it reads what is left or when its `backup.env` is missing or does not
+  say what it reads, and turns it off. When the removal of the backup ends early (a signal, an
+  error in the library), the run warns and prints `sudo bash setup-backup.sh disable --yes`.
 
 ### check-node 2.4.1
 
@@ -405,7 +413,8 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
 | `runner: <version> (this checkout has <version>)` and `run setup-backup.sh enable again with the same options to install it` (`setup-backup.sh status`) | Run `enable` again with the same options. |
 | `The key backup runner or its library changed, and this host still runs the old runner and tools. Run enable again with the same options (they are in /etc/telcoin/backup/backup.env):` (`update-scripts.sh`, information) | Run the `setup-backup.sh enable` command it prints, with the options the backup was enabled with in place of `...`. |
 | `setup-backup.sh or its library is not beside this script, so the encrypted key backup stays on ...; run update-scripts.sh, then: sudo bash setup-backup.sh disable --yes` (`remove-node.sh`, warning) | Run `update-scripts.sh`, then the `disable` command. |
-| `The encrypted key backup was not removed completely (<reason>); finish with: sudo bash setup-backup.sh disable --yes` (`remove-node.sh`, warning) | Run the command. |
+| `The encrypted key backup was not removed completely (<reason>); finish with: sudo bash setup-backup.sh disable --yes`, or `(exit <status>)` when the removal ended early (`remove-node.sh`, warning) | Run the command. |
+| `Encrypted key backup kept: the node keys stay and it goes on backing them up; turn it off with: sudo bash setup-backup.sh disable --yes` (`remove-node.sh`, information; a `log` event with `--json`) | Nothing, while you keep the keys for a reinstall; run the command when they need no backup any more. |
 | `The encrypted key backup stays on, but its settings in /etc/telcoin/backup (backup.env, recipients, rclone.conf) went with /etc/telcoin, so each run fails; ...` (`remove-node.sh`, warning) | Run `setup-backup.sh enable` with the options the backup had, or `setup-backup.sh disable --yes` when you no longer want it. |
 
 - A chain-config tag with a published file these scripts do not pin: `<tag> carries
