@@ -104,6 +104,7 @@ sb_fail() {
 
 # shellcheck disable=SC2329  # run by the EXIT trap (sb_lock)
 sb_on_exit() {
+    bk_work_remove || true
     tn_remove_inflight_tmp || true
     tn_release_update_lock || true
 }

@@ -75,6 +75,7 @@ mkdir -p "$T/sb/lib" "$T/bin" "$T/dl" "$T/tmp" "$T/remote" "$T/fx" \
 : > "$T/systemctl.log"
 : > "$T/rclone.argv"
 : > "$T/age.argv"
+: > "$T/exec.log"
 
 sha() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -104,7 +105,7 @@ cat > "$T/fx/age/age" <<'STUB'
 out=""; n=0; line=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --version) echo v1.4.0; exit 0 ;;
+        --version) echo "$0" >> "$SBT_DIR/exec.log"; echo v1.4.0; exit 0 ;;
         -o) out="$2"; line="$line -o OUT"; shift 2; continue ;;
         -r)
             if [ -n "${SBT_AGE_REFUSE:-}" ] && [ "$2" = "$SBT_AGE_REFUSE" ]; then
@@ -137,7 +138,7 @@ mk_rclone_zip() { # ARCH
     mkdir -p "$d"
     cat > "$d/rclone" <<'STUB'
 #!/bin/sh
-case "$1" in version|--version) echo "rclone v1.76.0"; exit 0 ;; esac
+case "$1" in version|--version) echo "$0" >> "$SBT_DIR/exec.log"; echo "rclone v1.76.0"; exit 0 ;; esac
 { printf '%s|' "$@"; echo; } | sed "s#$SBT_DIR/tmp/[^/|]*/#SCRATCH/#g" >> "$SBT_DIR/rclone.argv"
 if [ -n "${SBT_RCLONE_FAIL:-}" ]; then echo "rclone: stand-in failure" >&2; exit 1; fi
 if [ "$1" = copyto ]; then cp "$2" "$SBT_DIR/remote/${3##*/}"; fi
@@ -270,7 +271,10 @@ while [ $# -gt 0 ]; do
     shift
 done
 echo "$url" >> "$SBT_DIR/curl.log"
+echo "$out" >> "$SBT_DIR/exec.log"
 [ -n "${SBT_CURL_FAIL:-}" ] && exit 22
+# The installer is stopped (systemctl stop, Ctrl-C) during the download.
+if [ -n "${SBT_CURL_TERM:-}" ]; then kill -TERM "$PPID"; exit 22; fi
 [ -f "$SBT_DIR/dl/${url##*/}" ] || exit 22
 cp "$SBT_DIR/dl/${url##*/}" "$out"
 STUB
@@ -545,6 +549,11 @@ check "enable: the first run uploaded the archive and its .sha256" "2" "$(find "
 check "enable: age got the three recipients" "age -e -r $K1 -r $K2 -r $K3 -o OUT" "$(tail -n1 "$T/age.argv")"
 check "enable: takes and releases the lock, refreshes the baseline" "$(printf '%s\n' lock baseline release)" \
     "$(grep -E '^(lock|release|baseline)' "$T/calls")"
+# The archives are downloaded, and the binaries run for their version check, in
+# a directory under the install dir (a /tmp mounted noexec cannot stop them).
+check "enable: downloads and checks the tools in the install dir" "4 under $B/" \
+    "$(grep -c "^$B/[^/]*/[^/]*\$" "$T/exec.log") under $B/"
+check "enable: removes the download dir" "bin pins" "$(cd "$B" && echo *)"
 
 # A recipient in the right format that age refuses (a typo in its checksum)
 # stops enable on a new host before the runner, the recipients, backup.env or a
@@ -602,6 +611,19 @@ check "pin mismatch: installs no rclone" "absent" "$([[ -e "$B/bin/rclone" ]] &&
 mv -f "$T/rclone.good" "$T/dl/rclone-v1.76.0-linux-amd64.zip"
 enable --yes
 check_rc "pin mismatch: the next enable repairs it" 0 "$?"
+
+# enable stopped with SIGTERM during the download leaves no download directory
+# behind and releases the lock.
+rm -f "$B/bin/rclone"
+mkdir -p "$T/tmpdir"
+: > "$T/calls"
+SBT_CURL_TERM=1 TMPDIR="$T/tmpdir" enable --yes 2>/dev/null
+check_rc "a stopped download: exits 143" 143 "$?"
+check "a stopped download: leaves nothing in the install dir or TMPDIR" "bin pins|" \
+    "$(cd "$B" && echo *)|$(ls -A "$T/tmpdir")"
+check "a stopped download: releases the lock" "$(printf '%s\n' lock release)" "$(grep -E '^(lock|release)' "$T/calls")"
+enable --yes
+check_rc "a stopped download: the next enable repairs it" 0 "$?"
 
 # --- status -------------------------------------------------------------------------------
 

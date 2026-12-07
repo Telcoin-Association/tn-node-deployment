@@ -74,6 +74,9 @@ BK_TIMER="telcoin-key-backup.timer"
 BK_ERR=""
 BK_ARCH=""
 BK_RECIPIENTS_FILE=""
+# The download dir of bk_deps_install while it exists; setup-backup.sh removes
+# it on exit (bk_work_remove), also after a signal.
+BK_WORK=""
 
 bk_p() { printf '%s\n' "${TN_ROOT_PREFIX:-}$1"; }
 
@@ -449,10 +452,20 @@ bk_deps_ok() {
     return 0
 }
 
+# bk_work_remove -- remove BK_WORK when it is set.
+bk_work_remove() {
+    if [[ -n "$BK_WORK" ]]; then
+        rm -rf -- "$BK_WORK"
+        BK_WORK=""
+    fi
+}
+
 # bk_deps_install -- install the pinned age and rclone for BK_ARCH unless they
 # are installed already (bk_deps_ok). Both archives are downloaded and checked
 # against the pins, and both binaries against the pinned version, before either
-# is installed. rc 0; 2 with BK_ERR (nothing installed by this call).
+# is installed. The download dir (BK_WORK, 0700) is in BK_LIB_DIR, not in
+# TMPDIR: a /tmp mounted noexec would stop the version check. rc 0; 2 with
+# BK_ERR (nothing installed by this call).
 bk_deps_install() {
     local work a="$BK_ARCH" age_file rcl_file f want got v member rc=0 pins_text
     BK_ERR=""
@@ -463,21 +476,22 @@ bk_deps_install() {
     age_file="age-${BK_AGE_VERSION}-linux-${a}.tar.gz"
     rcl_file="rclone-${BK_RCLONE_VERSION}-linux-${a}.zip"
     member="rclone-${BK_RCLONE_VERSION}-linux-${a}/rclone"
-    if ! work="$(mktemp -d "${TMPDIR:-/tmp}/tn-backup-deps.XXXXXXXX")"; then
-        BK_ERR="a temp dir cannot be made"
+    if ! work="$(mktemp -d "$(bk_p "$BK_LIB_DIR")/deps.XXXXXXXX")"; then
+        BK_ERR="a download dir cannot be made in ${BK_LIB_DIR}"
         return 2
     fi
+    BK_WORK="$work"
     print_info "Downloading ${age_file} and ${rcl_file}"
     if ! bk_fetch "${BK_AGE_URL}/${BK_AGE_VERSION}/${age_file}" "${work}/${age_file}" \
         || ! bk_fetch "${BK_RCLONE_URL}/${BK_RCLONE_VERSION}/${rcl_file}" "${work}/${rcl_file}"; then
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="the download from github.com failed; check this host's https access and run enable again"
         return 2
     fi
     while IFS=' ' read -r _ _ f want; do
         got="$(kb_sha256 < "${work}/${f}")" || got=""
         if [[ "$got" != "$want" ]]; then
-            rm -rf -- "$work"
+            bk_work_remove
             BK_ERR="the sha256 of ${f} is ${got:-unreadable}, not the pinned ${want}; nothing was installed"
             return 2
         fi
@@ -490,25 +504,25 @@ bk_deps_install() {
         python3 -I -c 'import sys, zipfile
 sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "${work}/${rcl_file}" "$member" > "${work}/rclone" || rc=2
     else
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="unzip or python3 is needed to unpack rclone (apt-get install unzip)"
         return 2
     fi
     if [[ $rc -ne 0 ]]; then
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="age or rclone could not be unpacked from the checked archives"
         return 2
     fi
     chmod 0755 "${work}/age" "${work}/rclone"
     v="$("${work}/age" --version 2>/dev/null)" || v=""
     if [[ "$v" != "$BK_AGE_VERSION" ]]; then
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="the unpacked age reports '${v}', not ${BK_AGE_VERSION}"
         return 2
     fi
     v="$("${work}/rclone" version 2>/dev/null)" || v=""
     if [[ "${v%%$'\n'*}" != "rclone ${BK_RCLONE_VERSION}" ]]; then
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="the unpacked rclone reports '${v%%$'\n'*}', not rclone ${BK_RCLONE_VERSION}"
         return 2
     fi
@@ -520,11 +534,11 @@ sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "${work
     if ! tn_install_root_binary "${work}/age" "$(bk_p "$KB_BIN_DIR")/age" \
         || ! tn_install_root_binary "${work}/rclone" "$(bk_p "$KB_BIN_DIR")/rclone" \
         || ! tn_write_root_file "$(bk_p "$BK_LIB_DIR")/pins" 0644 <<< "$pins_text"; then
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="age and rclone could not be installed in ${KB_BIN_DIR}"
         return 2
     fi
-    rm -rf -- "$work"
+    bk_work_remove
     print_ok "Installed age ${BK_AGE_VERSION} and rclone ${BK_RCLONE_VERSION} (sha256 checked) in ${KB_BIN_DIR}"
     return 0
 }
