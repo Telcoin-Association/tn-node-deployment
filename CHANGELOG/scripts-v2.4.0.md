@@ -8,9 +8,9 @@ may still change.
 
 So far it holds automatic encrypted backups of a node's keys, and the nodes a closed install
 trusts by default. A validator, observer or worker gateway encrypts its keys on the host to public
-recipients the operator chooses and uploads only the ciphertext to storage the operator chooses,
-when the keys change and once a day. Nobody else, the Telcoin Association included, can decrypt
-the archives.
+recipients the operator chooses (post-quantum `age1pq1` or X25519 keys) and uploads only the
+ciphertext to storage the operator chooses, when the keys change and once a day. Nobody else, the
+Telcoin Association included, can decrypt the archives.
 
 A closed install trusts the nodes and bootstrap servers its network publishes, after the
 operator's own, and a genesis validator dials the other genesis validators at start. Mainnet
@@ -80,6 +80,7 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
   Its admission mode is `ADMISSION_MODE` in `.node-meta`, else `admission.mode` in `network-config`, else unset, which the node runs as Open.
   Any mode but closed is a warning that names `edit-config.sh --set admission=closed`, which alone trusts the published trusted nodes and bootstrap servers, with the operator's own map when one is recorded; it never counts as an issue.
   The warning adds `--set trusted_nodes=default` when trusted nodes are set to none, and asks for menu 13 (Refresh chain configs) first when `/etc/telcoin/chain-configs/mainnet` lacks the pinned `trusted_nodes.yaml` or `bootstrap_servers.yaml` or holds another file, as on a host set up by `scripts-v2.3.0`, where `edit-config.sh` refuses the admission edit until menu 13 installs them.
+- Fix for a sandbox directive reported missing from a unit that has it: under `set -o pipefail` a pipeline into `grep -q`, or into an `awk` that exits on its first match, failed when the reader exited before the producer's last write (SIGPIPE, status 141); the reader now gets a here-string of the captured output.
 
 ### firewall-setup 2.4.1
 
@@ -229,6 +230,9 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
   `tn_chain_config_extra_check` and `tn_chain_config_extras_check`; `tn_bootstrap_servers_check`
   keeps its arguments, messages and return codes.
 - `_tn_node_info_flat` reads past a byte order mark on the first line of `node-info.yaml`.
+- Fix for `tn_docker_local_digest` and `tn_docker_holds_digest` missing a digest the image
+  holds: under `set -o pipefail` a pipeline whose reader exited before the producer's last write
+  failed (SIGPIPE, status 141); the reader now gets a here-string of the captured output.
 
 ### tools/pin-p2p-allow.sh
 
@@ -402,8 +406,5 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
   and its two pins are empty, so a closed testnet install trusts the operator's map alone. A
   testnet tag that publishes either file is refused until these scripts pin it.
 - An account that can write the chain-config directory setup reads (a `--genesis-dir`, say) can
-  hold setup: a file it replaces there, between setup's test that it is a regular file and its
-  read, with a named pipe makes setup wait on the pipe, and with a link to an endless device such
-  as `/dev/zero` makes setup run without end, since the pin and size checks read the whole file
-  (CPU only; nothing is written). The older checks of the other chain configs read their files
-  the same way.
+  make setup wait or run without end (CPU only; nothing is written). The older checks of the
+  other chain configs have the same limit. Keep that directory root-owned.
