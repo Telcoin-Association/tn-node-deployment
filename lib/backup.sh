@@ -657,6 +657,9 @@ bk_apply() {
     fi
     print_ok "Installed: ${BK_PATH_UNIT} (on a key or config change) and ${BK_TIMER} (daily)"
     print_info "Running the first backup now"
+    # Forget the last upload, so that the first run uploads to the destination
+    # as it is now, also when the inputs did not change.
+    rm -f -- "$(bk_p "$KB_STATE_DIR")/uploaded"
     if ! systemctl start "$BK_SERVICE"; then
         BK_ERR="the first backup run failed: $(bk_status_line last_error). See setup-backup.sh status and journalctl -u ${BK_SERVICE}"
         return 3

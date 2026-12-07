@@ -16,7 +16,8 @@
 #              unit and the timer, takes and releases the update lock, refreshes
 #              the host baseline and runs the first backup (which uploads);
 #   idempotent a second enable with the same inputs downloads nothing, rewrites
-#              nothing, uploads nothing and exits 0; a damaged install is
+#              nothing, uploads a new archive and exits 0 (run with the same
+#              inputs uploads nothing); a damaged install is
 #              repaired; a download that does not match its pin exits 2 and
 #              installs nothing; a first run that fails exits 3;
 #   status     on and off, as root and not, the server-room warning;
@@ -548,9 +549,13 @@ u="$(lines "$T/rclone.argv")"
 enable --yes
 check_rc "re-enable: exits 0" 0 "$?"
 check "re-enable: downloads nothing" "$c" "$(lines "$T/curl.log")"
-check "re-enable: uploads nothing" "$u" "$(lines "$T/rclone.argv")"
+check "re-enable: the first run uploads the archive and its .sha256 again" "$((u + 2))" "$(lines "$T/rclone.argv")"
 check "re-enable: rewrites no file" "" "$(grep -E '^(write|install) ' "$T/calls")"
-says "re-enable: says the backup is unchanged" "unchanged"
+says "re-enable: says where the archive is" "First run: uploaded"
+u="$(lines "$T/rclone.argv")"
+sb run
+check_rc "run with the same inputs: exits 0" 0 "$?"
+check "run with the same inputs: uploads nothing" "$u" "$(lines "$T/rclone.argv")"
 
 rm -f "$B/bin/rclone"
 enable --yes
@@ -575,6 +580,7 @@ check_rc "pin mismatch: the next enable repairs it" 0 "$?"
 
 # --- status -------------------------------------------------------------------------------
 
+sb run
 sb status
 check_rc "status: exits 0 when on and the last run worked" 0 "$?"
 o="$(cat "$T/out")"
