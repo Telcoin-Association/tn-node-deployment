@@ -1496,10 +1496,13 @@ no permissions by default (`permissions: {}`) and each job asks for `contents: r
 `persist-credentials: false`. `tools/tests/ci_pins_test.sh` checks these rules, and also that the hardening lints job
 runs the passphrase-print, perl and network-hits lints; the fixture jobs run
 `tools/tests/run.sh` (the macOS one under `/bin/bash`, the Linux bash 3.2 one in the
-digest-pinned `bash:3.2` image); the macOS fixture job carries `if: github.event_name !=
-'pull_request'`; the shellcheck job scopes its files with `tools/ci-scope.sh`; those three
-Linux jobs check out with `fetch-depth: 0`; the workflow cancels superseded pull request
-runs only; the checksum job runs
+digest-pinned `bash:3.2` image and the root one in the digest-pinned `ubuntu:24.04` image, both
+docker jobs with `-e GITHUB_ACTIONS`); the macOS fixture job carries `if: github.event_name !=
+'pull_request'`; the shellcheck job scopes its files with `tools/ci-scope.sh`; those four
+Linux jobs (shellcheck and the three Linux fixture jobs) check out with `fetch-depth: 0`; every
+job of `ci.yml` sets `timeout-minutes`; the release manifest job runs
+`tools/pin-p2p-allow.sh --check` and `publish-installer.yml` runs it too; the workflow cancels
+superseded pull request runs only; the checksum job runs
 `tools/gen-checksums.sh`, checks out the submodule and runs `tools/check-release-keys.sh`; the UI job installs the test requirements by hash and runs pytest;
 the UI and macOS jobs run the three UI shell tests; the hardening lints and UI jobs have no
 `if [ -f` fallback and the UI job no unittest fallback; no required job, and no step of one,
@@ -1522,10 +1525,18 @@ into a pass. The jobs:
 - `fixture-tests` ("fixture tests (Linux bash 5)"): `bash tools/tests/run.sh` under bash 5,
   `tools/tests/network_hits_test.sh` included. The step exits 0 at once when
   `tools/ci-scope.sh --base BASE kind` prints `docs-only` (every changed path is a root
-  `*.md`, `CHANGELOG/`, `LICENSE*`, `.gitignore`, `.gitattributes` or `.github/CODEOWNERS`).
+  `*.md`, `CHANGELOG/`, `LICENSE*`, `.gitignore` or `.github/CODEOWNERS`). A change to
+  `.gitattributes` runs the suite: the tag archive the installer takes applies it.
 - `fixture-tests-bash32` ("fixture tests (Linux bash 3.2)"): the same suite and docs-only
   exit in the digest-pinned `bash:3.2` image (bash 3.2.57, BusyBox, no git or gpg: those
   tests skip). The bash 3.2 gate for pull requests.
+- `fixture-tests-root` ("fixture tests (Ubuntu 24.04 root)"): the same suite and docs-only
+  exit as root in the digest-pinned `ubuntu:24.04` image with nothing installed (GNU
+  coreutils, `useradd`, `flock`, `setpriv`; no git, gpg or python3: those tests skip and run
+  in the bash 5 job). The checks that need root in a container run only here: the updater's
+  backup and rollback, edit-config's backup and restore, the storage migration's backups and
+  the naming migration. It is not one of the eight required checks below; `ci_pins_test.sh`
+  guards its name.
 - `fixture-tests-macos` ("fixture tests (macOS bash 3.2)"): the same suite under macOS
   `/bin/bash` 3.2 with the BSD userland, on pushes to main and tags, nightly (06:17 UTC)
   and by `workflow_dispatch`; not on pull requests and not a required check (its run took
@@ -1541,7 +1552,12 @@ into a pass. The jobs:
   `publish-installer.yml`, `MANIFEST`, `MANIFEST.asc` or `RELEASE`; with both pins empty it
   downloads nothing and passes, and for each pin that is set (testnet from `scripts-v2.2.0`, and
   mainnet from `scripts-v2.3.0`) it downloads that release's signed files and checks the pin
-  against them.
+  against them. A third step runs `tools/pin-p2p-allow.sh --check` on every `scripts-v*` tag
+  and every push to main, and on a pull request that changes `lib/common.sh`,
+  `lib/release-keys/`, the tool, `ci.yml`, `publish-installer.yml`, `MANIFEST`, `MANIFEST.asc`
+  or `RELEASE`: it downloads the pinned release's `SHA256SUMS` and `SHA256SUMS.asc`, verifies
+  the signature against `lib/release-keys` and fails when `TN_P2P_ALLOW_TARBALL_SHA256` is not
+  the hash they give the tarball (gpg, gpgv and curl; no gh, no token).
 - `opentofu` ("opentofu static checks", not a required check): `bash tools/check-opentofu.sh`
   on pull requests and pushes to main, never on a tag (`if: github.ref_type != 'tag'`), since it
   fetches providers and rulesets from public registries and an outage there must not fail a
@@ -1567,7 +1583,8 @@ new assertion file needs the `P0-` prefix.
 `.github/workflows/publish-installer.yml` runs on a `scripts-v*` tag (or by hand on one). Its
 `build` job checks that the tag is on main, that `tools/check-release-tag.sh` finds a good
 signature by a release key on it, that `release-scripts.sh --check --tag --require-fresh`
-passes and that `tools/check-gateway-pin.sh` passes, then `tools/assemble-site.sh` checks the
+passes, that `tools/check-gateway-pin.sh` passes and that `tools/pin-p2p-allow.sh --check`
+passes, then `tools/assemble-site.sh` checks the
 serial against the live site (release step 4) and assembles the Pages site (`index.html`,
 `install.sh`, `MANIFEST`, `MANIFEST.asc`, a `<tag>/` directory per signed release and
 `CNAME`; no `.nojekyll`, since
@@ -1578,9 +1595,9 @@ Required status checks match the jobs' display names (their `name:` lines, such 
 (Linux)"), not the job ids. The main-branch ruleset in issue #30 lists eight: "bash -n
 (Linux)", "bash -n and bash-3.2 lint (macOS bash 3.2)", "shellcheck", "fixture tests (Linux
 bash 5)", "hardening lints", "release manifest", "Node Manager UI tests" and "checksum
-freshness". `tools/tests/ci_pins_test.sh` guards those and two more, "fixture tests (Linux
-bash 3.2)" and "Ubuntu 24.04 VM assertions", so either can be made required without a
-rename: each of the ten must be the display name of exactly one job in its workflow. "fixture
+freshness". `tools/tests/ci_pins_test.sh` guards those and three more, "fixture tests (Linux
+bash 3.2)", "fixture tests (Ubuntu 24.04 root)" and "Ubuntu 24.04 VM assertions", so any of
+them can be made required without a rename: each of the eleven must be the display name of exactly one job in its workflow. "fixture
 tests (macOS bash 3.2)" does not run on pull requests, so it must not be required. Do not
 rename a job without changing the ruleset and `tools/tests/ci_pins_test.sh` in the same
 change; a renamed job leaves a required check that never reports.
@@ -1614,19 +1631,31 @@ docker run --rm -v "$PWD:/w" -w /w ubuntu:24.04 bash tools/tests/run.sh  # root,
 docker run --rm -v "$PWD:/w" -w /w ubuntu:26.04 bash tools/tests/run.sh  # root, the recommended OS
 ```
 
+CI runs the first three on every pull request that is not documentation only (the jobs
+"fixture tests (Linux bash 5)", "fixture tests (Linux bash 3.2)" and "fixture tests (Ubuntu
+24.04 root)", the images pinned by digest), and the suite under macOS `/bin/bash` 3.2 on pushes
+to main and tags, nightly and by hand; no CI job runs the fourth.
+
 `run.sh` runs each file as its own process under the bash that runs it, `TN_TEST_JOBS` files
 at a time (default: the processors), largest file first, each file's output printed as one
 block when it ends; name files to run only those. `TN_TEST_SHARD=i/n` runs the i-th of n
-round-robin slices for a job matrix. On macOS the test tree goes under `/tmp` (gpg-agent
+round-robin slices for a job matrix. A file passes when it exits 0 and its output holds the
+line `finish` prints (`<n> checks, <f> failures, <s> skipped`); one that exits 0 without it
+fails as `exit 0, no summary line`. Before its last line `run.sh` prints `all files: <n>
+checks, <f> failures, <s> skipped`, the sums of those lines. Under GitHub Actions
+(`GITHUB_ACTIONS=true`) it ends with an `::error::` line per failing file (the file, its exit
+status, its first ten FAIL lines or its last line), ten lines at most, so a run's summary page
+names them without the log. On macOS the test tree goes under `/tmp` (gpg-agent
 sockets inside the throwaway homes would pass the 104-byte socket path limit under
 `$TMPDIR`, and every `gpg --import` then waits 8 s); `TN_TEST_TMPDIR` overrides it, and a
 sandbox that cannot write `/tmp` needs `TN_TEST_TMPDIR="$TMPDIR"`. The `bash:3.2` image has
-busybox tools and no git, gpg, perl, `mv -T` or `setpriv`, so tests that
-need them print `SKIP` there and still pass; they run for real under bash 5 and in the Ubuntu
-container, which also runs them as root.
+busybox tools and no git, gpg, perl, `mv -T` or `setpriv`, and the Ubuntu images have no git or
+gpg, so tests that need them print `SKIP` there and still pass; they run for real under bash 5,
+and the Ubuntu containers run all but the git and gpg ones as root.
 
 To write one, source `tools/tests/lib.sh` at the top level, check with `check`, `check_has`,
-`check_lacks`, `check_rc` and `skip`, and end with `finish`. Load the library with
+`check_lacks`, `check_rc` and `skip`, and end with `finish`; a file that exits 0 without
+reaching `finish` fails. Load the library with
 `eval "$(tn_test_source_common)"` at the top level of the test, never inside a function: bash
 3.2 keeps a `readonly` array assigned inside a function local to that function. Set
 `TN_ROOT_PREFIX` (and `SERVICE_USER` or `SERVICE_GROUP` when the test needs them) before that

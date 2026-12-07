@@ -25,8 +25,9 @@ a mainnet validator behind a worker gateway in `check-node.sh`; and three fixes 
 `firewall-setup.sh --p2p-committee auto`.
 
 It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pin in
-`lib/common.sh` to a release it has verified first. Nothing a host installs changes with it, and
-`update-scripts.sh` does not track `tools/`.
+`lib/common.sh` to a release it has verified first, and changes to CI and the fixture-test
+runner. Nothing a host installs changes with them, and `update-scripts.sh` does not track
+`tools/`.
 
 ## What changed
 
@@ -282,6 +283,21 @@ missing `verify-release` job and a run of another tag, workflow or repository, t
 the published URL under `TN_RELEASE_KEYS_DIR`, a write that stops part way, and the https path
 through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
 
+### CI and the fixture runner
+
+- A new job, `fixture tests (Ubuntu 24.04 root)`, runs the suite as root in the digest-pinned
+  `ubuntu:24.04` image, so the updater's rollback, edit-config's restore, the storage
+  migration's backups and the naming migration are tested in CI; they skipped in the other
+  jobs.
+- A failing fixture job names each failing file and its FAIL lines on the run's summary page
+  (`::error::` annotations, ten at most), readable without a login.
+- Every job of `ci.yml` times out, after 10 to 30 minutes, instead of holding the runner for six
+  hours.
+- `tools/tests/run.sh` fails a test file that exits 0 without its summary line, and prints the
+  sums of checks, failures and skipped checks over all files.
+- A change to `.gitattributes` no longer counts as documentation only: the tag archive the
+  installer takes applies it.
+
 ## New keys, flags and exit codes
 
 - `setup-backup.sh`: 0 done, 1 refused (nothing changed), 2 a step failed, 3 installed but the
@@ -302,6 +318,9 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
   `TESTNET_COMMITTEE_PEERS_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256`, and
   `TN_PRIVILEGED_PEERS_SIZED` (25) and `TN_PRIVILEGED_PEERS_MAX` (64).
 - `tools/pin-p2p-allow.sh` (maintainer tooling): 0 ok, 1 refused, 2 the check could not run.
+- `tools/tests/run.sh` (maintainer tooling) exits 1 also when a file exits 0 without its summary
+  line (`exit 0, no summary line`), and under `GITHUB_ACTIONS=true` ends with an `::error::`
+  line per failing file.
 
 ## Refusals and warnings you may now see
 

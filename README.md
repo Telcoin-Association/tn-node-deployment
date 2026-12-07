@@ -4673,9 +4673,11 @@ CI gates in `.github/workflows/ci.yml` run on every pull request and push to `ma
 
   A line marked `# bash32-ok`, with the reason after the marker, is never reported.
 - **Fixture tests** — `tools/tests/run.sh` runs the script tests in parallel under bash 5 on
-  Linux and under bash 3.2 in the `bash:3.2` image; the macOS `/bin/bash` 3.2 run covers
-  the BSD userland on pushes to `main` and nightly. A documentation-only change skips the
-  suite (`tools/ci-scope.sh`). New tests go under `tools/tests/`.
+  Linux, under bash 3.2 in the `bash:3.2` image and as root in the `ubuntu:24.04` image; the
+  macOS `/bin/bash` 3.2 run covers the BSD userland on pushes to `main` and nightly. A
+  documentation-only change skips the suite (`tools/ci-scope.sh`); a `.gitattributes` change
+  does not. A failing run names each failing file and its FAIL lines on the run's summary page.
+  New tests go under `tools/tests/`.
 - **Hardening lints** — `tools/tests/passphrase_print_test.sh` fails on any line that could
   print the BLS passphrase, and `tools/check-perl-interp.sh` on any perl call that interpolates
   a shell value into its code.
