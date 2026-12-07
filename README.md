@@ -2255,6 +2255,7 @@ See [OPERATOR.md section 2.10](OPERATOR.md#210-p2p-committee-allowlist-validator
 ### opentofu/ -- a validator and its worker gateway on AWS, Google Cloud or Azure (new)
 `opentofu/` holds root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network ([opentofu/README.md](opentofu/README.md), [OPERATOR.md section 2.13](OPERATOR.md#213-deploy-with-opentofu)).
 The tool is OpenTofu (`tofu`), and a Terragrunt layer in `opentofu/terragrunt/` generates the client-side state encryption.
+Without a `state.hcl`, the Terragrunt layer keeps a validator's state as `terraform.tfstate` in the validator's own directory, not inside `.terragrunt-cache`, where `--source-update`, a cleared cache or a moved checkout would lose it, and it copies no state file, variable file or `backend.tf` from `opentofu/` into the cache. A validator directory applied with the earlier `root.hcl` on `main` carries its state over with `terragrunt init -migrate-state` ([opentofu/terragrunt/README.md](opentofu/terragrunt/README.md)).
 Terraform >= 1.9 still runs the roots, but you lose three things:
 
 - (a) Client-side state encryption, which only the Terragrunt layer generates, and only for OpenTofu.

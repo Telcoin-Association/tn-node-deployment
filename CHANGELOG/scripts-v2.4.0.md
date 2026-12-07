@@ -125,6 +125,9 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 - The deployment was converted from Terraform to OpenTofu plus Terragrunt.
   `opentofu/terragrunt/` is the only place OpenTofu-only features, such as client-side state encryption, are generated; the roots and `opentofu/modules/host-plan` use no OpenTofu-only syntax.
   Terraform >= 1.9 still runs the roots but loses the state encryption, the lock files' pinning (they hold OpenTofu registry hashes, so Terraform regenerates them with `terraform init -upgrade`) and support, because CI and the tests run OpenTofu only.
+  Without a `state.hcl`, the Terragrunt layer keeps a validator's state as `terraform.tfstate` in the validator's own directory, beside its `terragrunt.hcl`, not inside `.terragrunt-cache`, where `--source-update`, a cleared cache or a moved checkout would lose it.
+  A validator directory applied with the earlier `root.hcl` on `main` carries its state over with `terragrunt init -migrate-state` (`opentofu/terragrunt/README.md`, "State kept in the cache by an earlier root.hcl").
+  Terragrunt copies no state file, variable file (`*.tfvars`, `*.tfvars.json`) or `backend.tf` from `opentofu/` into a validator's cache, so a validator added beside a root applied directly plans against its own state, without the root's state or variable files.
 - New opt-in `node_keys_backup` (`enabled`, `writers`, `readers`, `retention_days`) on all three roots, with an output of the same name, backs up the node keys.
   See `opentofu/README.md`.
 - New opt-in `data_disk_snapshots` (`enabled`, `daily_retention`, `monthly_retention`) on all three roots, with an output of the same name, takes daily snapshots of the validator's data disk, and monthly ones on AWS (Google Cloud and Azure refuse `monthly_retention` other than 0).
