@@ -175,6 +175,35 @@ jobs:
               bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
               bash tools/tests/run.sh
 
+  fixture-tests-root:
+    name: fixture tests (Ubuntu 24.04 root)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The same suite as root with the GNU tools in the digest-pinned
+      # ubuntu:24.04 image, nothing installed. The checks that need root in a
+      # container (/.dockerenv), GNU cp and useradd run only here: the
+      # updater's backup and rollback, edit-config's backup and restore, the
+      # storage migration's backups and the naming migration. Not the runner
+      # with sudo: it has no /.dockerenv, so those checks would skip.
+      - name: tools/tests as root (docker)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$(bash tools/ci-scope.sh --base "${BASE_SHA:-$BEFORE_SHA}" kind)" = docs-only ]; then
+              echo "documentation-only change: nothing to test"
+              exit 0
+          fi
+          docker run --rm -v "$PWD:/w" -w /w \
+              ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
+              bash tools/tests/run.sh
+
   fixture-tests-macos:
     name: fixture tests (macOS bash 3.2)
     # Not on pull requests: the macOS runner takes 20 minutes for this suite

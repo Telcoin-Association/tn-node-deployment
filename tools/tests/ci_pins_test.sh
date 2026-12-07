@@ -171,6 +171,7 @@ ci.yml|bash -n and bash-3.2 lint (macOS bash 3.2)
 ci.yml|shellcheck
 ci.yml|fixture tests (Linux bash 5)
 ci.yml|fixture tests (Linux bash 3.2)
+ci.yml|fixture tests (Ubuntu 24.04 root)
 ci.yml|hardening lints
 ci.yml|release manifest
 ci.yml|Node Manager UI tests
@@ -201,13 +202,16 @@ check "fixture-tests runs the suite" "yes" "$(has 'bash tools/tests/run.sh' "$(j
 b32_job="$(job_body "$GH/workflows/ci.yml" fixture-tests-bash32)"
 check "fixture-tests-bash32 runs the suite in the bash:3.2 image" "yes" "$(has 'bash tools/tests/run.sh' "$b32_job")"
 check "fixture-tests-bash32 pins the image by digest" "yes" "$(has 'bash:3.2@sha256:' "$b32_job")"
+root_job="$(job_body "$GH/workflows/ci.yml" fixture-tests-root)"
+check "fixture-tests-root runs the suite in the ubuntu:24.04 image" "yes" "$(has 'bash tools/tests/run.sh' "$root_job")"
+check "fixture-tests-root pins the image by digest" "yes" "$(has 'ubuntu:24.04@sha256:' "$root_job")"
 mac_fixture_job="$(job_body "$GH/workflows/ci.yml" fixture-tests-macos)"
 check "fixture-tests-macos runs the suite under /bin/bash" "yes" "$(has '/bin/bash tools/tests/run.sh' "$mac_fixture_job")"
 check "fixture-tests-macos stays off pull requests (not a required check)" "yes" \
     "$(has "if: github.event_name != 'pull_request'" "$mac_fixture_job")"
 check "shellcheck scopes its files with tools/ci-scope.sh" "yes" \
     "$(has 'bash tools/ci-scope.sh --base "$BASE_SHA" scripts |' "$(job_body "$GH/workflows/ci.yml" shellcheck)")"
-for j in shellcheck fixture-tests fixture-tests-bash32; do
+for j in shellcheck fixture-tests fixture-tests-bash32 fixture-tests-root; do
     check "$j fetches the full history for the base commit" "yes" "$(has 'fetch-depth: 0' "$(job_body "$GH/workflows/ci.yml" "$j")")"
 done
 check "ci.yml cancels superseded pull request runs only" "yes" \

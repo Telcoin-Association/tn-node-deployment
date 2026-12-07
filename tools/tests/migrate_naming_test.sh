@@ -336,7 +336,11 @@ s_new="$(line_of "systemctl stop telcoin")"
 s_old="$(line_of "systemctl start telcoin-observer")"
 check "rollback: new unit stopped before the legacy one starts" yes \
     "$([[ $s_new -gt 0 && $s_old -gt $s_new ]] && echo yes || echo no)"
-check "rollback: restart did not wait (mode read only by the check and the window before the stop)" 2 "$(grep -c 'curl tn_nodeMode' "$EV")"
+# The mode is read by the committee checks and the restart window, all before
+# the legacy stop; a restart that waited would read it again after the stop.
+st="$(line_of "systemctl stop telcoin-observer")"
+check "rollback: restart did not wait (no mode read after the legacy stop)" "yes 0" \
+    "$([[ $st -gt 0 ]] && echo yes || echo no) $(awk -v s="$st" 'NR > s && /^curl tn_nodeMode /' "$EV" | wc -l | tr -d ' ')"
 check "rollback: nothing moved through the planted link" "" "$(ls -A "$T/canary")"
 check "rollback: data role dir a real dir, the account's, 0750" "no telcoin:telcoin 750" \
     "$([[ -L /var/lib/telcoin/observer ]] && echo yes || echo no) $(om /var/lib/telcoin/observer)"
