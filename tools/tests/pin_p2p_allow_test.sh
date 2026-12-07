@@ -296,6 +296,48 @@ expect "move: the tag pinned with another hash is refused" 1 \
 check "move: the refused file keeps its hash" "$SUMA" "$(var "$C" TN_P2P_ALLOW_TARBALL_SHA256)"
 check "move: the real lib/common.sh is untouched" "$REAL_BEFORE" "$(_h < "$REAL_COMMON")"
 
+# --- a write that fails ---------------------------------------------------------------
+# A long pin file, so that a write of it can stop part way. FILE must end up
+# whole: the old pin when the tool fails, the new one when it succeeds.
+pad() {
+    awk 'BEGIN { for (i = 1; i <= 1024; i++) printf "# line %d of a long file, so that its write can stop part way\n", i }' >> "$1"
+}
+common "$T/old.sh" "$OLD_TAG" "$OLD_SUM"
+pad "$T/old.sh"
+common "$T/new.sh" "$TAG" "$SUMX"
+pad "$T/new.sh"
+# state FILE -- old, new or partial.
+state() {
+    case "$(_h < "$1")" in
+        "$(_h < "$T/old.sh")") echo old ;;
+        "$(_h < "$T/new.sh")") echo new ;;
+        *) echo partial ;;
+    esac
+}
+# A cat that stops at 4 KiB, as on a disk that fills while it copies.
+mkdir -p "$T/fullbin"
+printf '#!/bin/sh\nulimit -f 8\ntrap "" XFSZ\nexec %s "$@"\n' "$(command -v cat)" > "$T/fullbin/cat"
+chmod 0755 "$T/fullbin/cat"
+cp "$T/old.sh" "$C"
+chmod 0640 "$C"
+PATH="$T/fullbin:$PATH" run "$TAG" --no-run-check --common "$C" --release-dir "$T/rel"
+check "a copy that stops part way: the file is whole" \
+    "$(if [ "$RC" -eq 0 ]; then echo new; else echo old; fi)" "$(state "$C")"
+check "a copy that stops part way: the file keeps its mode" "-rw-r-----" "$(ls -l "$C" | cut -c1-10)"
+# Every write of the tool stops at 32 KiB, as on a disk that fills while the
+# new content is written.
+cp "$T/old.sh" "$C"
+RC=0
+ERR=""
+OUT="$(ulimit -f 32; trap '' XFSZ
+    TN_RELEASE_KEYS_DIR="$KEYS" TMPDIR="$T/tmp" "${BASH:-bash}" "$TOOL" "$TAG" --no-run-check \
+        --common "$C" --release-dir "$T/rel" 2>&1)" || RC=$?
+expect "a write that stops part way" 2 "pin-p2p-allow: could not write the two pin lines of ${C}"
+check "a write that stops part way: the file is as it was" old "$(state "$C")"
+set -- "$C".*
+check "a write that stops part way: nothing is left beside the file" no "$(if [ -e "$1" ]; then echo yes; else echo no; fi)"
+check "a write that stops part way: no work directory is left" no "$(work_left)"
+
 # --- --check ------------------------------------------------------------------------
 common "$C" "$TAG" "$SUMX"
 run --check --common "$C" --release-dir "$T/rel"

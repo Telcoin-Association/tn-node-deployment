@@ -36,7 +36,9 @@
 #   5. The two readonly lines of lib/common.sh are rewritten with TAG and the
 #      hash of that line; nothing else in the file changes. A pin that already
 #      holds both values is left as it is; TAG pinned with another hash is
-#      refused, since a release's tarball does not change under its tag.
+#      refused, since a release's tarball does not change under its tag. The
+#      new content is written to a file beside lib/common.sh and renamed over
+#      it, so a write that fails or is interrupted leaves the file as it was.
 #   6. The lines of README.md, OPERATOR.md and CHANGELOG.md that name the old
 #      tag are listed, with the COMMON_VERSION bump the chore commit carries,
 #      and the commit message is printed, with the release and run URLs.
@@ -75,7 +77,8 @@
 #   2  the tool cannot run: a usage error; a missing tool, library function or
 #      variable; TN_RELEASE_KEYS_DIR with a published release; no readable
 #      release key; a release file that could not be downloaded or read; gh
-#      failing; FILE without the two pin lines, or not writable. 2 wins over 1.
+#      failing; FILE without the two pin lines, or FILE or its directory not
+#      writable. 2 wins over 1.
 #
 # Maintainer tooling: update-scripts.sh does not track tools/ and this file has
 # no .sha256 sidecar. bash 3.2 safe.
@@ -96,6 +99,7 @@ PPA_TAR_MAX=67108864
 PPA_TAR_SECS=600
 
 PPA_WORK=""
+PPA_NEW=""
 PPA_SUM=""
 PPA_RUN_LINE=""
 PPA_RELEASE_URL=""
@@ -121,9 +125,12 @@ cannot() {
     exit 2
 }
 
-# _ppa_cleanup -- the EXIT trap: stop any gpg-agent of the keyring and remove
-# the work directory.
+# _ppa_cleanup -- the EXIT trap: remove a new pin file that was not renamed
+# into place, stop any gpg-agent of the keyring and remove the work directory.
 _ppa_cleanup() {
+    if [ -n "$PPA_NEW" ]; then
+        rm -f -- "$PPA_NEW"
+    fi
     if [ -z "$PPA_WORK" ] || [ ! -d "$PPA_WORK" ]; then
         return 0
     fi
@@ -617,15 +624,27 @@ _ppa_tarball() {
 }
 
 # _ppa_write TAG SUM -- rewrite the two pin lines of PPA_FILE, nothing else, and
-# read them back. rc 2 when the file could not be written.
+# read them back. The new content goes into a new file beside PPA_FILE, made
+# with PPA_FILE's mode (cp -p), which is then renamed over it: a write that
+# fails or is interrupted leaves PPA_FILE as it was. rc 2 when the file could
+# not be written.
 _ppa_write() {
-    local tmp="${PPA_WORK}/common.sh"
-    awk -v tagline="readonly TN_P2P_ALLOW_VERSION=\"$1\"" \
-        -v sumline="readonly TN_P2P_ALLOW_TARBALL_SHA256=\"$2\"" '
-        index($0, "readonly TN_P2P_ALLOW_VERSION=\"") == 1 { print tagline; next }
-        index($0, "readonly TN_P2P_ALLOW_TARBALL_SHA256=\"") == 1 { print sumline; next }
-        { print }' "$PPA_FILE" > "$tmp" || return 2
-    cat -- "$tmp" > "$PPA_FILE" || return 2
+    if ! PPA_NEW="$(mktemp "${PPA_FILE}.new.XXXXXX" 2>/dev/null)"; then
+        PPA_NEW=""
+        return 2
+    fi
+    if ! cp -p -- "$PPA_FILE" "$PPA_NEW" 2>/dev/null \
+        || ! awk -v tagline="readonly TN_P2P_ALLOW_VERSION=\"$1\"" \
+            -v sumline="readonly TN_P2P_ALLOW_TARBALL_SHA256=\"$2\"" '
+            index($0, "readonly TN_P2P_ALLOW_VERSION=\"") == 1 { print tagline; next }
+            index($0, "readonly TN_P2P_ALLOW_TARBALL_SHA256=\"") == 1 { print sumline; next }
+            { print }' "$PPA_FILE" > "$PPA_NEW" \
+        || ! mv -f -- "$PPA_NEW" "$PPA_FILE"; then
+        rm -f -- "$PPA_NEW"
+        PPA_NEW=""
+        return 2
+    fi
+    PPA_NEW=""
     [ "$(_ppa_var TN_P2P_ALLOW_VERSION)" = "$1" ] || return 2
     [ "$(_ppa_var TN_P2P_ALLOW_TARBALL_SHA256)" = "$2" ] || return 2
     return 0
