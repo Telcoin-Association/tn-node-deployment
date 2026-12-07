@@ -9,8 +9,8 @@ may still change.
 So far it holds automatic encrypted backups of a node's keys, and the nodes a closed install
 trusts by default. A validator, observer or worker gateway encrypts its keys on the host to public
 recipients the operator chooses (post-quantum `age1pq1` or X25519 keys) and uploads only the
-ciphertext to storage the operator chooses, when the keys change and once a day. Nobody else, the
-Telcoin Association included, can decrypt the archives.
+ciphertext to storage the operator chooses, when the keys change and at least every 30 days.
+Nobody else, the Telcoin Association included, can decrypt the archives.
 
 A closed install trusts the nodes and bootstrap servers its network publishes, after the
 operator's own, and a genesis validator dials the other genesis validators at start. Mainnet
@@ -31,40 +31,84 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 
 ## What changed
 
-### setup-backup 1.0.1, lib/backup 1.0.1 and lib/tn-key-backup 1.1.0
+### setup-backup 1.0.2, lib/backup 1.1.0 and lib/tn-key-backup 1.2.0
 
 - `setup-backup.sh enable --role validator|observer|gateway --node-name NAME --destination REMOTE --recipients-file FILE`
-  turns backups on. It installs age v1.4.0 and rclone v1.76.0 from their GitHub releases, only
-  when each archive's sha256 matches the pin in `lib/backup.sh`, writes the settings and starts
-  `telcoin-key-backup.path`, `.timer` and `.service`, then runs the first backup.
+  turns backups on. It downloads age v1.4.0 and rclone v1.76.0 from their GitHub releases into
+  `/usr/local/lib/telcoin/backup`, never `/tmp`, installs each only when its archive's sha256
+  matches the pin in `lib/backup.sh`, checks every recipient with that age, writes the settings
+  and starts `telcoin-key-backup.path`, `.timer` and `.service`, then runs the first backup.
+  That first run always uploads a new archive, also when nothing changed: after you move the
+  store, or when it lost the archive, `enable` with the same options puts one there now.
 - A validator or observer backs up `node-keys/` and `node-info.yaml`; a gateway backs up
   `/etc/telcoin/gateway/` and, behind Caddy, Caddy's data dir. The BLS passphrase is never in an
   archive.
 - The destination is any rclone remote: Amazon S3, Google Cloud Storage, Azure Blob Storage, or
   storage in your own server room. The upload uses the host's own identity and skips every read,
   list and head request, so an identity that may only add objects is enough. S3 Object Lock is
-  optional (`--s3-object-lock-mode`, `--s3-object-lock-retain-days`).
-- There are no default recipients. `enable` refuses fewer than `--min-recipients` (default 2).
+  optional (`--s3-object-lock-mode`, `--s3-object-lock-retain-days`) and works only with an `:s3`
+  path or a remote of `type = s3` in `/etc/telcoin/backup/rclone.conf`: other storage ignores
+  it, so `enable` and the run refuse it there.
+- The destination holds no credential: `enable` and the run refuse every option that rclone
+  1.76.0 marks as a password or as sensitive, such as `pass`, `bearer_token`, `api_key`,
+  `sse_customer_key`, `client_id` and `tenant_id`, which `backup.env`, the journal and `status`
+  would show to every user of the host. `account`, `sse_kms_key_id`, `host`, `user` and `url`
+  stay allowed. A stored credential goes in a remote in `/etc/telcoin/backup/rclone.conf` (root
+  0600).
+- A local path or mounted share as the destination (`/mnt/backups/<node>` or
+  `:local:/mnt/backups/<node>`) is made by `enable` (root, 0700) when it is missing, and the
+  backup service may write there and nowhere else. `enable` refuses such a path under `/tmp`,
+  `/var/tmp`, `/home`, `/root` or `/run/user`, which the service cannot use, and a remote in
+  `rclone.conf` of `type = local` or an alias of a local path: give the path itself.
+- There are no default recipients. `enable` refuses fewer than `--min-recipients` (default 2),
+  and a recipient that age refuses (a key with a typo), by its line number, before it writes the
+  settings.
 - The recipients are age public keys, all post-quantum (`age1pq1...`, hybrid ML-KEM-768 +
   X25519, what `age-keygen` makes in age 1.4) or all X25519 (`age1...`): age refuses to mix
   them, and so does the backup. Post-quantum keys are built to resist a future quantum computer
   opening an archive someone kept. Before an upload the run checks one stanza of that kind per
   recipient in the archive's header.
-- A run that finds nothing changed since the last upload uploads nothing (`unchanged`). A run
-  refuses a cleartext `node-keys/bls.key`, a missing `bls.kw`, and anything in `node-keys/` that
-  is not a regular file or directory.
+- A run that finds the role's files, the recipients, the destination, the Object Lock settings
+  and `rclone.conf` unchanged since the last upload uploads nothing (`unchanged`), until that
+  upload is 30 days old (half the Object Lock days when that is shorter, at least one day): then
+  it uploads a new archive, so a store that lost its archive gets one again and, with Object
+  Lock, a locked archive always exists. A run refuses a cleartext `node-keys/bls.key`, a missing
+  `bls.kw`, and anything in `node-keys/` that is not a regular file or directory.
+- The scheduled run uses only the age and rclone that `enable` installed: when either is missing
+  or unusable, every run fails and says to run `enable`.
 - `setup-backup.sh detect` reports the cloud the host runs in and the identity rclone would sign
   in with. The destination is always given, never guessed. `status` and `run` check and back up
-  now; `disable` removes the backups from the host, and the uploaded archives stay.
+  now; `status` names the version of the runner that made the last run and, when this checkout
+  holds another one, says to run `enable` again with the same options. `disable` removes the
+  backups from the host, and the uploaded archives stay.
 - [docs/key-backup.md](../docs/key-backup.md) is the operator guide: storage for each cloud and
   on premises, restore, changing recipients, exit codes, and what a compromised host can and
   cannot do.
+- A host that turned backups on from `main` before this release runs `enable` again with the
+  same options once it has these scripts (`update-scripts.sh` prints the command): until then it
+  runs the old runner, and with a local path as the destination every run fails.
 
-### update-scripts 2.2.3
+### update-scripts 2.2.4
 
 - `update-scripts.sh` updates `setup-backup.sh`, `lib/backup.sh` and `lib/tn-key-backup.sh`.
+- After an update that changes `lib/tn-key-backup.sh` or `lib/backup.sh` on a host with key
+  backups on, it prints the `setup-backup.sh enable` command to run again with the same options
+  (they are in `/etc/telcoin/backup/backup.env`); until then the host runs the old runner and
+  tools. It never runs the command itself.
 
-<!-- backups: the key backup, remove-node and update-scripts lines go here -->
+### remove-node 2.3.0
+
+- `remove-node.sh` turns the encrypted key backup off when it removes the node whose data dir the
+  backup reads, or the worker gateway a gateway-role backup reads, before the node stops and
+  before its keys go, the way `setup-backup.sh disable` does; uploaded archives are not touched.
+  Left on, the backup would fail on every run once the keys are gone.
+  On a host with a second node unit, the backup is turned off too when it reads the node being
+  removed; a backup of another data dir stays and the run says so. When the key deletion takes
+  `/etc/telcoin` and with it the settings of a backup that stays, the run says so and prints the
+  `setup-backup.sh enable` command that sets it up again.
+- The `DELETE` warning names `/etc/telcoin/backup/rclone.conf` when it is there, since the key
+  deletion removes it with `/etc/telcoin`. A run that finishes a removal that stopped part way
+  lists the key backup when it reads what is left, and turns it off.
 
 ### check-node 2.4.1
 
@@ -309,8 +353,9 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
 
 ## New keys, flags and exit codes
 
-- `setup-backup.sh`: 0 done, 1 refused (nothing changed), 2 a step failed, 3 installed but the
-  first backup failed (see `status`). `status` exits 0 when backups are on and healthy, 1 when
+- `setup-backup.sh`: 0 done, 1 refused (nothing changed; for a recipient that age refuses, age
+  and rclone may be installed and nothing else), 2 a step failed, 3 installed but the first backup
+  failed (see `status`). `status` exits 0 when backups are on and healthy, 1 when
   they are off or unhealthy.
 - The backup run (`/usr/local/libexec/telcoin/tn-key-backup run`, logged to the journal): 0
   uploaded or unchanged, 1 refused (nothing uploaded), 2 failed.
@@ -349,6 +394,18 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
 | `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.` (`setup-gateway.sh --enable` and `--refresh` on mainnet) | Once the URL answers `eth_chainId` with chain 731 from the gateway host, run it again. To give another URL, run `setup-gateway.sh --enable` with the full set of options: `--refresh` keeps the stored URL and refuses `--redirect-queries`. |
 | `The installer put the node scripts <release> on this host; this deployment needs scripts-v2.3.0 or newer. ...` (OpenTofu first boot) | Once the installer serves `scripts-v2.3.0` or newer, run the command the line names on each host. |
 | `First boot stopped at step data-disk: The data disk was left untouched: <what was seen>. If it is a disk you kept, do not format it: opentofu/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard <device>).` (OpenTofu first boot of the validator) | Check a disk you kept as `opentofu/README.md` ("First boot") says. Only for a disk you are certain holds nothing, run the `mkfs.ext4` command the line names, then first boot again: `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh`. |
+| `line <N> of <file> is a recipient that age refuses (<first 20 characters>...): check it for a typo; the recipients, backup.env and the units were not changed` (`setup-backup.sh enable`, exit 1) | The key has a typo (its checksum does not match). Copy it again from the key holder's `age-keygen -y` output and run `enable` again. |
+| `DESTINATION carries a credential or an account detail (<option>); keep it in /etc/telcoin/backup/rclone.conf (root 0600) and name its remote instead` (`setup-backup.sh enable`, exit 1; the backup run, refused) | Move the option into a remote in `/etc/telcoin/backup/rclone.conf` and run `enable` again with that remote's name in `--destination`. |
+| `S3_OBJECT_LOCK_MODE works only with an S3 destination: ...` (`setup-backup.sh enable`, exit 1; the backup run, refused) | Run `enable` again without `--s3-object-lock-mode` and `--s3-object-lock-retain-days`, and turn on the storage's own retention. |
+| `DESTINATION <dir> is under /tmp or /var/tmp, ...`, `DESTINATION <dir> is under /home, /root or /run/user, ...`, `DESTINATION / would let the backup service write to the whole file system; ...` or `a local DESTINATION must be an absolute path without . or .. parts: <dir>` (`setup-backup.sh enable`, exit 1) | Give a directory such as `/mnt/backups/<node>`. |
+| `DESTINATION <dest> names a remote in /etc/telcoin/backup/rclone.conf that writes to a local path, ...` (`setup-backup.sh enable`, exit 1) | Give the path itself as `--destination`, such as `/mnt/backups/<node>`. |
+| `the destination directory <dir> could not be made; nothing else was changed` (`setup-backup.sh enable`, exit 2) | The line above says why, for example a parent directory that is not root's alone. Fix it or give another path. |
+| `the pinned age or rclone executable is missing or unusable; run setup-backup.sh enable` (the backup run, failed; `status` and the journal) | Run `enable` again with the same options. |
+| `runner: <version> (this checkout has <version>)` and `run setup-backup.sh enable again with the same options to install it` (`setup-backup.sh status`) | Run `enable` again with the same options. |
+| `The key backup runner or its library changed, and this host still runs the old runner and tools. Run enable again with the same options (they are in /etc/telcoin/backup/backup.env):` (`update-scripts.sh`, information) | Run the `setup-backup.sh enable` command it prints, with the options the backup was enabled with in place of `...`. |
+| `setup-backup.sh or its library is not beside this script, so the encrypted key backup stays on ...; run update-scripts.sh, then: sudo bash setup-backup.sh disable --yes` (`remove-node.sh`, warning) | Run `update-scripts.sh`, then the `disable` command. |
+| `The encrypted key backup was not removed completely (<reason>); finish with: sudo bash setup-backup.sh disable --yes` (`remove-node.sh`, warning) | Run the command. |
+| `The encrypted key backup stays on, but its settings in /etc/telcoin/backup (backup.env, recipients, rclone.conf) went with /etc/telcoin, so each run fails; ...` (`remove-node.sh`, warning) | Run `setup-backup.sh enable` with the options the backup had, or `setup-backup.sh disable --yes` when you no longer want it. |
 
 - A chain-config tag with a published file these scripts do not pin: `<tag> carries
   chain-configs/<network>/<file>, but these scripts pin no sha256 for it; nothing was installed.`
