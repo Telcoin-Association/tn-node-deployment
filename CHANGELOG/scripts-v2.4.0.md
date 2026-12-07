@@ -317,8 +317,9 @@ by hand (#110):
 `--check` verifies the pin `lib/common.sh` holds (steps 2 and 3) and writes nothing, the first
 step of a review. `--release-dir DIR` reads `DIR/TAG/SHA256SUMS`, its `.asc` and the tarball
 offline, `--base-url URL` names another https host, and `--common FILE` edits the pin lines of
-another file. With `TN_RELEASE_KEYS_DIR` set (the test hook), the published release is refused
-in any spelling of its URL, and the commit message names the keys directory used. The helper
+another file. With `TN_RELEASE_KEYS_DIR` set (the test hook) and no `--release-dir`, every URL on
+the published release's host is refused, whatever its path and however the host is spelled, and
+the commit message names the keys directory used. The helper
 leaves `lib/common.sh.sha256` alone: the `chore(release)` commit refreshes the
 sidecars with `tools/gen-checksums.sh`. bash 3.2 safe; nothing under `tools/` is
 updater-tracked.
@@ -332,8 +333,8 @@ synthetic release and keys under `TN_TEST_TMP`: the usage refusals, an offline m
 re-run, `--check`, a bad signature, a key that is not in the keyring, an extra `SHA256SUMS`
 line, a release with no x86_64 tarball, a tarball with other bytes or another file, a missing
 release, a `gh` stand-in for the draft, the missing run, the unfinished run, the failed run, the
-missing `verify-release` job and a run of another tag, workflow or repository, the spellings of
-the published URL under `TN_RELEASE_KEYS_DIR`, a write that stops part way, and the https path
+missing `verify-release` job and a run of another tag, workflow or repository, URLs on the
+published host under `TN_RELEASE_KEYS_DIR`, a write that stops part way, and the https path
 through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
 
 ### CI and the fixture runner

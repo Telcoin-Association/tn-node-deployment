@@ -13,7 +13,7 @@ Not yet in a scripts release; part of the pending note
 release workflow run only when it verified the tag being pinned, takes a run's attempt or job URL
 as `--run-url`, downloads the `x86_64` tarball and checks its hash and files the way a host does,
 writes the new `lib/common.sh` beside the old one and renames it over it, and with
-`TN_RELEASE_KEYS_DIR` set refuses the published release in any spelling of its URL; CI's release
+`TN_RELEASE_KEYS_DIR` set refuses every URL on the published release's host; CI's release
 manifest job and the publish workflow run its `--check`. check-node's admission warning on a
 staked mainnet validator names `edit-config.sh --set admission=closed`, which alone trusts the
 published trusted nodes and bootstrap servers, adds `--set trusted_nodes=default` when trusted

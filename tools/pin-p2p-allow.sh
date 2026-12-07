@@ -60,11 +60,14 @@
 # Environment:
 #   TN_RELEASE_KEYS_DIR  release keys to verify against instead of
 #                        lib/release-keys (the test hook of lib/common.sh).
-#                        Refused for a release on TN_P2P_ALLOW_BASE_URL in any
-#                        spelling (letter case, runs of "/", www., :443, a
-#                        trailing dot on the host), so a published release is
-#                        never judged against other keys. The commit message
-#                        names the directory when it is set.
+#                        Without --release-dir, refused for every URL on the
+#                        host of TN_P2P_ALLOW_BASE_URL, whatever the path and
+#                        however the host is spelled (letter case, a user
+#                        part, a port, www., a trailing dot), and for a host
+#                        written with a %-escape or a non-ASCII letter, so a
+#                        published release is never judged against other
+#                        keys. The commit message names the directory when it
+#                        is set.
 #   TMPDIR               where the work directory is made (default /tmp)
 #
 # Exit status:
@@ -75,7 +78,7 @@
 #      hash, or (--check) the pin; a "...: refused: ..." line on stdout says
 #      why. Nothing is written.
 #   2  the tool cannot run: a usage error; a missing tool, library function or
-#      variable; TN_RELEASE_KEYS_DIR with a published release; no readable
+#      variable; TN_RELEASE_KEYS_DIR with the published host; no readable
 #      release key; a release file that could not be downloaded or read; gh
 #      failing; FILE without the two pin lines, or FILE or its directory not
 #      writable. 2 wins over 1.
@@ -295,27 +298,34 @@ fi
 if [ "$opt_dir" -eq 0 ] && [ "$opt_base" -eq 0 ]; then
     PPA_BASE="${TN_P2P_ALLOW_BASE_URL%/}"
 fi
-# _ppa_url_key URL -- URL as the guard below compares it: lower case, the host
-# without "www.", ":443" or a trailing dot, every run of "/" in the path one
-# "/", and no "/" at the end. Each of those spellings can reach the same
-# release.
-_ppa_url_key() {
-    printf '%s\n' "$1" | LC_ALL=C awk '{
-        u = tolower($0)
-        sub(/^https:\/\//, "", u)
-        i = index(u, "/")
-        if (i == 0) { h = u; p = "" } else { h = substr(u, 1, i - 1); p = substr(u, i) }
+# _ppa_url_host URL -- the host of an https URL as the guard below compares
+# it: what follows "https:" and its slashes up to the first "/", "?" or "#",
+# without a user part (up to the last "@") or a port, lower case, without
+# trailing dots or a leading "www.". rc 1 when URL is more than one line, or
+# that host is empty or holds anything but letters, digits, "." and "-": curl
+# turns a %-escape back into a letter, and IDN a non-ASCII letter, so such a
+# host may be any host.
+_ppa_url_host() {
+    printf '%s\n' "$1" | LC_ALL=C awk 'NR > 1 { exit 1 } {
+        h = tolower($0)
+        sub(/^https:\/*/, "", h)
+        i = match(h, /[\/?#]/)
+        if (i > 0) h = substr(h, 1, i - 1)
+        sub(/^.*@/, "", h)
+        sub(/:[0-9]*$/, "", h)
+        sub(/\.+$/, "", h)
         sub(/^www\./, "", h)
-        sub(/:443$/, "", h)
-        sub(/\.$/, "", h)
-        gsub(/\/+/, "/", p)
-        sub(/\/$/, "", p)
-        print "https://" h p
+        if (h == "" || h ~ /[^-a-z0-9.]/) exit 1
+        print h
     }'
 }
-if [ -n "${TN_RELEASE_KEYS_DIR:-}" ] && [ "$opt_dir" -eq 0 ] \
-    && [ "$(_ppa_url_key "$PPA_BASE")" = "$(_ppa_url_key "$TN_P2P_ALLOW_BASE_URL")" ]; then
-    cannot "TN_RELEASE_KEYS_DIR names other release keys; a release on ${TN_P2P_ALLOW_BASE_URL} is checked only against lib/release-keys (unset it, or give --release-dir)"
+# Every URL on the published release's host is refused, whatever its path,
+# so a release there is never judged against other keys.
+if [ -n "${TN_RELEASE_KEYS_DIR:-}" ] && [ "$opt_dir" -eq 0 ]; then
+    ppa_host="$(_ppa_url_host "$PPA_BASE")" || ppa_host=""
+    if [ -z "$ppa_host" ] || [ "$ppa_host" = "$(_ppa_url_host "$TN_P2P_ALLOW_BASE_URL")" ]; then
+        cannot "TN_RELEASE_KEYS_DIR names other release keys; a release on ${TN_P2P_ALLOW_BASE_URL} is checked only against lib/release-keys (unset it, or give --release-dir)"
+    fi
 fi
 
 # _ppa_var NAME -- the value of the one `NAME="..."` line of PPA_FILE, with or

@@ -244,17 +244,37 @@ run "$TAG" --no-run-check
 expect "TN_RELEASE_KEYS_DIR with the published release URL" 2 \
     "TN_RELEASE_KEYS_DIR names other release keys; a release on ${BASE} is checked only against lib/release-keys"
 check "usage errors: nothing fetched" "" "$CURLLOG"
-# Every spelling of the published release's URL is that release.
+# Every URL on the published release's host is refused, whatever its path and
+# however the host is spelled: curl reads github.com from three slashes, from a
+# %-escape and, through IDN, from a fullwidth letter.
 common "$C" "$OLD_TAG" "$OLD_SUM"
 LC_SLUG="$(printf '%s' "$SLUG" | tr 'A-Z' 'a-z')"
+FW_G="$(printf '\357\275\207')"
 for b in "$BASE" "${BASE}//" "https://GitHub.com/${SLUG}/releases/download" \
     "https://github.com/${LC_SLUG}/releases/download" "https://github.com//${SLUG}//releases/download/" \
-    "https://www.github.com:443/${SLUG}/releases/download" "https://github.com./${SLUG}/releases/download"; do
+    "https://www.github.com:443/${SLUG}/releases/download" "https://github.com./${SLUG}/releases/download" \
+    "${BASE}/." "https://github.com/${SLUG}/x/../releases/download" \
+    "https://u@github.com/${SLUG}/releases/download" "https://github.com/other/repo/releases/download" \
+    "https://u:p@GitHub.com:8443/${SLUG}/releases/download" "https:///github.com/${SLUG}/releases/download" \
+    "https://git%68ub.com/${SLUG}/releases/download" "https://${FW_G}ithub.com/${SLUG}/releases/download"; do
     run "$TAG" --no-run-check --common "$C" --base-url "$b"
     expect "TN_RELEASE_KEYS_DIR with --base-url ${b}" 2 \
         "TN_RELEASE_KEYS_DIR names other release keys; a release on ${BASE} is checked only against lib/release-keys"
     check "TN_RELEASE_KEYS_DIR with --base-url ${b}: nothing fetched" "" "$CURLLOG"
 done
+# Another host is fetched under TN_RELEASE_KEYS_DIR, and without the variable a
+# URL on the published host gets past the guard to the release keys (where the
+# gpg stand-in stops) or to curl.
+for b in "https://github.com@fixture.invalid" "https://github.com.fixture.invalid"; do
+    run "$TAG" --no-run-check --common "$C" --base-url "$b"
+    expect "TN_RELEASE_KEYS_DIR with --base-url ${b}: fetched" 2 \
+        "sums: cannot check: could not download ${b}/${TAG}/SHA256SUMS"
+done
+KEYS=""
+b="https://u@github.com/${SLUG}/x/../releases/download"
+run "$TAG" --no-run-check --common "$C" --base-url "$b"
+expect "no TN_RELEASE_KEYS_DIR, --base-url ${b}: not refused" 2 "sums: cannot check: "
+KEYS="$T/keys"
 check "TN_RELEASE_KEYS_DIR with the published release: the pin is unchanged" "$OLD_TAG" "$(var "$C" TN_P2P_ALLOW_VERSION)"
 check "usage errors: no gh call" "" "$GHLOG"
 check "usage errors: no work directory is left" no "$(work_left)"
