@@ -4696,7 +4696,8 @@ CI gates in `.github/workflows/ci.yml` run on every pull request and push to `ma
   macOS `/bin/bash` 3.2 run covers the BSD userland on pushes to `main` and nightly. A
   documentation-only change skips the suite (`tools/ci-scope.sh`); a `.gitattributes` change
   does not. A failing run names each failing file and its FAIL lines on the run's summary page.
-  New tests go under `tools/tests/`.
+  A test that works on real system paths or accounts as root carries the line
+  `# run.sh: alone` and runs after the others, one at a time. New tests go under `tools/tests/`.
 - **Hardening lints** — `tools/tests/passphrase_print_test.sh` fails on any line that could
   print the BLS passphrase, and `tools/check-perl-interp.sh` on any perl call that interpolates
   a shell value into its code.

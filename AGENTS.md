@@ -1640,7 +1640,13 @@ to main and tags, nightly and by hand; no CI job runs the fourth.
 `run.sh` runs each file as its own process under the bash that runs it, `TN_TEST_JOBS` files
 at a time (default: the processors), largest file first, each file's output printed as one
 block when it ends; name files to run only those. `TN_TEST_SHARD=i/n` runs the i-th of n
-round-robin slices for a job matrix. A file passes when it exits 0 and its output holds the
+round-robin slices for a job matrix. A file with the line `# run.sh: alone` (a reason may
+follow after a space) among its first 40 lines starts only when every other file has ended,
+and the marked files run one at a time. A test that, as root, creates, changes or removes
+anything outside its own temp dir that another test may use (the real `/opt/telcoin`,
+`/etc/telcoin`, `/run/telcoin` or `/var/log`, an account or a group) must carry it: two such
+files side by side collide or skip a case, and a file that reads those paths sees the other's
+state. A file passes when it exits 0 and its output holds the
 line `finish` prints (`<n> checks, <f> failures, <s> skipped`); one that exits 0 without it
 fails as `exit 0, no summary line`. Before its last line `run.sh` prints `all files: <n>
 checks, <f> failures, <s> skipped`, the sums of those lines. Under GitHub Actions

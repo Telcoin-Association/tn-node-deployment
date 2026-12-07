@@ -357,6 +357,10 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
   hours.
 - `tools/tests/run.sh` fails a test file that exits 0 without its summary line, and prints the
   sums of checks, failures and skipped checks over all files.
+- `tools/tests/run.sh` runs a test file marked `# run.sh: alone` after the others, one at a
+  time. The tests that, as root, work on the real `/opt/telcoin`, `/etc/telcoin`,
+  `/run/telcoin`, `/var/log` or accounts carry the mark, so in the root job they no longer
+  collide or skip a case when the runner starts them side by side.
 - A change to `.gitattributes` no longer counts as documentation only: the tag archive the
   installer takes applies it.
 
