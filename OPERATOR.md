@@ -19,6 +19,8 @@ When you need every option of a script, follow the links into the [README](READM
 > - `setup-gateway.sh --enable` and `--refresh` on mainnet do not ask the `--redirect-queries` URL for its chain: check yourself that it answers `eth_chainId` with chain 731.
 > - `check-node.sh` has no public-edge section on a gateway host and no admission warning on a mainnet validator. On a mainnet validator with `GATEWAY_UPSTREAM`, it counts the `--healthcheck` on the node line, which the worker gateway reads, as an error, and a `node-info.yaml` that does not advertise the gateway's https URL is information only.
 > - `firewall-setup.sh --p2p-committee auto` ends with exit 0 when the installed `tn-p2p-allow-sync` is not the pinned version, the commands a timer run prints name the engine copy instead of your checkout, and an `off` with the mode off already removes the runner and the engine copy without making the host baseline again, so the next AIDE check reports that change.
+>
+> `tools/pin-p2p-allow.sh` is on `main` only. It is maintainer tooling: no host installs it, `update-scripts.sh` does not track `tools/`, and it changes nothing this runbook tells an operator to run.
 
 Contents:
 
@@ -660,7 +662,8 @@ The firewall does not depend on the admission mode, though: it filters by the sn
 - The node runs a release that serves `tn_admissionSnapshot`, is synced, and holds an authoritative snapshot: right after a restart it may not have its committee window yet, and `on` refuses until it has.
 - The host is x86_64, the one architecture the tool is published for.
 - These scripts pin the tool's release: `TN_P2P_ALLOW_VERSION` (`v0.1.3`) and `TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh`.
-  Both are set; a later script release moves them together.
+  Both are set; a later script release moves them together, with `tools/pin-p2p-allow.sh`,
+  which verifies the release before it writes the pin.
 
 ```bash
 sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee on

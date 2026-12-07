@@ -18,6 +18,10 @@ mainnet worker gateway's query URL answers chain 731; checks of a gateway host's
 a mainnet validator behind a worker gateway in `check-node.sh`; and three fixes to
 `firewall-setup.sh --p2p-committee auto`.
 
+It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pin in
+`lib/common.sh` to a release it has verified first. Nothing a host installs changes with it, and
+`update-scripts.sh` does not track `tools/`.
+
 ## What changed
 
 ### setup-backup 1.0.0, lib/backup 1.0.0 and lib/tn-key-backup 1.0.0
@@ -115,6 +119,44 @@ a mainnet validator behind a worker gateway in `check-node.sh`; and three fixes 
 - `opentofu/` is not shipped to hosts: `update-scripts.sh` does not track it and it has no `.sha256` sidecars.
   `tools/check-opentofu.sh` and the CI job `opentofu static checks` (pull requests and pushes to `main`, not a required check) run its static checks (`tofu fmt`, `tofu validate`, `tofu test` and `terragrunt hcl fmt --check`, with tflint and checkov), and `opentofu/REHEARSAL.md` lists what a rehearsal on each cloud must confirm.
 
+### tools/pin-p2p-allow.sh
+
+`bash tools/pin-p2p-allow.sh TAG`, run on the maintainer's machine, does what the pin recipe did
+by hand (#110):
+
+1. Checks with `gh` that release `TAG` of `Telcoin-Association/tn-p2p-allow-sync` is published
+   and not a draft, and that its `release.yaml` run of the release event completed with
+   conclusion `success` and a green `verify-release` job. A release published with
+   `GITHUB_TOKEN` starts no such run; the helper then prints the
+   `gh workflow run release.yaml ... -f mode=verify` dispatch and takes the green run's URL as
+   `--run-url URL`. `--no-run-check` skips `gh`, and the commit message then says the run was
+   not checked.
+2. Downloads `SHA256SUMS` and `SHA256SUMS.asc` from the release over https and verifies the
+   signature against `lib/release-keys` with the functions a host runs (`_tn_release_keyring`,
+   `_tn_release_sig_ok`), so a key that is not in the repository cannot pin.
+3. Checks that `SHA256SUMS` has the shape the installer takes, one tarball line and nothing
+   else, and that it names the `x86_64-unknown-linux-musl` tarball.
+4. Rewrites the two `readonly` lines `TN_P2P_ALLOW_VERSION` and `TN_P2P_ALLOW_TARBALL_SHA256`
+   of `lib/common.sh` and nothing else. A pin that already holds both values is left alone;
+   `TAG` pinned with another hash is refused.
+5. Lists the lines of `README.md`, `OPERATOR.md` and `CHANGELOG.md` that name the old tag,
+   reminds about the `COMMON_VERSION` bump, and prints the
+   `chore(lib): pin tn-p2p-allow-sync TAG` commit message with the release URL and the run URL.
+
+`--check` verifies the pin `lib/common.sh` holds (steps 2 and 3) and writes nothing, the first
+step of a review. `--release-dir DIR` reads `DIR/TAG/SHA256SUMS` and its `.asc` offline,
+`--base-url URL` names another https host, and `--common FILE` edits the pin lines of another
+file. The helper leaves `lib/common.sh.sha256` alone: the `chore(release)` commit refreshes the
+sidecars with `tools/gen-checksums.sh`. bash 3.2 safe; nothing under `tools/` is
+updater-tracked.
+
+`tools/tests/pin_p2p_allow_test.sh` runs the helper under `tools/tests/run.sh` against a
+synthetic release and keys under `TN_TEST_TMP`: the usage refusals, an offline move and its
+re-run, `--check`, a bad signature, a key that is not in the keyring, an extra `SHA256SUMS`
+line, a release with no x86_64 tarball, a missing release, a `gh` stand-in for the draft, the
+missing run, the unfinished run, the failed run and the missing `verify-release` job, and the
+https path through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
+
 ## New keys, flags and exit codes
 
 - `setup-backup.sh`: 0 done, 1 refused (nothing changed), 2 a step failed, 3 installed but the
@@ -126,6 +168,7 @@ a mainnet validator behind a worker gateway in `check-node.sh`; and three fixes 
   not the pin at its end, where it would have exited 0.
 - `/var/lib/telcoin-p2p-committee/checkout`: the scripts checkout `auto` last ran from (root,
   0644, one line), which a timer run names in the commands it prints.
+- `tools/pin-p2p-allow.sh` (maintainer tooling): 0 ok, 1 refused, 2 the check could not run.
 
 ## Refusals and warnings you may now see
 
