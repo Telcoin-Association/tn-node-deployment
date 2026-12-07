@@ -7,6 +7,15 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### Post-quantum backup recipients, December 2026 -- lib/tn-key-backup 1.1.0, lib/backup 1.0.1, setup-backup 1.0.1
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). The backups take post-quantum age
+recipients (`age1pq1...`, hybrid ML-KEM-768 + X25519, what `age-keygen` makes in age 1.4) as well
+as X25519 ones (`age1...`). A future quantum computer could open an archive encrypted to X25519
+keys by anyone who kept a copy of it and knows a public key; post-quantum keys are built to resist
+that. One recipients file holds one kind, because age refuses to mix them. The header check counts
+one stanza of that kind per recipient and reads up to 64 KiB, enough for 32 post-quantum
+recipients. [docs/key-backup.md](docs/key-backup.md) now makes post-quantum keys.
 ### Default trusted nodes and the genesis validators' peer map on closed installs, December 2026 -- setup-node 2.1.9, edit-config 2.2.5, lib/common 2.2.14
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md).

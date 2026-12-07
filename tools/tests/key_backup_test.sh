@@ -9,10 +9,12 @@
 # output dir with its .sha256 and only its path is printed; age gets one -r per
 # recipient and the plaintext tar of the role's files on stdin; every refusal
 # (a cleartext bls.key, no bls.kw, a non-regular file or a symlinked node-keys/,
-# too few, duplicate or non-X25519 recipients, a bad role or node name, a
+# too few, duplicate, mixed (post-quantum and X25519) or non-native recipients,
+# a bad role or node name, a
 # gateway that is not set up) exits 1 before age runs and leaves nothing; every
-# header the check must reject (wrong magic, an extra or a non-X25519 stanza, no
-# MAC line, age failing) exits 2 and leaves nothing.
+# header the check must reject (wrong magic, an extra stanza or one of another
+# kind, no MAC line, age failing) exits 2 and leaves nothing. Post-quantum
+# recipients (age1pq1...) get mlkem768x25519 stanzas of their real size.
 #
 # run mode (`bash lib/tn-key-backup.sh run`, TN_ROOT_PREFIX at a private tree,
 # STATE_DIRECTORY and TMPDIR private): the first run uploads the archive, then
@@ -77,11 +79,13 @@ mk_age() {
 tag='$2'
 STUB
     cat >> "$1" <<'STUB'
-out=""; n=0; line="$tag"
+out=""; n=0; kinds=""; line="$tag"
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) out="$2"; line="$line -o OUT"; shift 2; continue ;;
-        -r) n=$((n + 1)); line="$line -r $2"; shift 2; continue ;;
+        -r) n=$((n + 1)); line="$line -r $2"
+            case "$2" in age1pq1*) kinds="$kinds P" ;; *) kinds="$kinds X" ;; esac
+            shift 2; continue ;;
         --version) echo v1.4.0; exit 0 ;;
         *) line="$line $1" ;;
     esac
@@ -92,10 +96,14 @@ cat > "$KBT_DIR/plain.tgz"
 if [ "${AGE_STUB_MODE:-}" = fail ]; then echo "age: stand-in failure" >&2; exit 1; fi
 [ -n "$out" ] || exit 9
 B=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+# A post-quantum stanza argument is 1494 base64 characters.
+L="$(printf '%1494s' '' | tr ' ' A)"
 {
     if [ "${AGE_STUB_MODE:-}" = badmagic ]; then echo "age-encryption.org/v2"; else echo "age-encryption.org/v1"; fi
-    i=0
-    while [ $i -lt $n ]; do echo "-> X25519 $B"; echo "$B"; i=$((i + 1)); done
+    for k in $kinds; do
+        if [ "$k" = P ] && [ "${AGE_STUB_MODE:-}" != wrongkind ]; then echo "-> mlkem768x25519 $L"; else echo "-> X25519 $B"; fi
+        echo "$B"
+    done
     case "${AGE_STUB_MODE:-}" in
         extra) echo "-> X25519 $B"; echo "$B" ;;
         scrypt) echo "-> scrypt $B 18"; echo "$B" ;;
@@ -140,6 +148,19 @@ printf '%s\n' "$K1" "$K2" "$K3" > "$T/rcp3"
 printf '%s\n' "$K1" "$K2" "$K1" > "$T/rcp-dup"
 printf '%s\n' "$K1" "age1fakeplugin1q${Q57}qq" > "$T/rcp-plugin"
 printf '%s\n' "$K1" "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFAKEFAKE x@y" > "$T/rcp-ssh"
+# Post-quantum keys: "age1pq1" and 1952 characters, fake like K1 to K3.
+Q1951="$(printf '%1951s' '' | tr ' ' q)"
+P1="age1pq1${Q1951}p"
+P2="age1pq1${Q1951}z"
+P3="age1pq1${Q1951}r"
+printf '%s\n' "# key holders (fake post-quantum keys)" "$P1" "$P2" "$P3" > "$T/rcp-pq"
+printf '%s\n' "$K1" "$P1" > "$T/rcp-mix"
+printf '%s\n' "$P1" "age1pq1${Q1951}" > "$T/rcp-pqshort"
+# 32 (KB_MAX_RECIPIENTS) distinct post-quantum keys: a header past 8 KiB.
+: > "$T/rcp-pq32"
+for c in q p z r y 9 x 8 g f 2 t v d w 0 s 3 j n 5 4 k h c e 6 m u a 7 l; do
+    printf '%s\n' "age1pq1${Q1951}${c}" >> "$T/rcp-pq32"
+done
 
 mk_data() {
     rm -rf "$T/data"
@@ -164,7 +185,7 @@ outfiles() { ls -A "$T/out"; }
 # shellcheck disable=SC2016  # the child shell expands it
 out="$("$SH" -c 'set -euo pipefail; source "$1"; declare -F kb_main >/dev/null && printf "sourced %s\n" "$KEY_BACKUP_VERSION"' _ "$RUNNER" 2>&1)"
 check_rc "sourcing under set -euo pipefail succeeds" 0 "$?"
-check "sourcing defines the functions and runs nothing" "sourced 1.0.0" "$out"
+check "sourcing defines the functions and runs nothing" "sourced 1.1.0" "$out"
 
 # --- pack: success ----------------------------------------------------------
 
@@ -189,6 +210,23 @@ vpack --recipients-file "$T/rcp2"
 check_rc "pack: node-info.yaml is optional" 0 "$?"
 check "pack: without node-info.yaml only node-keys/ is fed" "$(printf '%s\n' node-keys/ node-keys/bls.kw node-keys/network.key node-keys/primary.key)" \
     "$(tar -tzf "$T/plain.tgz" | LC_ALL=C sort)"
+
+# --- pack: post-quantum recipients --------------------------------------------
+
+# header_bytes FILE -- the size of FILE's age header, up to and with the MAC line.
+header_bytes() { LC_ALL=C awk '/^---/ { print c + length($0) + 1; exit } { c += length($0) + 1 }' "$1"; }
+
+mk_data
+vpack --recipients-file "$T/rcp-pq"
+check_rc "pack pq: exits 0" 0 "$?"
+path="$(cat "$T/stdout")"
+check "pack pq: age gets one -r per post-quantum recipient" "path -e -r $P1 -r $P2 -r $P3 -o OUT" "$(tail -n1 "$T/age.argv")"
+check "pack pq: one mlkem768x25519 stanza per recipient" "3" "$(grep -a -c '^-> mlkem768x25519 ' "$path")"
+vpack --recipients-file "$T/rcp-pq32" --min-recipients 32
+check_rc "pack pq: 32 recipients exit 0" 0 "$?"
+path="$(cat "$T/stdout")"
+check "pack pq: 32 recipients, 32 stanzas" "32" "$(grep -a -c '^-> mlkem768x25519 ' "$path")"
+check "pack pq: 32 recipients make a header past 8 KiB" "yes" "$(test "$(header_bytes "$path")" -gt 8192 && echo yes)"
 
 # --- pack: refusals (rc 1, age never runs, nothing left) ----------------------
 
@@ -236,8 +274,10 @@ mk_data
 refused "one recipient, default minimum 2" "minimum" "${V[@]}" --recipients-file "$T/rcp1"
 refused "three recipients, minimum 4" "minimum" "${V[@]}" --recipients-file "$T/rcp3" --min-recipients 4
 refused "a duplicate recipient" "duplicate" "${V[@]}" --recipients-file "$T/rcp-dup"
-refused "a plugin recipient" "X25519" "${V[@]}" --recipients-file "$T/rcp-plugin"
-refused "an ssh recipient" "X25519" "${V[@]}" --recipients-file "$T/rcp-ssh"
+refused "a plugin recipient" "native age recipient" "${V[@]}" --recipients-file "$T/rcp-plugin"
+refused "an ssh recipient" "native age recipient" "${V[@]}" --recipients-file "$T/rcp-ssh"
+refused "post-quantum and X25519 recipients together" "mixes" "${V[@]}" --recipients-file "$T/rcp-mix"
+refused "a post-quantum recipient one character short" "native age recipient" "${V[@]}" --recipients-file "$T/rcp-pqshort"
 refused "no recipients file" "recipients" "${V[@]}" --recipients-file "$T/nope"
 refused "a bad role" "role" --role signer --node-name example-validator-1 --data-dir "$T/data" --output-dir "$T/out" --recipients-file "$T/rcp-main"
 refused "a bad node name" "node name" --role validator --node-name ../example-validator-1 --data-dir "$T/data" --output-dir "$T/out" --recipients-file "$T/rcp-main"
@@ -252,6 +292,10 @@ for mode in badmagic extra scrypt nomac fail; do
     check "header: ${mode}: leaves nothing" "" "$(outfiles)"
     check "header: ${mode}: prints no path" "" "$(cat "$T/stdout")"
 done
+AGE_STUB_MODE=wrongkind vpack --recipients-file "$T/rcp-pq"
+check_rc "header: X25519 stanzas for post-quantum recipients: exits 2" 2 "$?"
+check "header: X25519 stanzas for post-quantum recipients: leaves nothing" "" "$(outfiles)"
+check "header: X25519 stanzas for post-quantum recipients: says which kind" "1" "$(grep -c 'not one mlkem768x25519 stanza per recipient' "$T/err")"
 
 # --- pack: gateway ----------------------------------------------------------
 

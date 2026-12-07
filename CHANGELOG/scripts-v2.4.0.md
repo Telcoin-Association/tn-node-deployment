@@ -23,7 +23,7 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
 
 ## What changed
 
-### setup-backup 1.0.0, lib/backup 1.0.0 and lib/tn-key-backup 1.0.0
+### setup-backup 1.0.1, lib/backup 1.0.1 and lib/tn-key-backup 1.1.0
 
 - `setup-backup.sh enable --role validator|observer|gateway --node-name NAME --destination REMOTE --recipients-file FILE`
   turns backups on. It installs age v1.4.0 and rclone v1.76.0 from their GitHub releases, only
@@ -37,6 +37,11 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
   list and head request, so an identity that may only add objects is enough. S3 Object Lock is
   optional (`--s3-object-lock-mode`, `--s3-object-lock-retain-days`).
 - There are no default recipients. `enable` refuses fewer than `--min-recipients` (default 2).
+- The recipients are age public keys, all post-quantum (`age1pq1...`, hybrid ML-KEM-768 +
+  X25519, what `age-keygen` makes in age 1.4) or all X25519 (`age1...`): age refuses to mix
+  them, and so does the backup. Post-quantum keys are built to resist a future quantum computer
+  opening an archive someone kept. Before an upload the run checks one stanza of that kind per
+  recipient in the archive's header.
 - A run that finds nothing changed since the last upload uploads nothing (`unchanged`). A run
   refuses a cleartext `node-keys/bls.key`, a missing `bls.kw`, and anything in `node-keys/` that
   is not a regular file or directory.
