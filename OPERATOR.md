@@ -1667,12 +1667,13 @@ Overwriting is best effort on SSDs, copy-on-write and cloud disks, and the scrip
 It shreds the Alloy ingest token file with the add-ons.
 It removes private alerts (section 4.14) first, before the node stops, so the removal sends your monitor no down heartbeat; after that the monitor gets none at all, so pause or delete it, as the script reminds you: `Pause or delete this node's monitor: a push monitor alerts on silence.`
 It removes a worker gateway (section 4.15) before the node stops too, and keeps the gateway's image and its Caddy site, naming the command that removes each.
-When it removes the node whose data dir the encrypted key backup reads ([docs/key-backup.md](docs/key-backup.md)), or the worker gateway a gateway-role backup reads, it turns that backup off before the node stops and before the keys or the gateway go, also while another node unit remains.
+When it removes the keys the encrypted key backup reads ([docs/key-backup.md](docs/key-backup.md)), it turns that backup off before they go, also while another node unit remains: in the menu once you type `DELETE`, with `--json` at `--scope keys` before the node stops, and in the leftover removal; a gateway-role backup goes before the worker gateway it reads.
+While the keys stay (Enter at the `DELETE` prompt, `--scope service` or `--scope data`), the backup stays on and goes on backing them up, and the run says so and prints `sudo bash setup-backup.sh disable --yes` for when you want it off.
 It does what `setup-backup.sh disable` does: the units, the runner, age, rclone, the settings and the state go, and uploaded archives are not touched.
 `/etc/telcoin/backup/rclone.conf` stays, as with `disable`, until the key deletion removes `/etc/telcoin`; the `DELETE` warning names it.
-A backup of another data dir stays and the run says so, as does one whose `backup.env` does not say what it reads while another node unit remains.
+A backup of another data dir stays and the run says so, as does one whose `backup.env` does not say what it reads when the keys go while another node unit remains.
 When the key deletion removes `/etc/telcoin`, and with it the settings of a backup that stays, the run says so at the end and prints `sudo bash setup-backup.sh enable ... --yes`: run it with the options that backup had.
-When `setup-backup.sh` or its library is not beside the script, or the backup was not removed completely, the run prints `sudo bash setup-backup.sh disable --yes`: run it.
+When `setup-backup.sh` or its library is not beside the script, or the backup was not removed completely (also when its removal ended early), the run prints `sudo bash setup-backup.sh disable --yes`: run it.
 With the last node unit on the host it also removes the host baseline (section 4.13) and the P2P new-flow limit (`telcoin-p2p-limit.service`, `/etc/telcoin/p2p-limit.nft` and the nftables table); while another node unit remains, both stay whole for that node, and the run says so.
 With the last node it also removes the P2P committee allowlist (section 2.10) without running `firewall-setup.sh` or the tool: the `--p2p-committee auto` timer and service first, then the sync timer, the sync service and the boot unit, with their unit files, the nftables table `inet tn_p2p_allow`, `/usr/local/libexec/telcoin/tn-p2p-allow-sync`, the runner, the engine copy and the record directory of `auto`, and last `/var/lib/telcoin-p2p-allow`, which stays when nft refused the delete.
 It deletes the table and removes the state dir holding the tool's lock, as `off` does; when a sync holds the lock for 30 seconds, both stay and the run says so: run `remove-node.sh` again once the sync has finished.
@@ -1682,7 +1683,7 @@ When no other node install remains, it also removes the host files every install
 If you keep the service user, it asks `Also remove the log-reader group 'telcoin-log'?` before it removes that group.
 
 A removal that stopped part way can be finished: run `remove-node.sh` again, and it removes what is left while `/etc/telcoin`, the backups, the data directory, the start scripts, the allowlist's timer unit or its state dir remain.
-Its list of what is left names the encrypted key backup when that backup reads a data dir or worker gateway that is left, and it turns the backup off with them.
+Its list of what is left names the encrypted key backup when that backup reads a data dir or worker gateway that is left, or when its `backup.env` is missing or does not say what it reads, and it turns the backup off with them.
 Menu option `2) Wipe chain data only` keeps the keys and configuration and makes the node resync from scratch.
 It leaves private alerts on, so pause the node's monitor for the resync.
 
@@ -1859,7 +1860,7 @@ On node releases with `keytool verify` (telcoin-network #1730) it refuses a pass
 
 Decommissioning.
 `remove-node.sh` shreds `node-keys/` when you delete the keys, the `.cred` and plaintext file, `.node-meta` and `/var/backups/telcoin`, and says that shred is best effort and is not decommissioning.
-It turns off an encrypted key backup of those keys and leaves its uploaded archives (section 4.7).
+When you delete the keys it first turns off an encrypted key backup of them and leaves its uploaded archives; when you keep them, the backup stays on (section 4.7).
 A host that held a validator key is decommissioned when its disk is destroyed or crypto-erased and every snapshot and image taken from it is deleted.
 Leaving the validator set is separate and done from the execution wallet: `beginExit()` while Active, then `unstake(address,bool)` with `false` once the status is Exited and one epoch has passed (section 6.11; `check-node.sh --address` says when `unstake` is eligible).
 `unstake` retires the address and burns its NFT.
