@@ -28,7 +28,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/common.sh"
 
-readonly SCRIPT_VERSION="2.4.0"
+readonly SCRIPT_VERSION="2.4.1"
 readonly SSH_CONFIG="${TN_ROOT_PREFIX:-}/etc/ssh/sshd_config"
 
 # Ports required for a fully working Telcoin node deployment.
@@ -162,6 +162,10 @@ FW_COMMITTEE_VERB=""
 # --accept-floor-shrink of this run: a resync may capture a floor without
 # addresses the saved floor has (fw_allow_capture_floor keep).
 FW_FLOOR_SHRINK=false
+# --drop-floor-from FILE of this run: a copy of the trusted-nodes.yaml an edit
+# replaced. A resync may then capture a floor that loses only addresses FILE named
+# (fw_allow_floor_lost), a narrower leave than --accept-floor-shrink. Empty without it.
+FW_FLOOR_DROP_FROM=""
 # Set by fw_allow_capture_floor keep when it kept the saved floor because a new
 # capture would drop addresses: those addresses, space-separated; else empty.
 FW_FLOOR_KEPT=""
@@ -1432,7 +1436,7 @@ P2P_ALLOW_FROM=${list}"
 # file or the data dir cannot be resolved; else the tool's exit code (the floor
 # it had stays); the reason is on stderr.
 fw_allow_capture_floor() {
-    local keep="${1:-}" cfg dd src list="" lost rc=0 committee=false
+    local keep="${1:-}" cfg dd src list="" lost rc=0 committee=false old="" dropped="" a
     local -a srcs=()
     FW_FLOOR_KEPT=""
     cfg="$(tn_resolve_config_dir)"
@@ -1462,12 +1466,21 @@ fw_allow_capture_floor() {
             return 0
         fi
     fi
+    if [[ "$keep" == "keep" && -n "$FW_FLOOR_DROP_FROM" && "$FW_FLOOR_SHRINK" != "true" && -f "${FW_ALLOW_DIR}/floor" ]]; then
+        old="$(grep -v -e '^#' -e '^$' "${FW_ALLOW_DIR}/floor" 2>/dev/null | tr '\n' ' ')" || old=""
+    fi
     fw_allow_run capture-floor "${srcs[@]}" || rc=$?
     if [[ $rc -ne 0 ]]; then
         print_error "tn-p2p-allow-sync capture-floor ${list} failed (exit ${rc}); the P2P committee allowlist keeps the floor it had." >&2
         return $rc
     fi
     fw_allow_floor_warn "$cfg"
+    if [[ -n "$old" ]]; then
+        for a in $old; do
+            grep -q -x -F -e "$a" "${FW_ALLOW_DIR}/floor" 2>/dev/null || dropped="${dropped:+${dropped} }${a}"
+        done
+        [[ -z "$dropped" ]] || print_info "Dropped from the P2P committee allowlist floor: ${dropped} (taken out of trusted-nodes.yaml by this edit; no other file names them)."
+    fi
     return 0
 }
 
@@ -1534,6 +1547,9 @@ fw_allow_floor_lost() {
             esac
             grep -q -x -F -e "$a" "${tmp}/floor" 2>/dev/null || lost="${lost:+${lost} }${a}"
         done < "$old"
+        if [[ -n "$lost" && -n "$FW_FLOOR_DROP_FROM" ]]; then
+            lost="$(fw_allow_floor_undropped "$tmp" "$lost")" || rc=$?
+        fi
     fi
     rm -rf -- "$tmp"
     if [[ $rc -ne 0 ]]; then
@@ -1541,6 +1557,38 @@ fw_allow_floor_lost() {
         return $rc
     fi
     [[ -z "$lost" ]] || printf '%s\n' "$lost"
+    return 0
+}
+
+# fw_allow_floor_undropped TMP LOST -- of the space-separated addresses LOST (which a
+# capture into the scratch dir TMP would lose), print those that FW_FLOOR_DROP_FROM, the
+# trusted-nodes.yaml an edit replaced, did not name: the ones that stay. When it named
+# them all and the new floor in TMP still holds an address, nothing is printed and the
+# capture may go ahead. A floor the capture would leave without an address never
+# shrinks this way (the allowlist is never emptied), and neither does one that loses an
+# address the edit did not remove, such as a genesis validator or a data dir that is
+# not mounted. The file is read by the tool in a scratch dir of its own, so the saved
+# floor and TMP stay as they are. rc 0 judged; else the tool's exit code (said).
+fw_allow_floor_undropped() {
+    local tmp="$1" lost="$2" t2 a keep="" rc=0
+    if ! grep -q -v -e '^#' -e '^$' "${tmp}/floor" 2>/dev/null; then
+        printf '%s\n' "$lost"
+        return 0
+    fi
+    if ! t2="$(mktemp -d "${TN_FW_SNAP_PARENT:-/run}/tn-p2p-floor.XXXXXX")"; then
+        printf '%s\n' "$lost"
+        return 0
+    fi
+    fw_allow_run_in "$t2" capture-floor "$FW_FLOOR_DROP_FROM" > /dev/null || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        for a in $lost; do
+            grep -q -x -F -e "$a" "${t2}/floor" 2>/dev/null || keep="${keep:+${keep} }${a}"
+        done
+    else
+        keep="$lost"
+    fi
+    rm -rf -- "$t2"
+    [[ -z "$keep" ]] || printf '%s\n' "$keep"
     return 0
 }
 
@@ -5370,6 +5418,8 @@ main() {
             --p2p-committee)   committee=true; FW_COMMITTEE_VERB="${2:-}"; shift; [[ $# -gt 0 ]] && shift ;;
             --p2p-committee=*) committee=true; FW_COMMITTEE_VERB="${1#*=}"; shift ;;
             --accept-floor-shrink) FW_FLOOR_SHRINK=true; shift ;;
+            --drop-floor-from)   FW_FLOOR_DROP_FROM="${2:-}"; shift; [[ $# -gt 0 ]] && shift ;;
+            --drop-floor-from=*) FW_FLOOR_DROP_FROM="${1#*=}"; shift ;;
             --ssh-from)     FW_SSH_FROM="${2:-}"; shift; [[ $# -gt 0 ]] && shift ;;
             --ssh-from=*)   FW_SSH_FROM="${1#*=}"; shift ;;
             --p2p-from)     FW_P2P_FROM="${2:-}"; shift; [[ $# -gt 0 ]] && shift ;;
@@ -5476,6 +5526,16 @@ main() {
     # because an off did not finish; status: 0).
     if [[ "$committee" == "true" ]]; then
         check_root
+        if [[ -n "$FW_FLOOR_DROP_FROM" ]]; then
+            if [[ "$FW_COMMITTEE_VERB" != "sync" ]]; then
+                print_error "--drop-floor-from goes with --p2p-committee sync only."
+                exit 1
+            fi
+            if [[ "$FW_FLOOR_DROP_FROM" != /* || -L "$FW_FLOOR_DROP_FROM" || ! -f "$FW_FLOOR_DROP_FROM" ]]; then
+                print_error "--drop-floor-from takes the absolute path of a regular file (the trusted-nodes.yaml an edit replaced), not a link or a directory: ${FW_FLOOR_DROP_FROM}"
+                exit 1
+            fi
+        fi
         fw_load_network || exit 1
         fw_lib_check
         rc=0

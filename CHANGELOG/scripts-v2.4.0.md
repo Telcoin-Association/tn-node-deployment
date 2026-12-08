@@ -362,6 +362,8 @@ https path through a `curl` stand-in. Every case leaves the real `lib/common.sh`
   (CPU only; nothing is written). The older checks of the other chain configs read their files
   the same way.
 
-It also holds a fix. A mainnet host with a TPM2 whose libtss2 libraries are missing gets them
+It also holds two fixes. A mainnet host with a TPM2 whose libtss2 libraries are missing gets them
 installed (or a refusal that names them) instead of a refusal that offers only `--allow-no-tpm`
-(#102).
+(#102). A validator taken out of `trusted-nodes.yaml` with `edit-config.sh` now leaves the P2P
+committee allowlist floor in the same edit, while any other floor shrink still needs
+`--accept-floor-shrink` (#103).

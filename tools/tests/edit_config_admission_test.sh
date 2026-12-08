@@ -823,11 +823,12 @@ reset ADMISSION_MODE=closed P2P_COMMITTEE=on
 drv set "trusted_nodes=$T/in/t1.yaml"
 check "committee on, trusted_nodes=FILE: resynced after the restart" "0|$FWSYNC" "$RC|$(fwcalls)"
 drv set "trusted_nodes=$T/in/t2.yaml"
-check "committee on, another trusted nodes map: resynced after the restart" "0|$FWSYNC" "$RC|$(fwcalls)"
+check "committee on, another trusted nodes map: resynced after the restart" "0|$FWSYNC" "$RC|$(fwcalls | sed "s# --drop-floor-from [^;]*##")"
+check "committee on, another trusted nodes map: the resync gets the old map to drop from the floor" "yes" "$(fwcalls | grep -q -- '--drop-floor-from ' && echo yes)"
 drv set "trusted_nodes=$T/in/t2.yaml"
 check "committee on, the same map again: no restart, no resync" "0|" "$RC|$(fwcalls)"
 drv set trusted_nodes=none
-check "committee on, trusted_nodes=none: resynced after the restart" "0|$FWSYNC" "$RC|$(fwcalls)"
+check "committee on, trusted_nodes=none: resynced after the restart" "0|$FWSYNC" "$RC|$(fwcalls | sed "s# --drop-floor-from [^;]*##")"
 reset ADMISSION_MODE=closed P2P_COMMITTEE=off
 drv set "trusted_nodes=$T/in/t1.yaml"
 check "committee off, trusted_nodes=FILE: no resync" "0|systemctl restart telcoin;" "$RC|$(fwcalls)"

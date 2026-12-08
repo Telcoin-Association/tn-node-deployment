@@ -1314,6 +1314,25 @@ rm -f "$REC.log"
 TN_P2P_STUB_FLOOR="# floor 1
 192.0.2.50" drun --p2p-committee sync --accept-floor-shrink
 check "sync --accept-floor-shrink: rc 0, the smaller floor" "0|192.0.2.50" "$RC|$(grep -v '^#' "$D/floor")"
+# --drop-floor-from FILE (edit-config's resync after a trusted nodes edit): only what that old file named leaves
+OLDT="$TN_TEST_TMP/old-trusted-nodes.yaml"
+printf 'x: {}\n' > "$OLDT"
+printf '# floor 1\n192.0.2.50\n198.18.0.77\n' > "$D/floor"
+rm -f "$REC.log"
+TN_P2P_STUB_FLOOR="# floor 1
+192.0.2.50" TN_P2P_STUB_FLOOR_OLD="# floor 1
+198.18.0.77" drun --p2p-committee sync --drop-floor-from "$OLDT"
+check "sync --drop-floor-from: rc 0, only the departed address left" "0|192.0.2.50" "$RC|$(grep -v '^#' "$D/floor")"
+printf '# floor 1\n192.0.2.50\n198.18.0.77\n203.0.113.9\n' > "$D/floor"
+TN_P2P_STUB_FLOOR="# floor 1
+192.0.2.50" TN_P2P_STUB_FLOOR_OLD="# floor 1
+198.18.0.77" drun --p2p-committee sync --drop-floor-from "$OLDT"
+check "sync --drop-floor-from: an address the old file did not name keeps the floor, rc 4" "4|192.0.2.50 198.18.0.77 203.0.113.9" "$RC|$(grep -v '^#' "$D/floor" | tr '\n' ' ' | sed 's/ $//')"
+drun --p2p-committee sync --drop-floor-from relative.yaml
+check_rc "sync --drop-floor-from a relative path: refused" 1 "$RC"
+drun --p2p-committee on --drop-floor-from "$OLDT"
+check_rc "--drop-floor-from with another verb: refused" 1 "$RC"
+printf '# floor 1\n192.0.2.50\n' > "$D/floor"
 drun --enable --ssh-anywhere --p2p-from 198.51.100.7
 rm -f "$REC.log"
 drun --json --enable --ssh-anywhere
