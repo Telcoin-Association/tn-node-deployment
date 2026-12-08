@@ -1384,9 +1384,9 @@ or `install.sh`.
 
 `AGENTS.md` itself is intentionally untracked (docs are not shipped to nodes), so it
 has no sidecar and is absent from the updater arrays. Keep it that way.
-The same holds for the other docs and the maintainer tooling: `OPERATOR.md`, `followup.md`,
+The same holds for the other docs and the maintainer tooling: `OPERATOR.md`,
 `CHANGELOG.md`, `CHANGELOG/`, `README.md`, `docs/` (the partner documents and their build
-inputs included), `tasks/`, `.github/`, `tools/` (the lints, `gen-checksums.sh`,
+inputs included), `.github/`, `tools/` (the lints, `gen-checksums.sh`,
 `release-scripts.sh` and `tools/tests/` included) and the Node Manager UI's tests and dev
 runner (`ui/tests/`, `ui/dev/`, `ui/test_*.py`) are documentation or maintainer tooling, are
 not updater-tracked, carry no `.sha256` sidecar, and must never be added to the updater

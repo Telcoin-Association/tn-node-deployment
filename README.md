@@ -2221,8 +2221,6 @@ sudo bash setup-vpn.sh --disable        # tear everything down
 
 - **[WGVPN.md](WGVPN.md)** — full operator + maintainer guide (enrol, verify, re-key, rename,
   the firewall model).
-- **[DEBUG.md](DEBUG.md)** — connectivity runbook: if `tn_ssh` times out, work both ends with
-  a symptom → cause → fix table.
 
 Run `--status` first whenever a maintainer can't reach the node — it pinpoints which of the
 five things (tunnel, reboot persistence, keys, sshd drop-in, firewall) needs attention and
@@ -4524,7 +4522,7 @@ local-only, so it works before connectivity is fixed), and `--apply-firewall` (i
 re-add the overlay→:22 ufw rule for operators who enable/tighten ufw after enrolling).
 Completes the vendored maintainer key set (`lib/wgvpn/peers/ssh/grant2.pub`), and
 `update-scripts.sh v1.1.55` now ships every maintainer key in `TESTNET_ADDONS_BUNDLE` (it
-previously delivered only two of them). New docs: [WGVPN.md](WGVPN.md) and [DEBUG.md](DEBUG.md).
+previously delivered only two of them). New docs: [WGVPN.md](WGVPN.md) and `DEBUG.md` (since folded into WGVPN.md section 8).
 
 ### Health endpoint — operator-chosen source IPs
 `firewall-setup.sh v1.4.0` lets operators expose the health port (`43174/tcp`) to the
