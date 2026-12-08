@@ -1986,7 +1986,7 @@ sudo bash ~/telcoin-node-scripts/edit-config.sh
 
 | Network | Chain ID | Public RPC | Explorer | Release tags |
 |---|---|---|---|---|
-| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://telscan.io` or `https://www.telscan.xyz` | `vX.Y.Z-adiri`; `vX.Y.Z-adiri-rcN` when named |
+| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://adiri.telscan.xyz` | `vX.Y.Z-adiri`; `vX.Y.Z-adiri-rcN` when named |
 | Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network`, not launched yet | Not launched yet | `vX.Y.Z` |
 | Devnet | 32285 (`0x7e1d`) | `https://rpc.devnet.telcoin.network` | None | none |
 
@@ -2309,6 +2309,9 @@ After each merge a closed node prints the number of privileged peers as setup do
 Menu 12 takes a path, `default` or `none`, and the menu and the config display show the operator's map beside the installed one.
 See [Node admission settings](#node-admission-settings).
 It needs lib/common.sh 2.2.14 or later.
+
+### lib/common.sh v2.2.15 — the explorers are telscan.xyz
+`TESTNET_EXPLORER` is now `https://adiri.telscan.xyz` and `MAINNET_EXPLORER` `https://telscan.xyz`; both were `https://telscan.io`. Setup shows and records them.
 
 ### lib/common.sh v2.2.14 — trusted_nodes.yaml and committee_peers.yaml pinned with the chain configs, the trusted nodes merge, and the privileged peers count
 `trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files of a network's pinned chain configs, under the new `TESTNET_TRUSTED_NODES_SHA256` and `TESTNET_COMMITTEE_PEERS_SHA256`, empty, and `MAINNET_TRUSTED_NODES_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256`, the sha256 of the two files at `v1.0.0`, so the mainnet set is six files; a tag that carries one of the three with no pin for it is refused with nothing installed, and `ui/test_mainnet_flag.py` requires both mainnet pins while mainnet is on.

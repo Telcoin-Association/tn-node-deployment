@@ -6,7 +6,7 @@ Telcoin Network is an EVM-compatible layer 1 blockchain.
 Its validators are GSMA-member mobile network operators, and the Telcoin Association governs the network.
 Consensus follows the Narwhal and Bullshark protocols, and the execution layer is reth, so every node serves Ethereum-style JSON-RPC.
 The public testnet is Adiri, chain ID 2017.
-The setup script lists mainnet as coming soon.
+The setup script offers both the Adiri testnet and mainnet.
 [Networks and endpoints](#networks-and-endpoints) lists the chain IDs, public RPCs and explorers.
 
 Anyone can run a node.
@@ -222,28 +222,21 @@ If you filter outbound traffic, allow HTTPS to the monitor's host.
 
 | Network | Chain ID | Public RPC | Explorer |
 |---|---|---|---|
-| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://telscan.io` or `https://www.telscan.xyz` |
-| Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network` is planned and set at launch | Not launched yet |
+| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://adiri.telscan.xyz` |
+| Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network` is planned and set at launch | `https://telscan.xyz` |
 | Devnet | 32285 (`0x7e1d`) | `https://rpc.devnet.telcoin.network` | None |
 
-Mainnet has not launched, and two of its settings are still open in the scripts:
+Mainnet is enabled in the scripts from `scripts-v2.3.0`, which pins the mainnet values of telcoin-network `v1.0.0`, the first mainnet release: the SHA-256 of the mainnet `genesis.yaml`, `committee.yaml`, `parameters.yaml` and `bootstrap_servers.yaml`, read from that tag and never from the default branch.
+The mainnet public RPC is still set at launch.
+The mainnet image package is `ghcr.io/telcoin-association/tn-mainnet`; testnet's is `ghcr.io/telcoin-association/tn-testnet`.
 
-- the SHA-256 pins of the mainnet `genesis.yaml`, `committee.yaml` and `parameters.yaml`;
-- the public RPC, which is set at launch.
+Setup offers mainnet in all three places:
 
-Until a scripts release fills them in, a mainnet install stops: the chain-config check refuses files it has no pin for, and without the pins no mainnet release can be verified, so a Docker install is refused before anything on the server changes.
-The mainnet image package is set: `ghcr.io/telcoin-association/tn-mainnet`; testnet's is `ghcr.io/telcoin-association/tn-testnet`.
-The interactive network menu marks mainnet as coming soon.
+- The setup menu's `2) Mainnet` sets up a mainnet node.
+- `setup-node.sh --json --network mainnet` runs.
+- The Node Manager UI offers a mainnet setup.
 
-Mainnet cannot be selected in this scripts release.
-One switch in the scripts' shared library, `TN_MAINNET_ENABLED` in `lib/common.sh`, stays 0 until launch, and while it is 0 every way to a mainnet install refuses before anything on the server changes:
-
-- The setup menu's `2) Mainnet` prints `Mainnet has not launched yet.` and returns you to the menu.
-- `setup-node.sh --json --network mainnet` stops with `Mainnet is not enabled in this script release (lib/common.sh TN_MAINNET_ENABLED); nothing on this host was changed.`
-- The Node Manager UI keeps its Mainnet card disabled, and its helper refuses a mainnet setup.
-
-The scripts release that launches mainnet sets the switch to 1, together with the chain-config pins and the oldest mainnet node release the scripts accept; `update-scripts.sh` brings it (see [Keep the scripts current](#keep-the-scripts-current)).
-Setting the switch by hand gains nothing: without the pins, the chain-config check still refuses a mainnet install.
+An older scripts release (`scripts-v2.2.0` and before) keeps mainnet switched off and refuses it with `Mainnet is not enabled in this script release`; run `update-scripts.sh` to take the current release (see [Keep the scripts current](#keep-the-scripts-current)).
 
 The public RPCs sit behind a load balancer and answer JSON-RPC over HTTPS only; a WebSocket upgrade gets HTTP 405.
 For `wss://`, use a node that serves public RPC (see [Public RPC (https and wss)](#public-rpc-https-and-wss)).
@@ -304,7 +297,7 @@ Yes/no prompts default to No.
 
 1. Welcome. Answer `y` to `Ready to begin node setup?`.
 2. Preflight ("Step 1 of 8"). Setup checks that it runs as root, detects the distribution, stops package updates from restarting the node or rebooting the host, and runs the CVE-2026-31431 gate. It lists your mounted filesystems and physical disks, then asks `Data directory [/var/lib/telcoin]`. Enter a path on your data drive if you have one. It then runs a port check (in-use ports only warn) and installs `curl` and `git` if missing.
-3. Network. Choose `1) Adiri Testnet`. `2) Mainnet` is marked coming soon and returns you to the menu. Devnet is not offered interactively. Setup then runs an internet check, the hardware check against the network's table (see [Hardware per role](#hardware-per-role)), and a check of the systemd version against the network's floor (see [Operating system](#operating-system)).
+3. Network. Choose `1) Adiri Testnet`. `2) Mainnet` sets up a mainnet node (see [Networks and endpoints](#networks-and-endpoints)). Devnet is not offered interactively. Setup then runs an internet check, the hardware check against the network's table (see [Hardware per role](#hardware-per-role)), and a check of the systemd version against the network's floor (see [Operating system](#operating-system)).
 4. Testnet add-ons (testnet only). Each is off by default: the health-monitor endpoint on TCP 43174, log shipping, metrics shipping, a region label if you turned either shipping option on, and VPN admin SSH. Read the [testnet add-ons guide](https://github.com/Telcoin-Association/tn-node-deployment/blob/main/docs/testnet-addons.md) before you opt in. On every network, setup then asks `Set up private alerts once the node is running?` (see [Private alerts](#private-alerts)); a yes only records the choice, and the monitor URLs are asked for at step 13.
 5. Install method (see [Install methods](#install-methods)). A source build first asks `Install missing packages now?` if build dependencies are missing (answer y; No exits), then asks for a release tag, defaulting to the newest `-adiri` release; a branch or a commit is refused and asked again. A signed release asks `Release tag to install`. Docker asks for the image as a release tag or a digest, defaulting to the newest release resolved to its digest. "I already have it" first offers a binary it finds (`Use this binary?`) and asks `Full path to telcoin binary:` only if it finds none or you decline. The build, download or pull happens here, so a source build holds this step for 20 to 40 minutes; stay attached to the session.
 6. Passphrase storage. Setup does not ask: it prints how it will keep the BLS passphrase, for example `BLS passphrase: encrypted systemd credential (host+tpm2)` (see [How setup stores the passphrase](#how-setup-stores-the-passphrase)). On mainnet, a server with no usable TPM stops here unless you passed `--allow-no-tpm`.
@@ -1767,7 +1760,7 @@ sudo bash ~/telcoin-node-scripts/setup-node.sh \
 - The inputs are checked before anything runs as root. A flag with no value, an unknown phase, network or install method, a malformed URL, a `--docker-image` that is not `<repository>@sha256:<digest>`, a relative `--binary-path`, and a `--release-tag` that is not a release tag of the network or is older than `v0.13.0-adiri` each stop the run with an `error` event. A keygen run also stops there when `--address`, one of the four multiaddr flags or the passphrase is missing, or when a source or release install has no `--release-tag`.
 - Finalize stops when a flag differs from what keygen recorded (install method, data directory or binary path); give the keygen value or leave the flag out.
 - On a Docker install, finalize checks the image keygen recorded again (the network's package, by digest, built for the network) before it writes or starts anything. `--release-tag <tag>` at finalize, or on testnet also `--docker-image <repository>@sha256:<digest>`, replaces that image (on mainnet give the release tag): finalize checks and pulls the new one the way keygen does, and records it in `.node-meta` only when every check passes.
-- `--network` takes `testnet` (or `adiri`), `mainnet` or `devnet`. `--network mainnet` stops with `Mainnet is not enabled in this script release ...` until the scripts release that launches mainnet (see [Networks and endpoints](#networks-and-endpoints)).
+- `--network` takes `testnet` (or `adiri`), `mainnet` or `devnet`. On `scripts-v2.2.0` and before, `--network mainnet` stops with `Mainnet is not enabled in this script release ...`; run `update-scripts.sh` (see [Networks and endpoints](#networks-and-endpoints)).
 - `--install-method` takes `source` or `release`, each with `--release-tag <tag>` (`--build-ref` is the older name), `docker` or `existing`. For Docker, `--release-tag` picks that release's image by digest and `--docker-image` takes a digest; give one or the other, not both. With neither, keygen picks the newest release image and records its digest.
 - For `existing`, `--binary-path <path>` (absolute) names the binary and, in `--json` mode, implies `existing`. Without it, keygen searches PATH, `/usr/local/bin`, `/opt` and `/home`, and stops when it finds none.
 - Node flags: `--bootstrap-peers <file>`, `--enable-state-export` and `--state-export-keep <n>` (see [Optional node flags](#optional-node-flags)).
@@ -1843,8 +1836,8 @@ The tables below group the common symptoms by area.
 | `No usable TPM2 on this host: on mainnet pass --allow-no-tpm ...` | A mainnet server with no TPM the credential can use. | Give the server a TPM or vTPM, or accept the host key alone with `--allow-no-tpm` (see [How setup stores the passphrase](#how-setup-stores-the-passphrase)). |
 | `<tag> is not a testnet release tag ...` | A branch, a commit, `latest` or a mistyped tag. | Give a release tag such as `v0.16.0-adiri`. |
 | `No release signing key in <dir> (*.asc) ...`, or `Release <tag> did not verify (see above); nothing was installed.` | The scripts carry no key for the release (one added or renewed after your scripts release), or the release's `SHA256SUMS` signature or a hash did not check out. | Run `update-scripts.sh` for the current keys and try again; if it stops with `The release manifest is not signed by a Telcoin release key ...`, see [Scripts and updates](#scripts-and-updates). If it still fails, email devs@telcoin.org with the output and do not install that release. |
-| `mainnet has no pinned sha256 for genesis.yaml yet ...` | Mainnet has not launched, so the scripts have no pins for its chain configs. | Install on testnet (see [Networks and endpoints](#networks-and-endpoints)). |
-| `Mainnet is not enabled in this script release (lib/common.sh TN_MAINNET_ENABLED); nothing on this host was changed.` | Mainnet has not launched, and this scripts release does not offer it. | Install on testnet, and take the release that launches mainnet with `update-scripts.sh` when it comes (see [Networks and endpoints](#networks-and-endpoints)). |
+| `mainnet has no pinned sha256 for genesis.yaml yet ...` | An older scripts release (`scripts-v2.2.0` and before), which pins no mainnet chain configs. | Run `update-scripts.sh` for the current release (see [Networks and endpoints](#networks-and-endpoints)); until then install on testnet. |
+| `Mainnet is not enabled in this script release (lib/common.sh TN_MAINNET_ENABLED); nothing on this host was changed.` | An older scripts release (`scripts-v2.2.0` and before), which does not offer mainnet. | Run `update-scripts.sh` for the current release (see [Networks and endpoints](#networks-and-endpoints)). |
 | `The host baseline was not made (see above); the node runs without it. ...` | A step of `--host-baseline` failed: no apt, the unit still holds the passphrase, or a package, write or AIDE step failed. The lines above it say which. | Fix that cause, then run `sudo bash ~/telcoin-node-scripts/setup-node.sh --host-baseline` (see [Host baseline (optional)](#host-baseline-optional)). |
 | `CVE-2026-31431 (Copy Fail) -- setup cannot continue` | The `algif_aead` module is not blocked, or is still loaded. | Apply the mitigation from <https://copy.fail>, unload the module or reboot, then re-run setup. |
 | `Port <port>/<proto> (...) is already in use.` | Another process holds the port. | Find it with `sudo ss -lunp` (UDP) or `sudo ss -ltnp` (TCP), then stop it or choose another port. |

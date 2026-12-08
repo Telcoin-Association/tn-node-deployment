@@ -5,7 +5,7 @@
 ## Status
 
 > [!WARNING]
-> Mainnet has not launched: the scripts refuse it until `update-scripts.sh` brings the scripts release that launches it.
+> The scripts offer mainnet from `scripts-v2.3.0`; older releases refuse it until `update-scripts.sh`.
 
 ## Hardware per role
 
@@ -35,7 +35,7 @@
 |---|---|
 | Chain ID | 731 (`0x2db`) |
 | Public RPC | `https://rpc.telcoin.network` is planned and set at launch; today it serves the testnet |
-| Explorer | Not launched yet |
+| Explorer | `https://telscan.xyz` |
 | Epochs | Six hours |
 
 ## Operating system and host

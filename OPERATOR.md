@@ -224,8 +224,8 @@ Open them in every layer that filters traffic: `ufw` on the host (section 2.6), 
 
 | Network | Chain ID | Public RPC | Explorer |
 |---|---|---|---|
-| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://telscan.io` or `https://www.telscan.xyz` |
-| Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network` is reserved; the endpoint is confirmed at launch | Not launched yet |
+| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://adiri.telscan.xyz` |
+| Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network` is reserved; the endpoint is confirmed at launch | `https://telscan.xyz` |
 | Devnet | 32285 (`0x7e1d`) | `https://rpc.devnet.telcoin.network` | None |
 
 The public RPCs sit behind a load balancer and answer JSON-RPC over HTTPS only; a WebSocket upgrade gets HTTP 405.
@@ -863,7 +863,9 @@ Read the lines above the verdict: while the syncs fail the allowlist keeps its l
 
 On AWS, a CloudFormation stack in your own account builds a ready node host: the network, the instance, the data volume, the host preparation and the scripts.
 It does not run setup: you run it from a Session Manager shell, so the BLS passphrase never enters AWS.
-The stack is for the Adiri testnet; setup's network menu picks the network as on any host, and mainnet stays off (section 1.5).
+The stack is for the Adiri testnet only.
+It builds a host without a TPM the node credential can use, so do not use it for a mainnet node: mainnet operators use a TPM-capable host (section 1.2, and `--allow-no-tpm` only where the host has none; section 2.8) (setup is in section 2).
+The quick-create link and the template offer no network choice, and `setup-node.sh` on the stack's host would offer mainnet like any other host, so do not choose it there.
 The template is [aws/node.yaml](aws/node.yaml).
 
 **Launch.**

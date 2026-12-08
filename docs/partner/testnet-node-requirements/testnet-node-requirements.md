@@ -30,7 +30,7 @@
 | Chain | EVM-compatible layer 1; Narwhal and Bullshark consensus; reth execution, so Ethereum-style JSON-RPC |
 | Chain ID | 2017 (`0x7e1`) |
 | Public RPC | `https://rpc.adiri.tel` (no WebSocket) |
-| Explorer | `https://telscan.io` |
+| Explorer | `https://adiri.telscan.xyz` |
 | Status page | `https://status.adiri.telcoin.network/` |
 | Epochs | Six hours |
 

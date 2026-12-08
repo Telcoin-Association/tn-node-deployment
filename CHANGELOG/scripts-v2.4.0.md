@@ -30,6 +30,9 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
 
 ## What changed
 
+### lib/common.sh 2.2.15
+The explorers are `https://adiri.telscan.xyz` (testnet) and `https://telscan.xyz` (mainnet); both were `https://telscan.io`.
+
 ### setup-backup 1.0.1, lib/backup 1.0.1 and lib/tn-key-backup 1.1.0
 
 - `setup-backup.sh enable --role validator|observer|gateway --node-name NAME --destination REMOTE --recipients-file FILE`
