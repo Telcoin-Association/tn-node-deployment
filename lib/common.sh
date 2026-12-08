@@ -19,7 +19,7 @@ source "${BASH_SOURCE[0]%/*}/fallback.sh"
 readonly TESTNET_CHAIN_ID="2017"
 readonly TESTNET_CHAIN_NAME="adiri"  # network-gated: testnet constant, selected by NETWORK
 readonly TESTNET_RPC_URL="https://rpc.adiri.tel"  # network-gated: testnet constant, selected by NETWORK
-readonly TESTNET_EXPLORER="https://adiri.telscan.xyz"
+readonly TESTNET_EXPLORER="https://adiri.telscan.xyz"  # network-gated: testnet constant, selected by NETWORK
 
 # Mainnet has not launched. The chain id matches chain-configs/mainnet/genesis.yaml
 # on telcoin-network main and MAINNET_CHAIN_ID in crates/types/src/genesis.rs
