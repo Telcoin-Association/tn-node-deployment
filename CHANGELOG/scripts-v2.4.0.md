@@ -361,3 +361,7 @@ https path through a `curl` stand-in. Every case leaves the real `lib/common.sh`
   as `/dev/zero` makes setup run without end, since the pin and size checks read the whole file
   (CPU only; nothing is written). The older checks of the other chain configs read their files
   the same way.
+
+It also holds a fix. A mainnet host with a TPM2 whose libtss2 libraries are missing gets them
+installed (or a refusal that names them) instead of a refusal that offers only `--allow-no-tpm`
+(#102).

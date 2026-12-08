@@ -2242,6 +2242,10 @@ prints the exact fix command.
 > ([CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md)).
 > `scripts-v2.3.0` ends at `lib/common.sh v2.2.12` below.
 
+### lib/common.sh v2.2.15, setup-node.sh v2.1.10, edit-config.sh v2.2.6 -- missing libtss2 libraries are installed, and named when they cannot be (#102)
+When `systemd-creds has-tpm2` reports a TPM2 whose only gap is the three libtss2 libraries (`libtss2-esys-3.0.2-0t64`, `libtss2-rc0t64`, `libtss2-mu-4.0.1-0t64`), `tn_credential_key` installs them with `apt-get` (no recommended packages, waiting for the apt and dpkg locks, one retry after `apt-get update`) and asks again, so a mainnet keygen, `edit-config.sh --reseal`, the passphrase change and the credential migrations get `host+tpm2` with no flag.
+When it cannot install them (not root, no `apt-get`, a failed install, `TN_TPM_LIBS_INSTALL=0`), the refusal names the three packages and the `apt-get` command, and says `--allow-no-tpm` is only for a host with no TPM2. `--allow-no-tpm` stays as the last resort. The host audit reports the missing libraries as a warning.
+
 ### opentofu/ -- a validator and its worker gateway on AWS, Google Cloud or Azure (new)
 `opentofu/` holds root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network ([opentofu/README.md](opentofu/README.md), [OPERATOR.md section 2.13](OPERATOR.md#213-deploy-with-opentofu)).
 The tool is OpenTofu (`tofu`), and a Terragrunt layer in `opentofu/terragrunt/` generates the client-side state encryption.

@@ -33,7 +33,13 @@ printf '%s\n' "$*" >> "$REC/creds.argv"
 cmd="$1"
 shift
 case "$cmd" in
-    has-tpm2) exit "${STUB_TPM:-1}" ;;
+    has-tpm2)
+        [ ! -e "$REC/libs-installed" ] || exit 0
+        if [ -n "${STUB_TPM_LIBS:-}" ]; then
+            printf '+firmware\n+driver\n+system\n+subsystem\n-libraries\n'
+            exit 16
+        fi
+        exit "${STUB_TPM:-1}" ;;
     encrypt)
         [ -z "${STUB_ENC_FAIL:-}" ] || exit 1
         tr 'A-Za-z' 'N-ZA-Mn-za-m' | sed 's/^/CRED:/'
@@ -49,6 +55,20 @@ case "$cmd" in
 esac
 exit 0
 SH
+# apt-get and id shims: the install of the libtss2 packages, run "as root".
+cat > "$T/bin/apt-get" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$REC/apt.argv"
+[ -z "${STUB_APT_FAIL:-}" ] || exit 100
+case "$*" in *install*) : > "$REC/libs-installed" ;; esac
+exit 0
+SH
+cat > "$T/bin/id" <<'SH'
+#!/bin/sh
+[ "$1" = -u ] && { echo "${STUB_UID:-0}"; exit 0; }
+exec /usr/bin/id "$@"
+SH
+chmod +x "$T/bin/apt-get" "$T/bin/id"
 cat > "$T/bin/systemctl" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$REC/systemctl.argv"
@@ -158,6 +178,30 @@ check_rc "key: mainnet without TPM refused" 1 "$rc"
 rc=0; STUB_TPM=1 tn_credential_key "" >/dev/null 2>&1 || rc=$?
 check_rc "key: unknown network without TPM refused" 1 "$rc"
 check "key: mainnet without TPM, --allow-no-tpm" "host" "$(STUB_TPM=1 TN_ALLOW_NO_TPM=1 tn_credential_key mainnet 2>/dev/null)"
+
+# Missing libtss2 libraries (#102): installed before the probe, named when they cannot be.
+rm -f "$REC/libs-installed" "$REC/apt.argv"
+out="$(STUB_TPM_LIBS=1 tn_credential_key mainnet 2>/dev/null)"; rc=$?
+check "libs: missing libraries are installed, key is host+tpm2" "host+tpm2" "$out"
+check_has "libs: apt-get installs the three packages" "yes" "$(grep -q 'libtss2-esys-3.0.2-0t64 libtss2-rc0t64 libtss2-mu-4.0.1-0t64' "$REC/apt.argv" && grep -q -- '--no-install-recommends' "$REC/apt.argv" && grep -q 'DPkg::Lock::Timeout' "$REC/apt.argv" && echo yes)"
+rm -f "$REC/libs-installed"; rc=0
+STUB_TPM_LIBS=1 STUB_APT_FAIL=1 tn_credential_key mainnet >/dev/null 2>&1 || rc=$?
+check_rc "libs: install fails, mainnet refused" 1 "$rc"
+rm -f "$REC/libs-installed"
+out="$(STUB_TPM_LIBS=1 STUB_APT_FAIL=1 tn_credential_key mainnet 2>&1 >/dev/null)"
+check_has "libs: refusal names the packages" "yes" "$(grep -q 'libtss2-esys-3.0.2-0t64 libtss2-rc0t64 libtss2-mu-4.0.1-0t64' <<< "$out" && echo yes)"
+check_has "libs: refusal says --allow-no-tpm is for no TPM" "yes" "$(grep -q 'only for a host with no TPM2' <<< "$out" && echo yes)"
+rm -f "$REC/libs-installed"
+check "libs: install fails, --allow-no-tpm is the last resort" "host" "$(STUB_TPM_LIBS=1 STUB_APT_FAIL=1 TN_ALLOW_NO_TPM=1 tn_credential_key mainnet 2>/dev/null)"
+rm -f "$REC/libs-installed"
+rc=0; STUB_TPM_LIBS=1 STUB_UID=1000 tn_credential_key mainnet >/dev/null 2>&1 || rc=$?
+check_rc "libs: not root installs nothing, refused" 1 "$rc"
+rm -f "$REC/libs-installed"
+rc=0; STUB_TPM_LIBS=1 TN_TPM_LIBS_INSTALL=0 tn_credential_key mainnet >/dev/null 2>&1 || rc=$?
+check_rc "libs: TN_TPM_LIBS_INSTALL=0 installs nothing" 1 "$rc"
+rm -f "$REC/apt.argv"
+STUB_TPM=1 tn_credential_key mainnet >/dev/null 2>&1 || true
+check "libs: no TPM at all runs no apt-get" "no" "$([ -e "$REC/apt.argv" ] && echo yes || echo no)"
 
 # ---- tn_store_credential ----------------------------------------------------------------
 PASS='st0re-Pa$$ @c|d'
