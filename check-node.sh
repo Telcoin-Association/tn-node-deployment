@@ -40,7 +40,7 @@ source "${SCRIPT_DIR}/lib/common.sh"
 # else should abort the run.
 set +e
 
-readonly SCRIPT_VERSION="2.4.0"
+readonly SCRIPT_VERSION="2.4.1"
 readonly STALE_THRESHOLD_SECONDS=60
 # WorkerConfigs system contract: numWorkers() is the number of workers every
 # committee member must run.
@@ -2980,7 +2980,7 @@ _cn_src_join() {
 check_p2p_committee() {
     local dir meta mode rc=0 fix bin_ok=1 tables="" loaded=unknown st="" cfg=""
     local result reason since base dur line now age out crc res w verdict mtotal xtotal
-    local ushow ures ustat why unit left
+    local ushow ures ustat why unit left kept
     local miss="" mism="" nmiss=0 nmism=0 named_miss=0 named_mism=0 tok="" l v have want drift=""
     local reason_re=' reason=([A-Za-z0-9._:-]+) '
     local -a words=()
@@ -3111,6 +3111,19 @@ check_p2p_committee() {
                 fi
             fi ;;
     esac
+
+    # A floor the last capture kept (firewall-setup.sh writes floor-notes): addresses
+    # that none of the floor's source files names now stay allowed until the operator
+    # drops them, so a validator or hub that left is said every time, not only by the
+    # resync that kept it.
+    if [[ -f "${dir}/floor-notes" && ! -L "${dir}/floor-notes" ]]; then
+        kept="$(_cn_allow_kv KEPT "$(cat -- "${dir}/floor-notes" 2>/dev/null)" config)" || kept=""
+        [[ "$kept" =~ ^[A-Za-z0-9._:,-]*$ ]] || kept=""
+        if [[ -n "$kept" ]]; then
+            print_warn "P2P committee allowlist: the floor keeps ${kept//,/ }, which none of its source files (bootstrap-peers.yaml, the genesis committee.yaml, trusted-nodes.yaml) names now, so they stay allowed."
+            print_info "  If they left on purpose: sudo bash ${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync --accept-floor-shrink  (after removing them from the peers and trusted nodes maps); if a data dir is not mounted, mount it and run: ${fix}"
+        fi
+    fi
 
     # The sync unit's last run, as systemd saw it. A timer run can fail without
     # a status to show for it (in the unit's sandbox before the tool starts, on

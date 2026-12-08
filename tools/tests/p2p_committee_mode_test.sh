@@ -348,6 +348,7 @@ After=network-online.target telcoin.service telcoin-p2p-allow.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/libexec/telcoin/tn-p2p-allow-sync sync
+ExecStartPost=-/usr/bin/sed -n 's/^KEPT=/P2P floor keeps addresses that no source file names now: /p' /var/lib/telcoin-p2p-allow/floor-notes
 SuccessExitStatus=3 4
 UnsetEnvironment=TN_BLS_PASSPHRASE
 UMask=0077
@@ -515,6 +516,16 @@ TN_P2P_STUB_OUT_STATUS="$(printf 'RESULT=applied\nEPOCH=42\nALLOWED_V4=10\nALLOW
 check_in "report: loaded" "table inet tn_p2p_allow holds 10 IPv4 and 2 IPv6 sources (7 keys, 1 floor), epoch 42" "$OUT"
 check_in "report: counters" "5 packets accepted from listed sources, 9 dropped" "$OUT"
 check_in "report: age" "last good one 31s ago" "$OUT"
+printf '# floor 1\n192.0.2.50\n198.18.0.77\n' > "$D/floor"
+printf 'KEPT=198.18.0.77,192.0.2.1\n' > "$D/floor-notes"
+TN_P2P_STUB_OUT_STATUS="$(printf 'LOADED=true\nFLOOR=2')" run fw_committee_report
+check_in "report: the floor's addresses" "allowlist floor: 192.0.2.50 198.18.0.77 (" "$OUT"
+check_in "report: a kept floor warns with the address, why and the flag" "floor keeps 198.18.0.77 192.0.2.1, which none of its source files names now" "$OUT"
+check_in "report: a kept floor names the flag" "--p2p-committee sync --accept-floor-shrink" "$OUT"
+rm -f "$D/floor-notes"
+TN_P2P_STUB_OUT_STATUS="$(printf 'LOADED=true\nFLOOR=2')" run fw_committee_report
+check_lacks "report: no note, no kept-floor warning" "floor keeps" "$OUT"
+rm -f "$D/floor"
 TN_P2P_STUB_OUT_STATUS="$(printf 'LOADED=false\nSTALE=true\nSTALE_SINCE=1700000000\nSTALE_REASON=rpc-method-missing')" run fw_committee_report
 check_in "report: not loaded is an error" "is not loaded, so P2P is open to every source" "$OUT"
 check_in "report: rpc-method-missing at once" "P2P committee allowlist: this node release lacks tn_admissionSnapshot, or tn is not in its --http.api; update the node or add tn to --http.api; the last-good set stays loaded" "$OUT"
@@ -2025,7 +2036,7 @@ check_lacks "from the checkout (a record names another): the record not used" "$
 # of the unfinished off, which a search for "bash ${...}/" cannot see, is fed
 # FW_CMD_DIR
 check "commands: none built from SCRIPT_DIR" "0" "$(grep -cF 'bash ${SCRIPT_DIR}/' "$T/fw/firewall-setup.sh")"
-check "commands: FW_CMD_DIR used 40 times" "40" \
+check "commands: FW_CMD_DIR used 41 times" "41" \
     "$(awk -v s='${FW_CMD_DIR}/' '{ while ((i = index($0, s)) > 0) { n++; $0 = substr($0, i + length(s)) } } END { print n + 0 }' "$T/fw/firewall-setup.sh")"
 check_in "commands: the unfinished off's printf is fed FW_CMD_DIR" "finish it with: sudo bash %s/firewall-setup.sh --p2p-committee off' \"\$left\" \"\$FW_CMD_DIR\"" \
     "$(grep -F 'finish it with: sudo bash %s/' "$T/fw/firewall-setup.sh")"

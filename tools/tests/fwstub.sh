@@ -96,7 +96,9 @@
 # $TN_ROOT_PREFIX/var/lib/telcoin-p2p-allow), and exits 2 when that directory is
 # missing, as the tool does. A capture-floor that exits 0 writes
 # $TN_P2P_STUB_FLOOR, when set, as the floor file of --state-dir the same way,
-# or $TN_P2P_STUB_FLOOR_OLD when the file named is old-trusted-nodes.yaml.
+# or $TN_P2P_STUB_FLOOR_OLD when the file named is old-trusted-nodes.yaml; with
+# TN_P2P_STUB_FLOOR_FROM_FILES=1 it writes every /ip4 and /ip6 address of the files
+# named instead, one each, sorted.
 # Not updater-tracked. bash 3.2 safe.
 # =============================================================================
 
@@ -775,7 +777,18 @@ if [ "$key" = SYNC ] && [ -n "${TN_P2P_STUB_STATUS+x}" ] && [ "$rc" != 1 ] && [ 
     fi
     printf '%s\n' "$TN_P2P_STUB_STATUS" > "$state/status"
 fi
-if [ "$key" = CAPTURE_FLOOR ] && [ -n "${TN_P2P_STUB_FLOOR+x}" ] && [ "$rc" = 0 ]; then
+if [ "$key" = CAPTURE_FLOOR ] && [ "${TN_P2P_STUB_FLOOR_FROM_FILES:-}" = 1 ] && [ "$rc" = 0 ]; then
+    # as the tool does: every /ip4 and /ip6 address of the files named, sorted, once each
+    if [ ! -d "$state" ]; then
+        echo "tn-p2p-allow-sync stub: state directory $state is missing" >&2
+        exit 2
+    fi
+    { printf '# floor 1\n'
+      for a in "$@"; do
+          [ -f "$a" ] && grep -o '/ip[46]/[^/]*' "$a" | sed 's#^/ip[46]/##'
+      done | sort -u
+    } > "$state/floor"
+elif [ "$key" = CAPTURE_FLOOR ] && [ -n "${TN_P2P_STUB_FLOOR+x}" ] && [ "$rc" = 0 ]; then
     if [ ! -d "$state" ]; then
         echo "tn-p2p-allow-sync stub: state directory $state is missing" >&2
         exit 2

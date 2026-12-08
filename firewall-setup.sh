@@ -28,7 +28,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/common.sh"
 
-readonly SCRIPT_VERSION="2.4.1"
+readonly SCRIPT_VERSION="2.4.2"
 readonly SSH_CONFIG="${TN_ROOT_PREFIX:-}/etc/ssh/sshd_config"
 
 # Ports required for a fully working Telcoin node deployment.
@@ -169,6 +169,10 @@ FW_FLOOR_DROP_FROM=""
 # Set by fw_allow_capture_floor keep when it kept the saved floor because a new
 # capture would drop addresses: those addresses, space-separated; else empty.
 FW_FLOOR_KEPT=""
+# Scratch copies of the floor's source files without the genesis validators that left
+# (fw_floor_departed_srcs): their directory and paths.
+FW_DEP_DIR=""
+FW_DEP_SRCS=()
 # Filled by fw_preflight: the validated sshd ports and SSH sources, and (lazily,
 # fw_load_p2p_srcs) the P2P sources. An empty source array means "anywhere".
 FW_SSH_PORTS=()
@@ -1436,7 +1440,7 @@ P2P_ALLOW_FROM=${list}"
 # file or the data dir cannot be resolved; else the tool's exit code (the floor
 # it had stays); the reason is on stderr.
 fw_allow_capture_floor() {
-    local keep="${1:-}" cfg dd src list="" lost rc=0 committee=false old="" dropped="" a
+    local keep="${1:-}" cfg dd src list="" lost rc=0 committee=false old="" dropped="" a dep="" depdone=false
     local -a srcs=()
     FW_FLOOR_KEPT=""
     cfg="$(tn_resolve_config_dir)"
@@ -1463,13 +1467,30 @@ fw_allow_capture_floor() {
         if [[ -n "$lost" ]]; then
             FW_FLOOR_KEPT="$lost"
             print_warn "The P2P committee allowlist floor was not captured again, so it keeps ${lost}: none of the files it is taken from (${list}) holds them now. The sync goes on with the floor it had, so they stay allowed, and an address added to those files is not on the floor until it is captured again. Check those files first (a data dir on a disk that is not mounted loses the genesis committee.yaml). If the addresses were taken out on purpose, a hub removed from trusted-nodes.yaml say, drop them from the floor with: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync --accept-floor-shrink" >&2
+            fw_floor_notes_sync
             return 0
         fi
     fi
-    if [[ "$keep" == "keep" && -n "$FW_FLOOR_DROP_FROM" && "$FW_FLOOR_SHRINK" != "true" && -f "${FW_ALLOW_DIR}/floor" ]]; then
+    if [[ "$keep" == "keep" && -f "${FW_ALLOW_DIR}/floor" ]]; then
         old="$(grep -v -e '^#' -e '^$' "${FW_ALLOW_DIR}/floor" 2>/dev/null | tr '\n' ' ')" || old=""
     fi
-    fw_allow_run capture-floor "${srcs[@]}" || rc=$?
+    # Genesis validators that left the committee (registry status Exited or retired) are
+    # filtered out of the committee.yaml and peers map the capture reads, so their
+    # addresses leave the floor unless another file, a live validator's entry or a trusted
+    # node, names them. Only when what remains still holds an address.
+    if [[ -f "${dd}/genesis/committee.yaml" && ! -L "${dd}/genesis/committee.yaml" ]]; then
+        dep="$(fw_floor_departed "${dd}/genesis/committee.yaml")"
+        if [[ -n "$dep" ]] && fw_floor_departed_srcs "$dep" "${srcs[@]}"; then
+            if [[ -d "$FW_DEP_DIR" ]] && mkdir -m 700 "${FW_DEP_DIR}/s" 2>/dev/null \
+                && fw_allow_run_in "${FW_DEP_DIR}/s" capture-floor "${FW_DEP_SRCS[@]}" > /dev/null 2>&1 \
+                && grep -q -v -e '^#' -e '^$' "${FW_DEP_DIR}/s/floor" 2>/dev/null; then
+                fw_allow_run capture-floor "${FW_DEP_SRCS[@]}" || rc=$?
+                depdone=true
+            fi
+            rm -rf -- "$FW_DEP_DIR"
+        fi
+    fi
+    [[ "$depdone" == "true" ]] || fw_allow_run capture-floor "${srcs[@]}" || rc=$?
     if [[ $rc -ne 0 ]]; then
         print_error "tn-p2p-allow-sync capture-floor ${list} failed (exit ${rc}); the P2P committee allowlist keeps the floor it had." >&2
         return $rc
@@ -1479,7 +1500,115 @@ fw_allow_capture_floor() {
         for a in $old; do
             grep -q -x -F -e "$a" "${FW_ALLOW_DIR}/floor" 2>/dev/null || dropped="${dropped:+${dropped} }${a}"
         done
-        [[ -z "$dropped" ]] || print_info "Dropped from the P2P committee allowlist floor: ${dropped} (taken out of trusted-nodes.yaml by this edit; no other file names them)."
+        if [[ -n "$dropped" ]]; then
+            if [[ -n "$dep" ]]; then
+                print_info "Dropped from the P2P committee allowlist floor: ${dropped} (genesis validators that left the committee, registry status Exited or retired: ${dep}; no live validator or trusted node names them)."
+            elif [[ -n "$FW_FLOOR_DROP_FROM" ]]; then
+                print_info "Dropped from the P2P committee allowlist floor: ${dropped} (taken out of trusted-nodes.yaml by this edit; no other file names them)."
+            else
+                print_info "Dropped from the P2P committee allowlist floor: ${dropped} (no file names them now; --accept-floor-shrink)."
+            fi
+        fi
+    fi
+    fw_floor_notes_sync
+    return 0
+}
+
+# fw_floor_departed COMMITTEE_FILE -- print, space-separated, the BLS keys of the genesis
+# validators (the authorities of COMMITTEE_FILE) whose ConsensusRegistry record says they
+# left: status 5 (Exited) or 6 (Any, the parked record of a retired validator), read for
+# the validator's execution_address with node_stake_status. A validator in status 1 to 4
+# (a current member), one with no record, one whose status cannot be read (the node is
+# down, the RPC fails) and this node's own validator are never listed, so a read that
+# fails drops nothing. Prints nothing when none left. Never fails.
+fw_floor_departed() {
+    local cf="$1" flat path val k a st rc own dep=""
+    declare -F _tn_node_info_flat >/dev/null 2>&1 && declare -F node_stake_status >/dev/null 2>&1 || return 0
+    flat="$(_tn_node_info_flat "$cf" 2>/dev/null)" || return 0
+    own="$(addon_meta_get VALIDATOR_ADDRESS 2>/dev/null)" || own=""
+    own="$(printf '%s' "$own" | tr 'A-F' 'a-f')"
+    while IFS=$'\t' read -r path val; do
+        case "$path" in
+            authorities.*.execution_address) ;;
+            *) continue ;;
+        esac
+        k="${path#authorities.}"
+        k="${k%.execution_address}"
+        a="${val//\"/}"
+        [[ "$a" =~ ^0x[0-9a-fA-F]{40}$ ]] || continue
+        a="$(printf '%s' "$a" | tr 'A-F' 'a-f')"
+        [[ "$a" != "$own" ]] || continue
+        rc=0
+        st="$(node_stake_status "$a" 2>/dev/null)" || rc=$?
+        [[ $rc -eq 0 ]] || continue
+        case "${st%% *}" in
+            5|6) dep="${dep:+${dep} }${k}" ;;
+        esac
+    done <<< "$flat"
+    printf '%s\n' "$dep"
+    return 0
+}
+
+# fw_floor_filter KEYS IN OUT -- copy the block YAML IN to OUT without the entries
+# keyed by KEYS (space-separated BLS keys): a "<key>:" line with nothing after the
+# colon and every line under it that is indented deeper, at any depth, as in the
+# authorities and bootstrap_servers of committee.yaml and in a peers map. A key in any
+# other form (flow style, quoted, inline value) stays, so its addresses stay on the
+# floor: filtering can only drop less than it should.
+fw_floor_filter() {
+    DEP_KEYS="$1" awk '
+        BEGIN { n = split(ENVIRON["DEP_KEYS"], a, " "); for (i = 1; i <= n; i++) dep[a[i]] = 1; skip = 0 }
+        {
+            line = $0
+            match(line, /^ */)
+            ind = RLENGTH
+            t = substr(line, ind + 1)
+            if (skip) {
+                if (t == "" || ind > skipind) next
+                skip = 0
+            }
+            c = index(t, ":")
+            if (c > 1) {
+                k = substr(t, 1, c - 1)
+                rest = substr(t, c + 1)
+                if ((k in dep) && rest ~ /^[ \t\r]*$/) { skip = 1; skipind = ind; next }
+            }
+            print line
+        }' "$2" > "$3"
+}
+
+# fw_floor_departed_srcs KEYS SRC... -- fill FW_DEP_DIR (a scratch dir under
+# TN_FW_SNAP_PARENT) and FW_DEP_SRCS with copies of SRC... in which the committee.yaml
+# and bootstrap-peers.yaml entries of KEYS are gone (fw_floor_filter) and the other
+# files are as they are. rc 1, with no scratch dir left, when it cannot be made.
+fw_floor_departed_srcs() {
+    local keys="$1" src
+    shift
+    FW_DEP_SRCS=()
+    FW_DEP_DIR="$(mktemp -d "${TN_FW_SNAP_PARENT:-/run}/tn-p2p-floor.XXXXXX")" || { FW_DEP_DIR=""; return 1; }
+    chmod 700 "$FW_DEP_DIR" 2>/dev/null || true
+    for src in "$@"; do
+        case "${src##*/}" in
+            committee.yaml|bootstrap-peers.yaml)
+                fw_floor_filter "$keys" "$src" "${FW_DEP_DIR}/${src##*/}" || { rm -rf -- "$FW_DEP_DIR"; FW_DEP_DIR=""; return 1; } ;;
+            *) cat -- "$src" > "${FW_DEP_DIR}/${src##*/}" || { rm -rf -- "$FW_DEP_DIR"; FW_DEP_DIR=""; return 1; } ;;
+        esac
+        FW_DEP_SRCS+=("${FW_DEP_DIR}/${src##*/}")
+    done
+    return 0
+}
+
+# fw_floor_notes_sync -- record in FW_ALLOW_DIR/floor-notes (root 0644) what the last
+# capture left on the floor for no source file's sake: KEPT=<addresses, comma
+# separated> when it kept the saved floor (FW_FLOOR_KEPT), else the file is removed.
+# The sync unit's ExecStartPost, --p2p-committee status and check-node.sh read it, so
+# a kept floor shows every time and not only in the run that kept it. Never fails.
+fw_floor_notes_sync() {
+    local f="${FW_ALLOW_DIR}/floor-notes"
+    if [[ -n "$FW_FLOOR_KEPT" ]]; then
+        tn_write_root_file "$f" 0644 <<< "KEPT=${FW_FLOOR_KEPT// /,}" 2>/dev/null || true
+    else
+        rm -f -- "$f" 2>/dev/null || true
     fi
     return 0
 }
@@ -1817,6 +1946,7 @@ fw_allow_unit_sync_text() {
         '[Service]' \
         'Type=oneshot' \
         "ExecStart=${TN_P2P_ALLOW_BIN#"${TN_ROOT_PREFIX:-}"} sync" \
+        "ExecStartPost=-/usr/bin/sed -n 's/^KEPT=/P2P floor keeps addresses that no source file names now: /p' ${dir}/floor-notes" \
         'SuccessExitStatus=3 4' \
         'UnsetEnvironment=TN_BLS_PASSPHRASE' \
         'UMask=0077' \
@@ -3168,6 +3298,32 @@ fw_committee_report() {
     return 0
 }
 
+# fw_floor_report -- the floor in the status screen: its addresses (the floor file the
+# tool wrote, bare addresses under a header) and, when the last capture kept the saved
+# floor (FW_ALLOW_DIR/floor-notes, fw_floor_notes_sync), a warning that names the kept
+# addresses, why they are there and the two ways to drop them. Never fails.
+fw_floor_report() {
+    local floor="${FW_ALLOW_DIR}/floor" notes="${FW_ALLOW_DIR}/floor-notes" list="" a kept=""
+    if [[ -f "$floor" && ! -L "$floor" ]]; then
+        while IFS= read -r a; do
+            case "$a" in
+                ''|'#'*) continue ;;
+            esac
+            list="${list:+${list} }${a}"
+        done < "$floor"
+        print_info "P2P committee allowlist floor: ${list:-no address} (bootstrap-peers.yaml, the genesis committee.yaml and trusted-nodes.yaml; a source that stops naming one keeps it until a sync with --accept-floor-shrink)"
+    fi
+    if [[ -f "$notes" && ! -L "$notes" ]]; then
+        kept="$(grep -m1 '^KEPT=' "$notes" 2>/dev/null)" || kept=""
+        kept="${kept#KEPT=}"
+        [[ "$kept" =~ ^[A-Za-z0-9._:,-]*$ ]] || kept=""
+        if [[ -n "$kept" ]]; then
+            print_warn "P2P committee allowlist floor keeps ${kept//,/ }, which none of its source files names now (a validator or hub that left, or a data dir that is not mounted). If they left on purpose, drop them with: sudo bash ${FW_CMD_DIR}/firewall-setup.sh --p2p-committee sync --accept-floor-shrink"
+        fi
+    fi
+    return 0
+}
+
 # fw_committee_mode_report -- the status screen's lines for the P2P committee
 # allowlist: off, an off that did not finish (fw_allow_off_unfinished: one error
 # line naming the rerun of off, never sync), or on with what the tool reports.
@@ -3246,6 +3402,7 @@ fw_committee_mode_report() {
         && why="$(fw_allow_unit_why "$(systemctl show -p Result -p ExecMainStatus "$FW_ALLOW_SYNC_SVC" < /dev/null 2>/dev/null)")"; then
         print_warn "P2P committee allowlist: the last run of ${FW_ALLOW_SYNC_SVC} failed (${why}), so the allowlist keeps its last-good set until a sync succeeds; see journalctl -u ${FW_ALLOW_SYNC_SVC} -n 20, then run: ${fix}"
     fi
+    fw_floor_report
     acc="$(fw_allow_kv COUNTER_ACCEPT_PACKETS "$text")" || acc=""
     drop="$(fw_allow_kv COUNTER_DROP_PACKETS "$text")" || drop=""
     if [[ -n "$acc" || -n "$drop" ]]; then

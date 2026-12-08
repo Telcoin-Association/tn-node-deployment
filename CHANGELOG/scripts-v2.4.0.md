@@ -364,6 +364,7 @@ https path through a `curl` stand-in. Every case leaves the real `lib/common.sh`
 
 It also holds two fixes. A mainnet host with a TPM2 whose libtss2 libraries are missing gets them
 installed (or a refusal that names them) instead of a refusal that offers only `--allow-no-tpm`
-(#102). A validator taken out of `trusted-nodes.yaml` with `edit-config.sh` now leaves the P2P
-committee allowlist floor in the same edit, while any other floor shrink still needs
-`--accept-floor-shrink` (#103).
+(#102). A validator taken out of `trusted-nodes.yaml` with `edit-config.sh`, and a genesis validator whose
+registry status reads Exited or retired, now leave the P2P committee allowlist floor on the next
+resync, and a floor that keeps an address is shown by the sync timer, `--p2p-committee status` and
+`check-node.sh`; any other floor shrink still needs `--accept-floor-shrink` (#103).
