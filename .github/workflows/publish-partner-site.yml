@@ -1,0 +1,96 @@
+name: Publish partner site
+
+# Starts the Publish workflow of Telcoin-Association/tn-partner-site, which serves
+# https://run.telcoin.network, after a merge to main changes docs/partner, and waits until
+# the live site serves the merged tree. Publish reads docs/partner from main of this
+# repository each time it runs, builds the site from it and deploys it; this workflow only
+# starts it, so nothing here chooses what is published.
+# Runs on a push to main that touches docs/partner/**, or by hand on main.
+# The credential is a GitHub App installed on tn-partner-site only, with the single
+# repository permission Actions: Read and write. Its client ID is the variable
+# PARTNER_SITE_APP_CLIENT_ID and its private key the secret PARTNER_SITE_APP_PRIVATE_KEY,
+# both of the GitHub environment partner-site, whose deployments are limited to main.
+# Publish is started with workflow_dispatch, not with a repository_dispatch event: a
+# repository dispatch needs Contents: write, a permission that can also push to
+# tn-partner-site and so change what run.telcoin.network serves. Actions: write manages
+# workflows and their runs (start, cancel, re-run, disable, delete runs and caches) and
+# cannot change a file.
+# tools/check-partner-site.sh --wait then polls https://run.telcoin.network/source.txt
+# until its source_tree equals the docs/partner tree of the commit this run checked out.
+# A red run means the site does not serve the merged documents: read the output of the
+# last step and the Publish run in tn-partner-site, whose gates may have refused the
+# documents. A manual run of this workflow on main publishes again.
+on:
+  push:
+    branches: [main]
+    paths: ['docs/partner/**']
+  workflow_dispatch:
+
+permissions: {}
+
+# A newer docs merge replaces a run still waiting: that run waits for a tree the site will
+# never serve once main has moved on. Cancelling is safe because the dispatch is one API
+# call and the newer run sends its own. The group is per ref, so a manual run on another
+# branch, which does nothing, never cancels a run of main.
+concurrency:
+  group: partner-site-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    name: publish run.telcoin.network
+    # A manual run on another branch does nothing. The real barrier is the environment
+    # partner-site, whose deployment branch rule admits main only, so a job from any
+    # other ref gets neither the client ID nor the private key.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: partner-site
+    # The wait ends on its own: 60 tries 20 s apart, 40 minutes when every fetch takes
+    # its full 20 s. A job cut off by this limit counts as cancelled and would skip the
+    # last step, so the limit stays above that.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A token for tn-partner-site alone, with Actions: write and no other permission.
+      - name: Token for tn-partner-site (Actions write)
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PARTNER_SITE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PARTNER_SITE_APP_PRIVATE_KEY }}
+          owner: Telcoin-Association
+          repositories: tn-partner-site
+          permission-actions: write
+      # One call, which needs exactly Actions: write. No commit is passed: Publish keeps
+      # reading main of this repository, so the token can never choose what is published.
+      - name: Start Publish in tn-partner-site
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: gh api --method POST repos/Telcoin-Association/tn-partner-site/actions/workflows/publish.yml/dispatches -f ref=main
+      # Polls the public source.txt every 20 s, at most 60 times (20 minutes, longer when
+      # fetches stall); no token.
+      - name: Wait until run.telcoin.network serves this docs/partner tree
+        run: bash tools/check-partner-site.sh --wait
+      # Depends on no app token, since a broken credential is one of the failures it
+      # reports. tn-partner-site is public, so this run's own token can list its runs.
+      - name: What to do when the site is not current
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "run.telcoin.network does not serve the docs/partner tree of this commit."
+          echo "Read the Publish runs of tn-partner-site; its gates may have refused the documents:"
+          echo "  https://github.com/Telcoin-Association/tn-partner-site/actions/workflows/publish.yml"
+          echo "Publish again by hand, or run this workflow again on main:"
+          echo "  gh workflow run publish.yml --repo Telcoin-Association/tn-partner-site --ref main"
+          echo "See whether the site serves main:"
+          echo "  git fetch origin && bash tools/check-partner-site.sh --rev origin/main"
+          echo
+          echo "Latest Publish runs of tn-partner-site:"
+          if ! gh run list --repo Telcoin-Association/tn-partner-site --workflow publish.yml --limit 3; then
+            echo "The Publish runs of tn-partner-site could not be read; open the link above."
+          fi

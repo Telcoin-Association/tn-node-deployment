@@ -11,11 +11,16 @@
 # ruleset requires names exactly one job; the hardening lints, the UI tests
 # and the macOS job run the lints and the UI shell tests directly, with no
 # fallback for a missing file; the checksum job checks out the submodule and
-# runs tools/check-release-keys.sh; no required job, and no step of one, carries
-# an if: or a continue-on-error, except the advisory shellcheck run; no run
-# line in them ends a failure with || true, || : or || exit 0; the Pages site
-# gets no .nojekyll. Plain text checks (no YAML parser), so they assume the
-# two-space layout the workflows use. bash 3.2 safe.
+# runs tools/check-release-keys.sh; the partner documents job runs
+# tools/check-partner-docs.sh against the first parent of a pull request's
+# merge commit; no required job, and no
+# step of one, carries an if: or a continue-on-error, except the advisory run
+# of shellcheck; no run line in them ends a failure with || true, || : or
+# || exit 0; the Pages site gets no .nojekyll; the workflow that starts
+# tn-partner-site's Publish runs in the partner-site environment, only on
+# main, with an app token for that one repository and Actions: write alone.
+# Plain text checks (no YAML parser), so they assume the two-space layout the
+# workflows use. bash 3.2 safe.
 # =============================================================================
 
 set -u
@@ -175,6 +180,7 @@ ci.yml|hardening lints
 ci.yml|release manifest
 ci.yml|Node Manager UI tests
 ci.yml|checksum freshness
+ci.yml|partner documents
 integration.yml|Ubuntu 24.04 VM assertions
 EOF
 
@@ -207,9 +213,18 @@ check "fixture-tests-macos stays off pull requests (not a required check)" "yes"
     "$(has "if: github.event_name != 'pull_request'" "$mac_fixture_job")"
 check "shellcheck scopes its files with tools/ci-scope.sh" "yes" \
     "$(has 'bash tools/ci-scope.sh --base "$BASE_SHA" scripts |' "$(job_body "$GH/workflows/ci.yml" shellcheck)")"
-for j in shellcheck fixture-tests fixture-tests-bash32; do
+for j in shellcheck fixture-tests fixture-tests-bash32 partner-docs; do
     check "$j fetches the full history for the base commit" "yes" "$(has 'fetch-depth: 0' "$(job_body "$GH/workflows/ci.yml" "$j")")"
 done
+# Whole lines, so a comment or a longer command cannot stand in for the pinned one.
+docs_job="$(job_body "$GH/workflows/ci.yml" partner-docs)"
+check "partner-docs checks the documents against a base" "1" \
+    "$(count_line '          bash tools/check-partner-docs.sh --base "$base"' "$docs_job")"
+check "partner-docs: on a pull request the base is the merge commit's first parent" \
+    'EVENT_NAME: ${{ github.event_name }}
+if [ "$EVENT_NAME" = pull_request ]; then
+base="$(git rev-parse --verify '"'HEAD^1^{commit}'"')"' \
+    "$(printf '%s\n' "$docs_job" | sed 's/^[[:space:]]*//' | grep -E '^(EVENT_NAME:|if \[ "\$EVENT_NAME"|base="\$\()')"
 check "ci.yml cancels superseded pull request runs only" "yes" \
     "$(has "cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "$(cat "$GH/workflows/ci.yml")")"
 sum_job="$(job_body "$GH/workflows/ci.yml" checksums)"
@@ -232,5 +247,53 @@ check "required jobs: no run line ends a failure with || true, || : or || exit 0
     done)"
 
 check "publish-installer: no .nojekyll" "0" "$(grep -c '\.nojekyll' "$GH/workflows/publish-installer.yml")"
+
+# publish-partner-site.yml holds the one credential that reaches another
+# repository: a GitHub App token that starts tn-partner-site's Publish. The
+# environment's branch rule keeps the key to main, and the token is asked for
+# one repository and one permission, whatever the app itself was granted. The
+# checks compare whole lines and the whole with: block of the token step, so a
+# comment, a longer command, a quoted key or one more input cannot pass.
+
+# token_inputs -- read the lines of a job (job_body) and print the with: block
+# of its app-token step, the ten-space indent removed; a continuation line
+# keeps its extra indent.
+token_inputs() {
+    awk '
+        /uses: actions\/create-github-app-token@/ { tok = 1; next }
+        tok && /^        with:[[:space:]]*$/ { inwith = 1; tok = 0; next }
+        inwith && /^          / { print substr($0, 11); next }
+        { tok = 0; inwith = 0 }
+    '
+}
+
+site_job="$(job_body "$GH/workflows/publish-partner-site.yml" publish)"
+all_code="$(cat "${workflows[@]}" | grep -v '^[[:space:]]*#')"
+check "the app's private key is read by one line of one workflow" "1" \
+    "$(printf '%s\n' "$all_code" | grep -c 'PARTNER_SITE_APP_PRIVATE_KEY')"
+check "one job of one workflow runs in the partner-site environment" "1" \
+    "$(printf '%s\n' "$all_code" | grep -cE '(environment|name):[[:space:]]*partner-site[[:space:]]*$')"
+check "publish-partner-site: the job runs in the partner-site environment" "1" \
+    "$(count_line '    environment: partner-site' "$site_job")"
+check "publish-partner-site: the main guard on the job and the failure note are its only gates" \
+    "publish: job: if: github.ref == 'refs/heads/main'
+publish: step \"What to do when the site is not current\": if: failure()" \
+    "$(printf '%s\n' "$site_job" | job_gates publish)"
+check "publish-partner-site: one app token" "1" \
+    "$(printf '%s\n' "$site_job" | grep -c 'uses: actions/create-github-app-token@')"
+check "publish-partner-site: the token is for tn-partner-site alone, with Actions: write and no other input" \
+    'client-id: ${{ vars.PARTNER_SITE_APP_CLIENT_ID }}
+private-key: ${{ secrets.PARTNER_SITE_APP_PRIVATE_KEY }}
+owner: Telcoin-Association
+repositories: tn-partner-site
+permission-actions: write' \
+    "$(printf '%s\n' "$site_job" | token_inputs)"
+check "publish-partner-site: the token reaches one step" "1" \
+    "$(printf '%s\n' "$site_job" | grep -c 'steps\.app-token\.outputs')"
+check "publish-partner-site: one API call" "1" "$(printf '%s\n' "$site_job" | grep -c 'gh api')"
+check "publish-partner-site: Publish starts on main of tn-partner-site" "1" \
+    "$(count_line '        run: gh api --method POST repos/Telcoin-Association/tn-partner-site/actions/workflows/publish.yml/dispatches -f ref=main' "$site_job")"
+check "publish-partner-site: the run waits for the site" "1" \
+    "$(count_line '        run: bash tools/check-partner-site.sh --wait' "$site_job")"
 
 finish

@@ -341,6 +341,51 @@ jobs:
           fi
           echo "All sidecars are fresh and committed."
 
+  # The partner documents (docs/partner) are published to run.telcoin.network,
+  # whose build refuses a document with a malformed version or date, or a PDF
+  # whose first page prints another version line. This job refuses the same
+  # before the merge, and on a pull request also a document whose Markdown
+  # changed without a higher version and the month of that change as its date.
+  # The rules are in the tool's header. It runs on every event and takes
+  # seconds, so it is not scoped through tools/ci-scope.sh.
+  partner-docs:
+    name: partner documents
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # The full history, so the base commit of a pull request is in the clone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install pdftotext if missing
+        run: |
+          if ! command -v pdftotext >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+      # On a pull request HEAD is GitHub's merge of the base branch's tip and
+      # the pull request's head, so its first parent is the commit the change
+      # is judged against. The base commit the event names can be older than
+      # that parent, and a document main gained in between would then be
+      # judged as part of this change. Every other event passes an empty
+      # base: the tool then checks the form of version and date and the PDF's
+      # version line, and leaves the comparison with a base out.
+      - name: Versions, dates and PDF version lines
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          base=""
+          if [ "$EVENT_NAME" = pull_request ]; then
+            if ! git rev-parse --verify --quiet 'HEAD^2^{commit}' >/dev/null; then
+              echo "::error::HEAD is not the merge commit of a pull request run, so the change has no base."
+              exit 1
+            fi
+            base="$(git rev-parse --verify 'HEAD^1^{commit}')"
+          fi
+          bash tools/check-partner-docs.sh --base "$base"
+
   # The AWS one-click stack (aws/node.yaml) and the cfn-guard rules that pin its security
   # posture (aws/rules/*.guard, with their test cases in aws/rules/tests/). Not a required check.
   cfn-lint:
