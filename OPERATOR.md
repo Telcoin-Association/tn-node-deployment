@@ -224,20 +224,20 @@ Open them in every layer that filters traffic: `ufw` on the host (section 2.6), 
 
 | Network | Chain ID | Public RPC | Explorer |
 |---|---|---|---|
-| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://adiri.telscan.xyz` |
-| Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network` is reserved; the endpoint is confirmed at launch | `https://telscan.xyz` |
+| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://adiri.telscan.io` and `https://adiri.telscan.xyz` |
+| Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network` | `https://telscan.io` and `https://telscan.xyz` |
 | Devnet | 32285 (`0x7e1d`) | `https://rpc.devnet.telcoin.network` | None |
 
 The public RPCs sit behind a load balancer and answer JSON-RPC over HTTPS only; a WebSocket upgrade gets HTTP 405.
 For `wss://`, use a node that serves public RPC (section 5).
 
 This script release pins the mainnet values of telcoin-network `v1.0.0`, the first mainnet release: the SHA-256 of the mainnet `genesis.yaml`, `committee.yaml`, `parameters.yaml` and `bootstrap_servers.yaml` at that tag, read from it and never from the default branch, and the worker-gateway image of that release (section 4.15).
-Mainnet has not launched, and one mainnet value is still set at launch: the mainnet public RPC. `https://rpc.telcoin.network` is reserved for it, and today it answers for the testnet (chain 2017).
+Mainnet is live. Its public RPC, `https://rpc.telcoin.network`, serves chain 731 and no longer answers for the testnet.
 
 Mainnet is switched on (`TN_MAINNET_ENABLED=1` in `lib/common.sh`): option 2 of the setup network menu sets up mainnet, `setup-node.sh --json --network mainnet` runs, and the Node Manager UI offers a mainnet setup.
 A mainnet keygen is an ordinary keygen, with every install method; the keygen-only run of section 2.12 (`TN_MAINNET_KEYGEN_ENABLED=1`) applies only while `TN_MAINNET_ENABLED` is 0.
-`scripts-v2.2.0`, the release before this one, pins no mainnet values and keeps mainnet switched off: option 2 of the setup network menu reads `(coming soon)` and answers `Mainnet has not launched yet.`, `setup-node.sh --json --network mainnet` stops with `Mainnet is not enabled in this script release (lib/common.sh TN_MAINNET_ENABLED); nothing on this host was changed.`, and the Node Manager UI refuses a mainnet setup.
-The mainnet image package is already set: `ghcr.io/telcoin-association/tn-mainnet`, where the release pipeline publishes the mainnet images (testnet's are in `ghcr.io/telcoin-association/tn-testnet`; the release tag picks the package).
+`scripts-v2.2.0` and older releases pin no mainnet values and keep mainnet switched off: option 2 of the setup network menu reads `(coming soon)` and answers `Mainnet has not launched yet.`, `setup-node.sh --json --network mainnet` stops with `Mainnet is not enabled in this script release (lib/common.sh TN_MAINNET_ENABLED); nothing on this host was changed.`, and the Node Manager UI refuses a mainnet setup.
+The mainnet image package is `ghcr.io/telcoin-association/tn-mainnet`, where the release pipeline publishes the mainnet images (testnet's are in `ghcr.io/telcoin-association/tn-testnet`; the release tag picks the package).
 A mainnet node names its image by its release tag, and the digest comes from the signed release; a digest given alone is taken only when `.node-meta` records it as the image of a mainnet release this node has installed (section 4.3).
 Before you treat an endpoint as a given network, check its chain ID:
 
@@ -292,7 +292,7 @@ Directories must be absolute paths of letters, digits and `. _ / -`, without `..
 
 1. Welcome. Answer `y` to `Ready to begin node setup?`.
 2. Preflight ("Step 1 of 8"). Setup checks that it runs as root, takes the update lock (`/run/telcoin/update.lock`), detects the distribution, tells needrestart not to restart the node and unattended upgrades not to reboot the host, and runs the CVE-2026-31431 gate. It lists your mounted filesystems and physical disks, then asks `Data directory [/var/lib/telcoin]`. Enter a path on your data drive if you have one. It then runs a port check (in-use ports only warn) and installs `curl` and `git` if missing.
-3. Network. Choose `1) Adiri Testnet (Chain ID: 2017)` or `2) Mainnet (Chain ID: 731)`; on `scripts-v2.2.0` mainnet is marked coming soon and returns you to the menu (section 1.5). Devnet is not offered interactively. Setup then checks the internet connection, runs the hardware check against that network's table (section 1.1), and checks the systemd floor for the network (section 1.2).
+3. Network. Choose `1) Adiri Testnet (Chain ID: 2017)` or `2) Mainnet (Chain ID: 731)`; on `scripts-v2.2.0` and older, mainnet is marked coming soon and returns you to the menu (section 1.5). Devnet is not offered interactively. Setup then checks the internet connection, runs the hardware check against that network's table (section 1.1), and checks the systemd floor for the network (section 1.2).
 4. Testnet add-ons (testnet only). Each is off by default: the health-monitor endpoint on TCP 43174, log shipping, metrics shipping, a region label if you turned either shipping option on, and VPN admin SSH. The region label keeps only letters, digits, `_` and `-`, up to 32 characters; setup warns when it shortens one. See [docs/testnet-addons.md](docs/testnet-addons.md) before you opt in. Then, on every network, setup asks `Set up private alerts once the node is running?` (section 4.14): a yes only marks them pending, and the monitor URLs are asked for at step 13.
 5. Install method. See section 2.3. Source builds first ask `Install missing packages now?` if build dependencies are missing (answer y; No exits), then show a picker of the network's release tags (`vX.Y.Z-adiri` on testnet); a branch or a commit id is refused. The build runs as the `tn-build` account, so stay attached to the session for the 20 to 40 minutes it takes. `2) Signed release` asks for the release tag and downloads and checks it (section 2.3). Docker installs ask for the image: a release tag, the image by digest, or Enter for the newest release (section 2.3); setup resolves a tag to its digest and runs the image by digest only. A testnet release candidate (`vX.Y.Z-adiri-rcN`) is installed only when you type or pass its tag; no default offers one. "I already have it" first offers a binary it finds (`Use this binary?`) and asks `Full path to telcoin binary:` only if it finds none or you decline.
 6. Passphrase storage. There is no menu. At the end of preflight setup picks how the node will keep the BLS passphrase: as an encrypted systemd credential, `/etc/telcoin/bls-passphrase.cred`, wherever systemd-creds works (systemd 250 or later), sealed with the TPM2 as well when the host has a usable one; otherwise, on testnet and devnet only, in the root-only file `/etc/telcoin/bls-passphrase`. A mainnet host with no usable TPM2 stops unless you pass `--allow-no-tpm`. Section 2.8 covers the flags.
@@ -1165,8 +1165,7 @@ Then run the health check:
 sudo bash ~/telcoin-node-scripts/check-node.sh
 ```
 
-It compares your node with the public RPC of the network in `.node-meta` (`https://rpc.adiri.tel` on testnet, section 1.5; `--network-rpc <URL>` picks another) and ends with one verdict.
-On mainnet, pass `--network-rpc <URL>` with a mainnet RPC, or `--no-network`: until mainnet launches `https://rpc.telcoin.network` serves chain 2017, and a reference RPC on another chain is refused and counts as an issue.
+It compares your node with the public RPC of the network in `.node-meta` (`https://rpc.adiri.tel` on testnet, `https://rpc.telcoin.network` on mainnet, section 1.5; `--network-rpc <URL>` picks another) and ends with one verdict.
 When `.node-meta` has no `NETWORK` and the local RPC reports no Telcoin chain ID, there is nothing to compare with: the header reads `Network RPC:  none (network unknown; give --network-rpc URL to compare)`, the network sections are skipped with that reason, and it does not count as an issue.
 The `Network RPC:` line says whose endpoint it is, such as `https://rpc.telcoin.network (mainnet public RPC)` or `<url> (--network-rpc, for testnet)`.
 The verdicts:
@@ -1186,9 +1185,9 @@ The regular run checks more of the hardening on an installed node: the root-owne
 Its last block, `Checking the script release...`, reads the installed release record of the scripts (`~/telcoin-node-scripts/MANIFEST`): the tag, serial and release date, and the expiry date (section 4.1). An expired release, or no record at all, is a warning with the command to run; it never counts as an issue, and the block makes no network call.
 It also runs on macOS, where it skips the memory check with a note.
 
-If the comparison RPC serves another chain than the node's, the report says so and skips the comparison instead of blaming the node, for example `https://rpc.telcoin.network serves chain 2017 (testnet), not chain 731 (mainnet) -- skipping the network comparison`.
-That is what a mainnet node would see today with the default RPC, because mainnet has not launched and its hostname still serves the testnet (section 1.5).
-It does not count as an issue; `--network-rpc <URL>` with an RPC for the node's chain brings the comparison back.
+If the comparison RPC serves another chain than the node's, the report refuses the comparison instead of measuring the node against the wrong network, for example `<url> serves chain 2017 (testnet), not chain 731 (mainnet) -- the network comparison is refused`.
+It lists the sections it skipped at the end, and the comparison that did not run counts as an issue.
+`--network-rpc <URL>` with an RPC for the node's chain brings the comparison back, and `--no-network` makes the run a local-only check.
 
 ### The epoch section
 
@@ -2785,8 +2784,6 @@ The run ends with one line and an exit code:
 | 4 | `... node-info.yaml is back as it was (from <backup>).` | A rotation failed and was undone (6.6). |
 | 130, 143, 129 | `Interrupted by SIG<X> ...` after Ctrl-C (SIGINT), SIGTERM or SIGHUP | Outside a rotation nothing changed; run it again. For a rotation, see 6.6. |
 
-A mainnet node that uses the default RPC stops with exit 2 today: `https://rpc.telcoin.network serves chain 2017 (testnet), not chain 731 (mainnet)`, because mainnet has not launched and its hostname still serves the testnet (section 1.5).
-
 ### 6.3 Send the stake
 
 The script prints the stake command with your values filled in:
@@ -3217,7 +3214,7 @@ Start with `sudo bash ~/telcoin-node-scripts/check-node.sh` and `journalctl -u t
 | `check-node.sh` reports `Workers: the network requires <N> per node (...) but node-info.yaml lists <M>` | The node has fewer workers than `WorkerConfigs.numWorkers()` requires. Workers are fixed when the keys are generated. | No script adds a worker. Email support@telcoin.org with the `check-node.sh` output before the node is due for a committee seat. |
 | `eth_sendRawTransaction` (or `eth_sendRawTransactionSync`) returns error `-32000` `worker is inactive` or `worker is no longer active in this epoch; submit to an active worker` (from the next release) | The network's worker count per node went down while this node was running. The node keeps the dropped worker's RPC port open for reads but refuses transactions there. | Send transactions to the first worker's RPC, port 8545 on a default install (section 1.3). |
 | `eth_sendRawTransaction` (or `eth_sendRawTransactionSync`) returns error `-32603` `validator is inactive; retry another endpoint` (from the next release) | The node is a committee member that is catching up (`tn_nodeMode` reports `CvvInactive`). It refuses new transactions until it votes again, and the health endpoint's `/health/workers` reports it as not accepting them. | Send transactions to another node until `tn_nodeMode` reports `CvvActive`; the node takes them again as soon as it rejoins, without a restart. If it stays `CvvInactive`, see the `CvvInactive` row. |
-| `check-node.sh` warns `<rpc> serves chain <X> (...), not chain <Y> (...) -- skipping the network comparison` | The comparison RPC serves another chain than the node's. Today `https://rpc.telcoin.network` serves the testnet (mainnet has not launched). | Not a node problem. Pass `--network-rpc <URL>` with an RPC for the node's chain (section 1.5). |
+| `check-node.sh` warns `<rpc> serves chain <X> (...), not chain <Y> (...) -- skipping the network comparison` | The comparison RPC serves another chain than the node's. This is the wording of `scripts-v2.2.0` and older; later releases refuse the comparison (the `the network comparison is refused` row below). | Not a node problem. Pass `--network-rpc <URL>` with an RPC for the node's chain (section 1.5). |
 | `check-node.sh` warns `VALIDATOR_ADDRESS in .node-meta (...) is not the node's execution address (...); the on-chain status report is for the .node-meta address` | `.node-meta` and the running node name different addresses: a rotation with `--no-restart` that the node has not picked up yet, or a hand edit. | Follow the line under the warning: if you rotated with `--no-restart` (or `node-info.yaml` already has the `.node-meta` address), restart the node; otherwise set `VALIDATOR_ADDRESS` in `/etc/telcoin/.node-meta` to the address it names. |
 | Preflight prints `[WARN] <role>: below minimum` | The server is under that role's minimum for the network you chose (section 1.1). | A warning only. The check counts physical cores, so a cloud instance with hyperthreads has half as many as its vCPUs: an 8 vCPU instance meets the testnet validator minimum, 3 cores (6 vCPU), but not the mainnet one, 8 cores (16 vCPU). |
 | `systemd <version> is too old: the node needs 247 or later ...`, or `systemd <version> is below the mainnet floor (255, Ubuntu 24.04 or later; ...) ...` | The OS is too old for the network. | Testnet and devnet: move to Ubuntu 22.04+, Debian 12+ or RHEL 9+. Mainnet: install fresh on Ubuntu 26.04 (or 24.04). |
@@ -3300,7 +3297,7 @@ Start with `sudo bash ~/telcoin-node-scripts/check-node.sh` and `journalctl -u t
 | `prepare-stake.sh` ends `Not ready: 0x... is short of TEL.` | The balance is below the stake plus gas. | Send at least the amount the line above it names, then run it again. |
 | `prepare-stake.sh` stops with `<rpc> serves chain <X> (...), not chain <Y> (...)` | The network RPC serves another chain than the node's. | Pass `--network-rpc <URL>` with an RPC for the node's chain (section 1.5). |
 | `prepare-stake.sh` ends `Not ready: the simulation did not run` | The `stake()` simulation got an RPC error, a timeout or a malformed answer. | Run it again once the network RPC answers, or pass `--skip-simulation` to print the commands without it. |
-| `check-node.sh` reports `<rpc> serves chain <X> (...), not chain <Y> (...) -- the network comparison is refused` | The reference RPC serves another chain, as `https://rpc.telcoin.network` does until mainnet launches. | Pass `--network-rpc <URL>` with an RPC for the node's chain, or `--no-network` for a local-only check. |
+| `check-node.sh` reports `<rpc> serves chain <X> (...), not chain <Y> (...) -- the network comparison is refused` | The reference RPC serves another chain than the node's. | Pass `--network-rpc <URL>` with an RPC for the node's chain, or `--no-network` for a local-only check. |
 | `stake` reverts, or `prepare-stake.sh` ends `Not ready: stake() would revert with <Error>` | The registry would refuse the stake. | Look the error up in section 6.5. |
 | `No BLS key passphrase. Set TN_BLS_PASSPHRASE ...` | `--rotate-address` found no passphrase source. | Use one of the sources in section 6.6. |
 | `Refused: 0x... has staked (...)` | The address has staked, so its BLS key stays registered to it. | Stake from that address; it cannot change now. |
@@ -3324,7 +3321,7 @@ Include:
 - For staking questions, the output of `sudo bash ~/telcoin-node-scripts/prepare-stake.sh`.
 - The last 200 log lines: `journalctl -u telcoin -n 200 --no-pager`.
 - The node version (the release tag, and the image digest on Docker) and the script release that `update-scripts.sh` reports.
-- The network (testnet or devnet) and your install method.
+- The network (mainnet, testnet or devnet) and your install method.
 
 Never send the contents of `node-keys/`, `bls-passphrase.cred` or your BLS passphrase.
 
@@ -3342,6 +3339,6 @@ The operating systems row is not part of that branch.
 | Staking errors | `InvalidTokenId` means no ConsensusNFT; `InvalidProofOfPossession` means re-sign the proof of possession (section 6.6); `DuplicateBLSPubkey` means the key is already staked from another address (section 6.5) | `RequiresConsensusNFT` for a missing NFT, and new keys for the other two (with `--force` for `DuplicateBLSPubkey`) | This repo. The registry never releases a registered BLS key, so new keys are a new validator identity. |
 | `node-info.yaml` workers | `p2p_info.workers:`, a list, which `v0.15.0-adiri` and later write; the scripts also read the older single `worker:` map | `p2p_info.worker:`, one map, in the CLI README | Your node's own file. These scripts handle both shapes. |
 | RPC exposure | On testnet any node can serve public RPC through Caddy and advertise it. On mainnet a validator advertises its worker gateway, on a host of its own, and the Caddy site is for nodes that are not validators. The committee's advertised URLs are where other nodes forward transactions. | Keep validator RPC off the public internet; serve the public from observers. | Both hold: a validator must advertise a reachable URL to receive forwarded transactions. On mainnet the worker gateway is that URL, and the validator's RPC answers only the gateway host (section 4.15). On testnet choose deliberately and protect it: section 5 keeps reth on loopback behind a TLS proxy. |
-| Chain configs | The files in telcoin-network's `chain-configs/testnet/` at the pinned tag, `v0.16.0-adiri`, are the live Adiri genesis, and setup installs them from that tag. On `main`, `committee.yaml` no longer matches the testnet pins. | The `chain-configs` README calls them placeholders, not the actual network configs. | This repo for testnet. Do not edit those files; the mainnet ones are placeholders until launch. |
+| Chain configs | The files in telcoin-network's `chain-configs/testnet/` at the pinned tag, `v0.16.0-adiri`, are the live Adiri genesis, and setup installs them from that tag. On `main`, `committee.yaml` no longer matches the testnet pins. | The `chain-configs` README calls them placeholders, not the actual network configs. | This repo for testnet. Do not edit those files. Setup installs the mainnet files the same way, from the pinned tag `v1.0.0`. |
 | Operating systems | Ubuntu 26.04 recommended. Mainnet: Ubuntu 24.04 or later (systemd 255+). Testnet and devnet: systemd 247+, so Ubuntu 22.04+, Debian 12+, RHEL 9+ | Debian 11+, Ubuntu 20.04+, RHEL 8 | This repo for `setup-node.sh`; older systems fail its systemd check. |
 | Contact | support@telcoin.org for everything | Two addresses, used for different things on different pages | Section 10. |

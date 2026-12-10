@@ -1006,10 +1006,13 @@ backgrounds) and `covers/`. Record the provenance of every vendored file in
   (hardware, operating system, ports, networks and endpoints), or to any other statement a
   one-pager repeats, updates both one-pagers in the same change, bumps their `version` and
   `date` and rebuilds them.
-- The mainnet page states only what the scripts already enforce and marks everything
-  undecided "set at launch"; it invents no figure. Neither page prints what moves with each
-  release: the node version, the scripts version, which node release starts signed releases
-  or the oldest supported node release.
+- The mainnet page states only what the scripts enforce on a live mainnet and invents no
+  figure. Neither page prints what moves with each release: the node version, the scripts
+  version, which node release starts signed releases or the oldest supported node release.
+- A document that names a network's explorer names both of its addresses, the `.io` one
+  first (testnet `https://adiri.telscan.io` and `https://adiri.telscan.xyz`, mainnet
+  `https://telscan.io` and `https://telscan.xyz`); the scripts print the `.xyz` one
+  (`TESTNET_EXPLORER`, `MAINNET_EXPLORER`), and a document that quotes their output keeps it.
 - The build refuses partner-unsafe text in any document, in the Markdown and (when
   `pdftotext` is present) in the PDF text: `--observer`, `migrate-node-naming`,
   `setup-observer.sh`, `setup-validator.sh`, personal addresses, repo-relative links and,
@@ -1417,7 +1420,8 @@ arrays. `RELEASE`, `MANIFEST` and `MANIFEST.asc` are release metadata, not track
 updater reads them from the tag and keeps the installed `MANIFEST` and `MANIFEST.asc` as its
 record.
 `README.md` must stay at the repo root, because `update-scripts.sh` HEAD-probes it as its
-connectivity check.
+connectivity check. `tasks/` is a maintainer's local working directory: `.gitignore` lists
+`/tasks/`, and nothing in it is ever committed.
 
 ## Scripts and an older library
 

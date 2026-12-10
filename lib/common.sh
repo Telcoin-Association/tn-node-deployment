@@ -21,10 +21,10 @@ readonly TESTNET_CHAIN_NAME="adiri"  # network-gated: testnet constant, selected
 readonly TESTNET_RPC_URL="https://rpc.adiri.tel"  # network-gated: testnet constant, selected by NETWORK
 readonly TESTNET_EXPLORER="https://adiri.telscan.xyz"  # network-gated: testnet constant, selected by NETWORK
 
-# Mainnet has not launched. The chain id matches chain-configs/mainnet/genesis.yaml
-# on telcoin-network main and MAINNET_CHAIN_ID in crates/types/src/genesis.rs
-# since #1716 (it was 487 before; upstream devnet genesis files use 487 now). The
-# RPC URL is the planned public endpoint.
+# Mainnet is live. The chain id matches chain-configs/mainnet/genesis.yaml at
+# MAINNET_CHAIN_CONFIGS_TAG and MAINNET_CHAIN_ID in telcoin-network's
+# crates/types/src/genesis.rs since #1716 (it was 487 before; upstream devnet
+# genesis files use 487 now). The RPC URL is the public endpoint.
 readonly MAINNET_CHAIN_ID="731"
 readonly MAINNET_CHAIN_NAME="telcoin"
 readonly MAINNET_RPC_URL="https://rpc.telcoin.network"
