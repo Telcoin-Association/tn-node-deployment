@@ -227,7 +227,8 @@ If you filter outbound traffic, allow HTTPS to the monitor's host.
 | Devnet | 32285 (`0x7e1d`) | `https://rpc.devnet.telcoin.network` | None |
 
 Mainnet is enabled in the scripts from `scripts-v2.3.0`.
-The scripts pin the mainnet values of telcoin-network `v1.0.0`, the first mainnet release: the SHA-256 of the mainnet `genesis.yaml`, `committee.yaml`, `parameters.yaml`, `bootstrap_servers.yaml`, `trusted_nodes.yaml` and `committee_peers.yaml`, read from that tag and never from the default branch.
+The scripts pin the mainnet values of telcoin-network `v1.0.0`, the first mainnet release: the SHA-256 of the mainnet `genesis.yaml`, `committee.yaml`, `parameters.yaml` and `bootstrap_servers.yaml`, read from that tag and never from the default branch.
+The release after `scripts-v2.3.0` also pins the mainnet `trusted_nodes.yaml` and `committee_peers.yaml` of that tag.
 The mainnet image package is `ghcr.io/telcoin-association/tn-mainnet`; testnet's is `ghcr.io/telcoin-association/tn-testnet`.
 
 Mainnet can be set up in three places:
@@ -366,7 +367,7 @@ On a node release whose keytool has a `verify` command, `edit-config.sh` checks 
 | `/etc/telcoin/node.env` | root, 0644 | The listener multiaddrs (`PRIMARY_LISTENER_MULTIADDR`, `WORKER_LISTENER_MULTIADDR`) and `TN_RPC_ADDR`. No secrets. |
 | `/etc/telcoin/.node-meta` | root, 0600 | Install settings the other scripts read, one `KEY=value` per line, among them `NETWORK`, `INSTALL_METHOD`, `RELEASE_TAG`, `DOCKER_IMAGE` or `BINARY_PATH`, `DATA_DIR`, `RPC_PORT`, `VALIDATOR_ADDRESS`, `PASSPHRASE_METHOD`, `CREDENTIAL_KEY`, `LOG_TARGET`, `BOOTSTRAP_PEERS_FILE`, `STATE_EXPORT`, and `PUBLIC_RPC_DOMAIN`, `PUBLIC_RPC_URL` and `PUBLIC_WS_URL` while public RPC is on. Root-only, so run the scripts with `sudo`. |
 | `/etc/telcoin/bootstrap-peers.yaml` | world-readable | The peers map, when the node runs with `--bootstrap-peers` (see [Optional node flags](#optional-node-flags)). |
-| `/etc/telcoin/chain-configs/<network>/` | root, 0755; files 0644 | `genesis.yaml`, `committee.yaml` and `parameters.yaml` at the pinned tag, which setup and `13) Refresh chain configs` copy into the data directory. On mainnet it also holds the pinned `bootstrap_servers.yaml`, `trusted_nodes.yaml` and `committee_peers.yaml`. |
+| `/etc/telcoin/chain-configs/<network>/` | root, 0755; files 0644 | `genesis.yaml`, `committee.yaml` and `parameters.yaml` at the pinned tag, which setup and `13) Refresh chain configs` copy into the data directory. On mainnet it also holds the pinned `bootstrap_servers.yaml` and, from the release after `scripts-v2.3.0`, `trusted_nodes.yaml` and `committee_peers.yaml`. |
 | `/var/lib/telcoin/` | service user, 0700 | The data directory. |
 | `/var/lib/telcoin/node-keys/` | service user | BLS and P2P keys. Back these up. |
 | `/var/lib/telcoin/node-info.yaml` | service user | Public identity and advertised URLs. |
