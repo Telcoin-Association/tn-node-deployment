@@ -502,7 +502,7 @@ When the node starts, systemd decrypts the credential (or copies the file) into 
 
 The credential's key is recorded as `CREDENTIAL_KEY`:
 
-- `host+tpm2` when `systemd-creds has-tpm2` finds a usable TPM2 (a TPM 2.0 chip, or a vTPM such as a GCP Shielded VM's). Decrypting needs both this host's key (`/var/lib/systemd/credential.secret`) and the TPM, so a copy of the disk or of a backup cannot be decrypted elsewhere.
+- `host+tpm2` when `systemd-creds has-tpm2` finds a usable TPM2 (a TPM 2.0 chip, or a vTPM such as a GCP Shielded VM's). `systemd-creds` needs the libraries `libtss2-esys-3.0.2-0t64`, `libtss2-rc0t64` and `libtss2-mu-4.0.1-0t64` for that; when only they are missing, setup and `edit-config.sh` install them with `apt-get` (as root) and ask again, and a refusal names them with the install command. `--allow-no-tpm` is for a host with no TPM2. Decrypting needs both this host's key (`/var/lib/systemd/credential.secret`) and the TPM, so a copy of the disk or of a backup cannot be decrypted elsewhere.
 - `host` when there is no usable TPM2. The host key alone encrypts it, so anyone who can read the whole disk can decrypt it. Mainnet refuses this unless setup (or the migration) gets `--allow-no-tpm`.
 
 `--bind-pcrs <list>` (TPM PCR indexes joined by `+`, such as `7`) also binds a `host+tpm2` credential to those PCRs. A firmware or Secure Boot change that alters them stops the node from starting until `sudo bash edit-config.sh --reseal` encrypts it again. The encryption protects copies of the disk; it does not hide the passphrase from root on the running host, which can decrypt the credential the same way systemd does. Keep your offline copy of the passphrase: it is the only way back if the host is rebuilt or the TPM is reset.
