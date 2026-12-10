@@ -14,6 +14,7 @@
 # The end-to-end source apply writes /opt/telcoin/telcoin-network (a fixed
 # path in the script), so it runs only inside a container (/.dockerenv) where
 # /opt/telcoin does not exist yet; anywhere else it prints SKIP.
+# run.sh: alone (as root it creates and removes the real /opt/telcoin)
 # =============================================================================
 
 set -u

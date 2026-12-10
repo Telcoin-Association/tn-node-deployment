@@ -5,8 +5,8 @@
 #   bash tools/tests/ci_pins_test.sh
 #
 # Every `uses:` names a full 40-hex commit SHA with the tag in a comment; every
-# workflow has a top-level `permissions:` and every job its own; no workflow
-# runs on pull_request_target; every checkout sets persist-credentials: false;
+# workflow has a top-level `permissions:` and every job its own; every job of
+# ci.yml sets timeout-minutes; no workflow runs on pull_request_target; every checkout sets persist-credentials: false;
 # CODEOWNERS and dependabot.yml exist. Each display name the main-branch
 # ruleset requires names exactly one job; the hardening lints, the UI tests
 # and the macOS job run the lints and the UI shell tests directly, with no
@@ -56,11 +56,23 @@ check "publish-installer: deploys only from a release tag" "2" \
 check "publish-installer: checks the signed manifest" "1" \
     "$(grep -c 'bash tools/release-scripts.sh --check --tag "$TAG"' "$GH/workflows/publish-installer.yml")"
 check "publish-installer: pages write only on deploy" "1" "$(grep -c 'pages: write' "$GH/workflows/publish-installer.yml")"
+check "publish-installer: checks the tn-p2p-allow-sync pin" "1" \
+    "$(grep -c 'run: bash tools/pin-p2p-allow.sh --check$' "$GH/workflows/publish-installer.yml")"
 check "CODEOWNERS exists with a default owner" "1" "$(grep -cE '^\*[[:space:]]+@' "$GH/CODEOWNERS" 2>/dev/null)"
 check "CODEOWNERS: every owned path names at least two owners" "0" \
     "$(grep -E '^[*/]' "$GH/CODEOWNERS" 2>/dev/null | grep -cvE '@[A-Za-z0-9-]+[[:space:]]+@[A-Za-z0-9-]+')"
 check "CODEOWNERS: no owner placeholder is left" "0" "$(grep -ci 'TODO' "$GH/CODEOWNERS" 2>/dev/null)"
 check "dependabot covers github-actions and pip" "2" "$(grep -cE 'package-ecosystem: (github-actions|pip)$' "$GH/dependabot.yml" 2>/dev/null)"
+check "ci.yml: every job sets timeout-minutes" "" "$(awk '
+    /^jobs:/ { injobs = 1; next }
+    /^[^[:space:]#]/ { injobs = 0 }
+    injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+        if (job != "" && !tm) print job
+        job = $1; tm = 0; next
+    }
+    injobs && /^    timeout-minutes:[[:space:]]*[1-9][0-9]*[[:space:]]*$/ { tm = 1 }
+    END { if (job != "" && !tm) print job }
+' "$GH/workflows/ci.yml")"
 check "ci.yml keeps the ruleset check names" "" "$(for j in parse-linux parse-macos shellcheck ui-tests checksums; do
     grep -q "^  ${j}:$" "$GH/workflows/ci.yml" || echo "$j"
 done)"
@@ -171,6 +183,7 @@ ci.yml|bash -n and bash-3.2 lint (macOS bash 3.2)
 ci.yml|shellcheck
 ci.yml|fixture tests (Linux bash 5)
 ci.yml|fixture tests (Linux bash 3.2)
+ci.yml|fixture tests (Ubuntu 24.04 root)
 ci.yml|hardening lints
 ci.yml|release manifest
 ci.yml|Node Manager UI tests
@@ -201,17 +214,25 @@ check "fixture-tests runs the suite" "yes" "$(has 'bash tools/tests/run.sh' "$(j
 b32_job="$(job_body "$GH/workflows/ci.yml" fixture-tests-bash32)"
 check "fixture-tests-bash32 runs the suite in the bash:3.2 image" "yes" "$(has 'bash tools/tests/run.sh' "$b32_job")"
 check "fixture-tests-bash32 pins the image by digest" "yes" "$(has 'bash:3.2@sha256:' "$b32_job")"
+root_job="$(job_body "$GH/workflows/ci.yml" fixture-tests-root)"
+check "fixture-tests-root runs the suite in the ubuntu:24.04 image" "yes" "$(has 'bash tools/tests/run.sh' "$root_job")"
+check "fixture-tests-root pins the image by digest" "yes" "$(has 'ubuntu:24.04@sha256:' "$root_job")"
+check "the docker fixture jobs pass GITHUB_ACTIONS in (run.sh's ::error:: lines)" "yes yes" \
+    "$(has 'docker run --rm -e GITHUB_ACTIONS ' "$b32_job") $(has 'docker run --rm -e GITHUB_ACTIONS ' "$root_job")"
 mac_fixture_job="$(job_body "$GH/workflows/ci.yml" fixture-tests-macos)"
 check "fixture-tests-macos runs the suite under /bin/bash" "yes" "$(has '/bin/bash tools/tests/run.sh' "$mac_fixture_job")"
 check "fixture-tests-macos stays off pull requests (not a required check)" "yes" \
     "$(has "if: github.event_name != 'pull_request'" "$mac_fixture_job")"
 check "shellcheck scopes its files with tools/ci-scope.sh" "yes" \
     "$(has 'bash tools/ci-scope.sh --base "$BASE_SHA" scripts |' "$(job_body "$GH/workflows/ci.yml" shellcheck)")"
-for j in shellcheck fixture-tests fixture-tests-bash32; do
+for j in shellcheck fixture-tests fixture-tests-bash32 fixture-tests-root; do
     check "$j fetches the full history for the base commit" "yes" "$(has 'fetch-depth: 0' "$(job_body "$GH/workflows/ci.yml" "$j")")"
 done
 check "ci.yml cancels superseded pull request runs only" "yes" \
     "$(has "cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "$(cat "$GH/workflows/ci.yml")")"
+man_job="$(job_body "$GH/workflows/ci.yml" manifest)"
+check "manifest checks the worker-gateway pins and the tn-p2p-allow-sync pin" "yes yes" \
+    "$(has 'bash tools/check-gateway-pin.sh' "$man_job") $(has 'bash tools/pin-p2p-allow.sh --check' "$man_job")"
 sum_job="$(job_body "$GH/workflows/ci.yml" checksums)"
 check "checksums regenerates the sidecars" "yes" "$(has 'bash tools/gen-checksums.sh' "$sum_job")"
 check "checksums checks the release keys against tn-release-signing" "yes" "$(has 'bash tools/check-release-keys.sh' "$sum_job")"

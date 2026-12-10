@@ -7,6 +7,40 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### The pin helper checks the tarball it pins, trusted nodes advice names trusted_nodes=default, a root fixture job, Terragrunt state beside each validator, and key backups that refresh and go with their keys, December 2026 -- check-node 2.4.1, firewall-setup 2.4.1, lib/tn-key-backup 1.2.0, lib/backup 1.1.1, setup-backup 1.0.2, remove-node 2.3.1, update-scripts 2.2.4
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `tools/pin-p2p-allow.sh` accepts a
+release workflow run only when it verified the tag being pinned, takes a run's attempt or job URL
+as `--run-url`, downloads the `x86_64` tarball and checks its hash and files the way a host does,
+writes the new `lib/common.sh` beside the old one and renames it over it, and with
+`TN_RELEASE_KEYS_DIR` set refuses every URL on the published release's host; CI's release
+manifest job and the publish workflow run its `--check`. check-node's admission warning on a
+staked mainnet validator names `edit-config.sh --set admission=closed`, which alone trusts the
+published trusted nodes and bootstrap servers, adds `--set trusted_nodes=default` when trusted
+nodes are set to none and menu 13 first when a pinned chain-config file it needs is missing or
+changed, and never asks for a hubs file. firewall-setup's repair for a `trusted-nodes.yaml` that is
+not a regular file says to remove it first and offers `trusted_nodes=default`, and its warning for
+an empty allowlist floor names `trusted_nodes=default` for a closed mainnet node. CI also runs the
+fixture suite as root in `ubuntu:24.04`, every job of `ci.yml` times out, `tools/tests/run.sh` fails
+a file that exits 0 without its summary line and names the failing files on the run's summary page,
+and a `.gitattributes` change runs the suite. Without a `state.hcl`, the Terragrunt layer keeps a
+validator's state in the validator's own directory instead of `.terragrunt-cache`, and copies no
+state or variable file from `opentofu/` into the cache. setup-backup's `enable` downloads age and
+rclone into `/usr/local/lib/telcoin/backup` instead of `/tmp`, refuses a recipient that age refuses
+by its line number, and always uploads in its first run; a run uploads again every 30 days with
+unchanged keys (half the Object Lock days when that is shorter) and when `rclone.conf` or the Object
+Lock settings change, and uses only the age and rclone that `enable` installed. A local path as the
+destination works, and `enable` refuses one the backup service cannot use and a remote in
+`rclone.conf` that writes to a local path. `enable` also refuses a local path in a directory of the
+node scripts, as written and as the file system resolves it. `disable` and remove-node never delete
+archives: they remove only the backup's own files and keep, with a warning, a directory that holds
+anything else. The destination may hold no option that rclone marks as a password or as sensitive,
+other than `account`, `sse_kms_key_id`, `host`, `user` and `url`; Object Lock settings work only
+with S3. `status` names the runner's version. remove-node turns the key backup off when it removes
+the keys or the worker gateway the backup reads, also while another node unit remains, and keeps it
+on, and says so, while the keys stay; update-scripts prints the `setup-backup.sh enable` command
+when the runner or its library changes.
+
 ### OpenTofu deployment, the gateway checks and a mainnet gateway's query URL check, December 2026 -- check-node 2.4.0, firewall-setup 2.4.0, lib/gateway 2.5.0
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `opentofu/` builds a validator host
@@ -124,8 +158,9 @@ copy, so its entries come first, and a genesis validator there is told how to ta
 ### tools/pin-p2p-allow.sh, December 2026 -- a maintainer helper moves the tn-p2p-allow-sync pin to a verified release
 Not in a script release yet; see
 [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `bash tools/pin-p2p-allow.sh TAG`
-checks that the `tn-p2p-allow-sync` release is published with a green `verify-release` run,
-verifies its signed `SHA256SUMS` against `lib/release-keys`, writes `TN_P2P_ALLOW_VERSION` and
+checks that the `tn-p2p-allow-sync` release is published with a green `verify-release` run for
+that tag, verifies its signed `SHA256SUMS` against `lib/release-keys`, downloads the `x86_64`
+tarball and checks its hash and files, writes `TN_P2P_ALLOW_VERSION` and
 `TN_P2P_ALLOW_TARBALL_SHA256` in `lib/common.sh`, and prints the `chore(lib)` commit message;
 `--check` verifies the pin held. Maintainer tooling under `tools/`, which no host installs (#110).
 

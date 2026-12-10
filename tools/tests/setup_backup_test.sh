@@ -16,7 +16,8 @@
 #              unit and the timer, takes and releases the update lock, refreshes
 #              the host baseline and runs the first backup (which uploads);
 #   idempotent a second enable with the same inputs downloads nothing, rewrites
-#              nothing, uploads nothing and exits 0; a damaged install is
+#              nothing, uploads a new archive and exits 0 (run with the same
+#              inputs uploads nothing); a damaged install is
 #              repaired; a download that does not match its pin exits 2 and
 #              installs nothing; a first run that fails exits 3;
 #   status     on and off, as root and not, the server-room warning;
@@ -74,6 +75,7 @@ mkdir -p "$T/sb/lib" "$T/bin" "$T/dl" "$T/tmp" "$T/remote" "$T/fx" \
 : > "$T/systemctl.log"
 : > "$T/rclone.argv"
 : > "$T/age.argv"
+: > "$T/exec.log"
 
 sha() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -103,9 +105,14 @@ cat > "$T/fx/age/age" <<'STUB'
 out=""; n=0; line=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --version) echo v1.4.0; exit 0 ;;
+        --version) echo "$0" >> "$SBT_DIR/exec.log"; echo v1.4.0; exit 0 ;;
         -o) out="$2"; line="$line -o OUT"; shift 2; continue ;;
-        -r) n=$((n + 1)); line="$line -r $2"; shift 2; continue ;;
+        -r)
+            if [ -n "${SBT_AGE_REFUSE:-}" ] && [ "$2" = "$SBT_AGE_REFUSE" ]; then
+                echo "age: error: malformed recipient \"$2\": invalid checksum" >&2
+                exit 1
+            fi
+            n=$((n + 1)); line="$line -r $2"; shift 2; continue ;;
         *) line="$line $1" ;;
     esac
     shift
@@ -131,7 +138,7 @@ mk_rclone_zip() { # ARCH
     mkdir -p "$d"
     cat > "$d/rclone" <<'STUB'
 #!/bin/sh
-case "$1" in version|--version) echo "rclone v1.76.0"; exit 0 ;; esac
+case "$1" in version|--version) echo "$0" >> "$SBT_DIR/exec.log"; echo "rclone v1.76.0"; exit 0 ;; esac
 { printf '%s|' "$@"; echo; } | sed "s#$SBT_DIR/tmp/[^/|]*/#SCRATCH/#g" >> "$SBT_DIR/rclone.argv"
 if [ -n "${SBT_RCLONE_FAIL:-}" ]; then echo "rclone: stand-in failure" >&2; exit 1; fi
 if [ "$1" = copyto ]; then cp "$2" "$SBT_DIR/remote/${3##*/}"; fi
@@ -264,7 +271,10 @@ while [ $# -gt 0 ]; do
     shift
 done
 echo "$url" >> "$SBT_DIR/curl.log"
+echo "$out" >> "$SBT_DIR/exec.log"
 [ -n "${SBT_CURL_FAIL:-}" ] && exit 22
+# The installer is stopped (systemctl stop, Ctrl-C) during the download.
+if [ -n "${SBT_CURL_TERM:-}" ]; then kill -TERM "$PPID"; exit 22; fi
 [ -f "$SBT_DIR/dl/${url##*/}" ] || exit 22
 cp "$SBT_DIR/dl/${url##*/}" "$out"
 STUB
@@ -358,7 +368,300 @@ printf 'cleartext\n' > "$T/data/node-keys/bls.key"
 refused "a cleartext bls.key" "bls.key" "${E[@]}" --recipients-file "$T/rcp-main" --yes
 rm -f "$T/data/node-keys/bls.key"
 refused "a gateway that is not set up" "gateway.meta" enable --role gateway --node-name example-gateway-1 --destination "$DEST" --recipients-file "$T/rcp-main" --yes
+# A directory of the node scripts (bk_dest_tree: the backup's state and lib
+# dirs, the data dirs and every directory remove-node.sh removes or removes
+# files from) is refused as written and as resolved: through a symlink, a
+# symlink to / included, with // or a trailing slash, and when the destination
+# does not exist yet. The tree under the prefix is the same before and after. A
+# symlink to /tmp, /home or / is refused too.
+snap() { (cd "$R" && find . -print | LC_ALL=C sort && find . -type f -print | LC_ALL=C sort | while IFS= read -r f; do cksum "$f"; done); }
+mkdir -p "$R/var/lib/telcoin-key-backup" "$R/usr/local/lib/telcoin/backup" "$R/mnt/links" "$R/tmp" "$R/home"
+ln -s "$R/var/lib/telcoin-key-backup" "$R/mnt/links/kb"
+ln -s "$R/usr/local/lib/telcoin" "$R/mnt/links/lib"
+ln -s "$R/tmp" "$R/mnt/links/tmp"
+ln -s "$R/home" "$R/mnt/links/home"
+ln -s "$R" "$R/mnt/links/root"
+ln -s "$R/nowhere" "$R/mnt/links/dangling"
+printf 'file\n' > "$R/mnt/links/file"
+OWNED_WHY="which belongs to the node scripts: remove-node.sh or setup-backup.sh disable removes it or files in it"
+OWNED="${OWNED_WHY}; use a directory such as /mnt/backups/example-validator-1"
+KBT="would put the archives in /var/lib/telcoin-key-backup, ${OWNED}"
+for c in "/var/lib/telcoin-key-backup/archives|DESTINATION /var/lib/telcoin-key-backup/archives ${KBT}" \
+    "/var/lib/telcoin-key-backup/|DESTINATION /var/lib/telcoin-key-backup ${KBT}" \
+    "//var//lib/telcoin-key-backup//archives|DESTINATION /var/lib/telcoin-key-backup/archives ${KBT}" \
+    ":local:/var/lib/telcoin-key-backup/archives/|DESTINATION /var/lib/telcoin-key-backup/archives ${KBT}" \
+    "/mnt/links/kb/archives|DESTINATION /mnt/links/kb/archives resolves to /var/lib/telcoin-key-backup/archives and ${KBT}" \
+    "/mnt/links/kb/new/archives|DESTINATION /mnt/links/kb/new/archives resolves to /var/lib/telcoin-key-backup/new/archives and ${KBT}" \
+    "/usr/local/lib/telcoin/backup/archives|would put the archives in /usr/local/lib/telcoin/backup, which" \
+    "/mnt/links/lib/backup/new/archives|resolves to /usr/local/lib/telcoin/backup/new/archives and would put the archives in /usr/local/lib/telcoin/backup, which" \
+    "/etc/telcoin|would put the archives in /etc/telcoin, which" \
+    "/etc/telcoin/backup/archives|would put the archives in /etc/telcoin, which" \
+    "/usr/local/libexec/telcoin/archives|would put the archives in /usr/local/libexec/telcoin, which" \
+    "/mnt/links/tmp/backups|DESTINATION /mnt/links/tmp/backups resolves to /tmp/backups, under /tmp or /var/tmp, which the backup service sees as its own empty directory, removed after each run (PrivateTmp=yes); use a directory such as /mnt/backups/example-validator-1" \
+    "/mnt/links/home/keys|resolves to /home/keys, under /home, /root or /run/user, which the backup service cannot see (ProtectHome=yes)" \
+    "/mnt/links/root|DESTINATION /mnt/links/root resolves to /, which would let the backup service write to the whole file system" \
+    "/mnt/links/dangling/backups|DESTINATION /mnt/links/dangling/backups cannot be resolved: a part of it is a file or a broken symlink" \
+    "/mnt/links/file/backups|DESTINATION /mnt/links/file/backups cannot be resolved"; do
+    before="$(snap)"
+    refused "owned tree: ${c%%|*}" "${c#*|}" enable --role validator --node-name example-validator-1 --data-dir "$T/data" \
+        --destination "${c%%|*}" --recipients-file "$T/rcp-main" --yes
+    check "refuse: owned tree: ${c%%|*}: the tree is the same" "$before" "$(snap)"
+done
+# Every other directory of the node scripts, one case each; the default data
+# dir stays on the list while --data-dir names another one.
+for t in /var/lib/telcoin /opt/telcoin /opt/telcoin-source /var/log/telcoin /var/backups/telcoin \
+    /var/lib/telcoin-staging /var/lib/tn-build /var/lib/telcoin-p2p-allow /var/lib/telcoin-p2p-committee \
+    /var/lib/private/telcoin-heartbeat /var/lib/telcoin-heartbeat /var/lib/telcoin-alloy /etc/wgvpn \
+    /opt/telcoin-ui /opt/telcoin-ui-venv /opt/telcoin-ui-update /etc/telcoin-ui /var/lib/telcoin-ui; do
+    refused "owned tree: ${t}/keys" "DESTINATION ${t}/keys would put the archives in ${t}, ${OWNED}" enable --role validator \
+        --node-name example-validator-1 --data-dir "$T/data" --destination "${t}/keys" --recipients-file "$T/rcp-main" --yes
+done
+# A symlink to the real / followed by the prefix's own absolute path reaches
+# the tree as a symlink to / does on a host: bash's pwd -P prints a leading //
+# after it, which the check squeezes.
+ln -s / "$R/mnt/links/realroot"
+for t in /var/lib/telcoin-key-backup /etc/telcoin /var/backups/telcoin; do
+    before="$(snap)"
+    refused "owned tree: a symlink to the real / and ${t}" \
+        "DESTINATION /mnt/links/realroot${R}${t}/archives resolves to ${t}/archives and would put the archives in ${t}, ${OWNED}" \
+        enable --role validator --node-name example-validator-1 --data-dir "$T/data" \
+        --destination "/mnt/links/realroot${R}${t}/archives" --recipients-file "$T/rcp-main" --yes
+    check "refuse: owned tree: a symlink to the real / and ${t}: the tree is the same" "$before" "$(snap)"
+done
+# A tree that cannot be resolved is named, and the destination is refused.
+ln -s "$R/nowhere" "$R/etc/wgvpn"
+refused "owned tree: a tree that cannot be resolved" \
+    "DESTINATION /mnt/backups/example-validator-1 cannot be checked against /etc/wgvpn, which belongs to the node scripts, because /etc/wgvpn cannot be resolved" \
+    enable --role validator --node-name example-validator-1 --data-dir "$T/data" \
+    --destination /mnt/backups/example-validator-1 --recipients-file "$T/rcp-main" --yes
+refused "owned tree: a tree that cannot be resolved, the destination in another" "${KBT}" \
+    enable --role validator --node-name example-validator-1 --data-dir "$T/data" \
+    --destination /var/lib/telcoin-key-backup/archives --recipients-file "$T/rcp-main" --yes
+rm -f "$R/etc/wgvpn"
+# The real /tmp through a symlink (where /tmp is not itself one: on macOS it
+# resolves to /private/tmp).
+if [[ "$(cd -P /tmp 2>/dev/null && pwd -P)" == /tmp ]]; then
+    ln -s /tmp "$R/mnt/links/realtmp"
+    refused "owned tree: a symlink to the real /tmp" "resolves to /tmp/backups, under /tmp or /var/tmp" enable --role validator \
+        --node-name example-validator-1 --data-dir "$T/data" --destination /mnt/links/realtmp/backups --recipients-file "$T/rcp-main" --yes
+    refused "owned tree: a symlink to the real / and /tmp" "DESTINATION /mnt/links/realroot/tmp/backups resolves to /tmp/backups, under /tmp or /var/tmp" \
+        enable --role validator --node-name example-validator-1 --data-dir "$T/data" \
+        --destination /mnt/links/realroot/tmp/backups --recipients-file "$T/rcp-main" --yes
+else
+    skip "owned tree: a symlink to the real /tmp" "/tmp is a symlink here"
+fi
+rm -f "$R/mnt/links/realroot"
+# The node's data dir, given with --data-dir (with the gateway role, whose
+# files are under the prefix; the data dir is a tree for every role).
+mkdir -p "$R/etc/telcoin/gateway"
+printf 'MODE=caddy\n' > "$R/etc/telcoin/gateway/gateway.meta"
+before="$(snap)"
+refused "owned tree: the data dir" \
+    "DESTINATION /srv/telcoin-data/archives would put the archives in /srv/telcoin-data, ${OWNED_WHY}; use a directory such as /mnt/backups/example-gateway-1" \
+    enable --role gateway --node-name example-gateway-1 --data-dir /srv/telcoin-data --destination /srv/telcoin-data/archives \
+    --recipients-file "$T/rcp-main" --yes
+check "refuse: owned tree: the data dir: the tree is the same" "$before" "$(snap)"
+rm -f "$R/etc/telcoin/gateway/gateway.meta"
+rmdir "$R/etc/telcoin/gateway"
 check "refuse: no lock was taken" "" "$(grep -E '^lock' "$T/calls")"
+
+# --- disable on files laid by hand (needs no zip or unzip) ------------------------------------
+# In /usr/local/lib/telcoin/backup and /var/lib/telcoin-key-backup disable removes
+# only the files the scripts put there, by name and never through a symlink, and
+# then each directory when nothing else is in it. Archives in either directory
+# stay byte for byte, whatever backup.env says, also when it is gone, and across
+# two runs.
+cp "$T/calls" "$T/calls.keep"
+cp "$T/systemctl.log" "$T/systemctl.keep" 2>/dev/null || : > "$T/systemctl.keep"
+KL="$R/usr/local/lib/telcoin/backup"
+KS="$R/var/lib/telcoin-key-backup"
+KE="$R/etc/telcoin/backup"
+KE_HAD=0
+[[ ! -d "$KE" ]] || KE_HAD=1
+ARCH1="example-validator-1-validator-20261201T000000Z-0.tar.gz.age"
+CLOSE_TAIL="Uploaded archives are not touched."
+CLOSE_GONE="Removed the units, the runner, age, rclone, the config and the state."
+CLOSE_AGAIN="The units, the runner, age, rclone, the config and the state were removed already."
+# lay ENV -- the files an enable and a run leave, with backup.env as ENV says:
+# dest:<DESTINATION>, missing or empty.
+lay() {
+    local u
+    mkdir -p "$R/etc/systemd/system" "$R/usr/local/libexec/telcoin" "$KE" "$KL/bin" "$KS"
+    for u in service path timer; do printf '[Unit]\n' > "$R/etc/systemd/system/telcoin-key-backup.$u"; done
+    printf 'runner\n' > "$R/usr/local/libexec/telcoin/tn-key-backup"
+    printf '%s\n' "$K1" > "$KE/recipients"
+    case "$1" in
+        dest:*) printf 'ROLE=validator\nNODE_NAME=example-validator-1\nDESTINATION=%s\nMIN_RECIPIENTS=1\n' "${1#dest:}" > "$KE/backup.env" ;;
+        empty) : > "$KE/backup.env" ;;
+        missing) rm -f "$KE/backup.env" ;;
+    esac
+    printf 'age v1.4.0\n' > "$KL/pins"
+    printf 'age\n' > "$KL/bin/age"
+    printf 'rclone\n' > "$KL/bin/rclone"
+    printf 'result=uploaded\n' > "$KS/status"
+    printf 'hash\n' > "$KS/uploaded"
+}
+# ents DIR -- every path under DIR, sorted.
+ents() { (cd "$1" 2>/dev/null && find . -print | grep -v '^\.$' | LC_ALL=C sort); }
+# present PATH... -- the first of PATH that is there (as a file, dir or symlink), or nothing.
+present() {
+    local p
+    for p in "$@"; do
+        if [[ -e "$p" || -L "$p" ]]; then
+            printf '%s\n' "${p#"$R"}"
+            return 0
+        fi
+    done
+}
+BK_THE_REST=("$R/etc/systemd/system/telcoin-key-backup.service" "$R/etc/systemd/system/telcoin-key-backup.path"
+    "$R/etc/systemd/system/telcoin-key-backup.timer" "$R/usr/local/libexec/telcoin/tn-key-backup" "$KE/backup.env" "$KE/recipients")
+
+# A normal disable removes both directories completely, the leftovers of an
+# interrupted enable or run included; a symlink named like a file of ours goes
+# as a symlink and its target stays.
+lay "dest:${DEST}"
+mkdir -p "$KL/deps.Ab3dE9xZ"
+for f in age-v1.4.0-linux-amd64.tar.gz rclone-v1.76.0-linux-amd64.zip age rclone; do printf 'dl\n' > "$KL/deps.Ab3dE9xZ/$f"; done
+printf 'tmp\n' > "$KL/.tn.aB12xY"
+printf 'tmp\n' > "$KL/bin/age.new.4242"
+printf 'tmp\n' > "$KS/status.tmp"
+printf 'tmp\n' > "$KS/uploaded.tmp"
+printf 'operator file\n' > "$T/pins-target"
+mkdir -p "$T/up-target"
+printf 'operator dir\n' > "$T/up-target/keep"
+rm -f "$KL/pins" "$KS/uploaded"
+ln -s "$T/pins-target" "$KL/pins"
+ln -s "$T/up-target" "$KS/uploaded"
+sb disable --yes
+check_rc "disable by hand: exits 0" 0 "$?"
+check "disable by hand: the lib dir is removed" "" "$(present "$KL")"
+check "disable by hand: the state dir is removed" "" "$(present "$KS")"
+check "disable by hand: the units, the runner and the config are removed" "" "$(present "${BK_THE_REST[@]}")"
+check "disable by hand: a symlink's target file stays" "operator file" "$(cat "$T/pins-target" 2>/dev/null)"
+check "disable by hand: a symlink's target dir stays" "operator dir" "$(cat "$T/up-target/keep" 2>/dev/null)"
+says "disable by hand: says what went" "${CLOSE_GONE} ${CLOSE_TAIL}"
+check "disable by hand: no warning" 0 "$(grep -c 'WARN' "$T/out")"
+sb disable --yes
+check_rc "disable by hand, again: exits 0" 0 "$?"
+says "disable by hand, again: says nothing was left" "${CLOSE_AGAIN} ${CLOSE_TAIL}"
+check "disable by hand, again: no warning" 0 "$(grep -c 'WARN' "$T/out")"
+
+# dis_hand NAME ENV ARCHIVE_DIR KEPT OTHER WARNING [RUNS] -- lay the files with
+# backup.env as ENV says, put two archives in ARCHIVE_DIR (under KEPT) and run
+# disable RUNS times (default 1). Each run exits 0 and keeps the archives byte
+# for byte; KEPT stays with nothing of ours in it, OTHER and the rest go. The
+# first run warns WARNING and says what went; a second one warns about the
+# files and says that nothing was left.
+dis_hand() {
+    local nm="$1" adir="$R$3" keep="$4" other="$5" warn="$6" runs="${7:-1}" sums i=0 w
+    lay "$2"
+    mkdir -p "$adir"
+    printf 'ciphertext\n' > "$adir/$ARCH1"
+    printf 'sum\n' > "$adir/$ARCH1.sha256"
+    sums="$(cd "$adir" && cksum ./*)"
+    w="$warn"
+    while [[ $i -lt $runs ]]; do
+        i=$((i + 1))
+        sb disable --yes
+        check_rc "disable by hand, ${nm}, run ${i}: exits 0" 0 "$?"
+        check "disable by hand, ${nm}, run ${i}: the archives are byte-identical" "$sums" "$(cd "$adir" 2>/dev/null && cksum ./*)"
+        says "disable by hand, ${nm}, run ${i}: warns" "$w"
+        check "disable by hand, ${nm}, run ${i}: one warning" 1 "$(grep -c 'WARN' "$T/out")"
+        if [[ $i -eq 1 ]]; then
+            says "disable by hand, ${nm}, run 1: says what went" "${CLOSE_GONE} ${keep} stays. ${CLOSE_TAIL}"
+        else
+            says "disable by hand, ${nm}, run ${i}: says nothing was left" "${CLOSE_AGAIN} ${keep} stays. ${CLOSE_TAIL}"
+        fi
+        w="${keep} stays: it holds files setup-backup.sh did not install there (archives). Move them out of it, then remove ${keep} yourself."
+    done
+    check "disable by hand, ${nm}: ${keep} holds the archives and nothing of ours" \
+        "$(printf '%s\n' ./archives "./archives/$ARCH1" "./archives/$ARCH1.sha256")" "$(ents "$R$keep")"
+    check "disable by hand, ${nm}: ${other} is removed" "" "$(present "$R$other")"
+    check "disable by hand, ${nm}: the units, the runner and the config are removed" "" "$(present "${BK_THE_REST[@]}")"
+    rm -f "$adir/$ARCH1" "$adir/$ARCH1.sha256"
+    rmdir "$adir" "$R$keep"
+}
+WS="/var/lib/telcoin-key-backup stays: it holds the backup destination /var/lib/telcoin-key-backup/archives, and removing it would delete the archives there. Move the archives out of it, then remove /var/lib/telcoin-key-backup yourself."
+WL="/usr/local/lib/telcoin/backup stays: it holds the backup destination /usr/local/lib/telcoin/backup/archives, and removing it would delete the archives there. Move the archives out of it, then remove /usr/local/lib/telcoin/backup yourself."
+FS="/var/lib/telcoin-key-backup stays: it holds files setup-backup.sh did not install there (archives). Move them out of it, then remove /var/lib/telcoin-key-backup yourself."
+FL="/usr/local/lib/telcoin/backup stays: it holds files setup-backup.sh did not install there (archives). Move them out of it, then remove /usr/local/lib/telcoin/backup yourself."
+KSR=/var/lib/telcoin-key-backup
+KLR=/usr/local/lib/telcoin/backup
+dis_hand "backup.env names the state dir" dest:$KSR/archives $KSR/archives $KSR $KLR "$WS"
+dis_hand "backup.env names the lib dir" dest:$KLR/archives $KLR/archives $KLR $KSR "$WL"
+dis_hand "backup.env names the state dir through a symlink" dest:/mnt/links/kb/archives $KSR/archives $KSR $KLR \
+    "${KSR} stays: it holds the backup destination /mnt/links/kb/archives, and removing it would delete the archives there."
+dis_hand "backup.env missing, archives in the state dir" missing $KSR/archives $KSR $KLR "$FS"
+dis_hand "backup.env missing, archives in the lib dir" missing $KLR/archives $KLR $KSR "$FL"
+dis_hand "backup.env empty" empty $KSR/archives $KSR $KLR "$FS"
+dis_hand "a remote destination" "dest:${DEST}" $KLR/archives $KLR $KSR "$FL"
+dis_hand "a destination that cannot be resolved" dest:/mnt/links/dangling/backups $KSR/archives $KSR $KLR "$FS"
+dis_hand "two runs, backup.env names the state dir" dest:$KSR/archives $KSR/archives $KSR $KLR "$WS" 2
+dis_hand "two runs, backup.env names the lib dir" dest:$KLR/archives $KLR/archives $KLR $KSR "$WL" 2
+
+# backup.env names a destination in the state dir that is not there, and a file
+# of the operator's keeps the state dir: the warning names the file, not the
+# destination.
+lay "dest:${KSR}/archives"
+printf 'operator\n' > "$KS/notes.txt"
+sb disable --yes
+check_rc "disable by hand, a destination that is not there: exits 0" 0 "$?"
+says "disable by hand, a destination that is not there: names the file" \
+    "${KSR} stays: it holds files setup-backup.sh did not install there (notes.txt). Move them out of it, then remove ${KSR} yourself."
+check "disable by hand, a destination that is not there: does not name it" 0 "$(grep -c 'backup destination' "$T/out" "$T/err" | awk -F: '{ n += $NF } END { print n }')"
+check "disable by hand, a destination that is not there: the file stays" "./notes.txt" "$(ents "$KS")"
+rm -f "$KS/notes.txt"
+rmdir "$KS"
+
+# A directory that only looks like a download dir, a symlink with a download
+# dir's name and a bin dir with a file of the operator's stay whole; up to three
+# of what stays are named.
+lay "dest:${DEST}"
+mkdir -p "$KL/deps.archives" "$T/deps-target"
+printf 'ciphertext\n' > "$KL/deps.archives/$ARCH1"
+printf 'looks like ours\n' > "$KL/deps.archives/age"
+ln -s "$T/deps-target" "$KL/deps.zyxwvuts"
+printf 'operator\n' > "$KL/bin/notes"
+for f in f1 f2 f3 f4 f5; do printf 'x\n' > "$KS/$f"; done
+sb disable --yes
+check_rc "disable by hand, look-alikes: exits 0" 0 "$?"
+check "disable by hand, look-alikes: only the operator's files are left" "$(printf '%s\n' ./bin ./bin/notes ./deps.archives \
+    ./deps.archives/age "./deps.archives/$ARCH1" ./deps.zyxwvuts)" "$(ents "$KL")"
+check "disable by hand, look-alikes: their contents are unchanged" "ciphertext looks like ours operator" \
+    "$(cat "$KL/deps.archives/$ARCH1" "$KL/deps.archives/age" "$KL/bin/notes" | tr '\n' ' ' | sed 's/ $//')"
+says "disable by hand, look-alikes: names them" \
+    "${KLR} stays: it holds files setup-backup.sh did not install there (bin/notes, deps.archives, deps.zyxwvuts). Move them out of it, then remove ${KLR} yourself."
+says "disable by hand, look-alikes: names three and counts the rest" \
+    "${KSR} stays: it holds files setup-backup.sh did not install there (f1, f2, f3 and 2 more)."
+check "disable by hand, look-alikes: the state dir holds only the operator's files" "$(printf './f%s\n' 1 2 3 4 5)" "$(ents "$KS")"
+says "disable by hand, look-alikes: says both stay" "${CLOSE_GONE} ${KLR} and ${KSR} stay. ${CLOSE_TAIL}"
+rm -f "$KL/deps.archives/$ARCH1" "$KL/deps.archives/age" "$KL/deps.zyxwvuts" "$KL/bin/notes" "$KS"/f[12345]
+rmdir "$KL/deps.archives" "$KL/bin" "$KL" "$KS" "$T/deps-target"
+
+# A file of ours that cannot be removed: exit 2 with its path, and a second
+# disable, once it can, finishes the job. Root removes it anyway, so the case
+# runs only where a read-only directory stops this user.
+lay "dest:${DEST}"
+chmod 0555 "$KL/bin"
+if ( : > "$KL/bin/.probe" ) 2>/dev/null; then
+    rm -f "$KL/bin/.probe"
+    chmod 0755 "$KL/bin"
+    skip "disable by hand: a file that cannot be removed" "a read-only directory does not stop this user (root)"
+    sb disable --yes
+else
+    sb disable --yes
+    check_rc "disable by hand, cannot remove: exits 2" 2 "$?"
+    says "disable by hand, cannot remove: names the file" "could not remove: /usr/local/lib/telcoin/backup/bin/age"
+    chmod 0755 "$KL/bin"
+    sb disable --yes
+    check_rc "disable by hand, cannot remove, then again: exits 0" 0 "$?"
+    check "disable by hand, cannot remove, then again: the lib dir is removed" "" "$(present "$KL")"
+fi
+# As the refusals left it: both directories there and empty, the config dir as it was.
+mkdir -p "$KL" "$KS"
+[[ $KE_HAD -eq 0 ]] || mkdir -p "$KE"
+cat "$T/calls.keep" > "$T/calls"
+cat "$T/systemctl.keep" > "$T/systemctl.log"
 
 # --- detect (link-local metadata only, guidance only) ---------------------------------
 
@@ -539,6 +842,31 @@ check "enable: the first run uploaded the archive and its .sha256" "2" "$(find "
 check "enable: age got the three recipients" "age -e -r $K1 -r $K2 -r $K3 -o OUT" "$(tail -n1 "$T/age.argv")"
 check "enable: takes and releases the lock, refreshes the baseline" "$(printf '%s\n' lock baseline release)" \
     "$(grep -E '^(lock|release|baseline)' "$T/calls")"
+# The archives are downloaded, and the binaries run for their version check, in
+# a directory under the install dir (a /tmp mounted noexec cannot stop them).
+check "enable: downloads and checks the tools in the install dir" "4 under $B/" \
+    "$(grep -c "^$B/[^/]*/[^/]*\$" "$T/exec.log") under $B/"
+check "enable: removes the download dir" "bin pins" "$(cd "$B" && echo *)"
+
+# A recipient in the right format that age refuses (a typo in its checksum)
+# stops enable on a new host before the runner, the recipients, backup.env or a
+# unit is written.
+KT="age1${Q57}y"
+printf '%s\n' "# key holders (fake keys)" "$K1" "" "  $KT" "$K2" > "$T/rcp-typo"
+F="$T/fresh"
+mkdir -p "$F/etc/systemd/system"
+: > "$T/systemctl.log"
+TN_ROOT_PREFIX="$F" SBT_AGE_REFUSE="$KT" enable --recipients-file "$T/rcp-typo" --yes
+check_rc "a recipient age refuses: exits 1" 1 "$?"
+says "a recipient age refuses: names the line and the start of the key" "line 4 of $T/rcp-typo is a recipient that age refuses (${KT:0:20}"
+left=""
+for f in usr/local/libexec/telcoin/tn-key-backup etc/telcoin/backup/recipients etc/telcoin/backup/backup.env \
+    etc/systemd/system/telcoin-key-backup.service etc/systemd/system/telcoin-key-backup.path \
+    etc/systemd/system/telcoin-key-backup.timer; do
+    if [[ -e "$F/$f" ]]; then left="$left $f"; fi
+done
+check "a recipient age refuses: writes no runner, recipients, backup.env or unit" "" "$left"
+check "a recipient age refuses: enables and starts nothing" "" "$(cat "$T/systemctl.log")"
 
 # --- idempotent re-enable -----------------------------------------------------------------
 
@@ -548,9 +876,13 @@ u="$(lines "$T/rclone.argv")"
 enable --yes
 check_rc "re-enable: exits 0" 0 "$?"
 check "re-enable: downloads nothing" "$c" "$(lines "$T/curl.log")"
-check "re-enable: uploads nothing" "$u" "$(lines "$T/rclone.argv")"
+check "re-enable: the first run uploads the archive and its .sha256 again" "$((u + 2))" "$(lines "$T/rclone.argv")"
 check "re-enable: rewrites no file" "" "$(grep -E '^(write|install) ' "$T/calls")"
-says "re-enable: says the backup is unchanged" "unchanged"
+says "re-enable: says where the archive is" "First run: uploaded"
+u="$(lines "$T/rclone.argv")"
+sb run
+check_rc "run with the same inputs: exits 0" 0 "$?"
+check "run with the same inputs: uploads nothing" "$u" "$(lines "$T/rclone.argv")"
 
 rm -f "$B/bin/rclone"
 enable --yes
@@ -573,8 +905,22 @@ mv -f "$T/rclone.good" "$T/dl/rclone-v1.76.0-linux-amd64.zip"
 enable --yes
 check_rc "pin mismatch: the next enable repairs it" 0 "$?"
 
+# enable stopped with SIGTERM during the download leaves no download directory
+# behind and releases the lock.
+rm -f "$B/bin/rclone"
+mkdir -p "$T/tmpdir"
+: > "$T/calls"
+SBT_CURL_TERM=1 TMPDIR="$T/tmpdir" enable --yes 2>/dev/null
+check_rc "a stopped download: exits 143" 143 "$?"
+check "a stopped download: leaves nothing in the install dir or TMPDIR" "bin pins|" \
+    "$(cd "$B" && echo *)|$(ls -A "$T/tmpdir")"
+check "a stopped download: releases the lock" "$(printf '%s\n' lock release)" "$(grep -E '^(lock|release)' "$T/calls")"
+enable --yes
+check_rc "a stopped download: the next enable repairs it" 0 "$?"
+
 # --- status -------------------------------------------------------------------------------
 
+sb run
 sb status
 check_rc "status: exits 0 when on and the last run worked" 0 "$?"
 o="$(cat "$T/out")"
@@ -591,6 +937,25 @@ check_has "status: last error" "  last error:    none" "$o"
 check_lacks "status: no server-room warning for S3" "warning" "$o"
 SBT_UID=1000 sb status
 check_rc "status: works without root" 0 "$?"
+
+# status names the installed runner's version (from its status file) and, when
+# this checkout holds another one, says how to install it.
+KV="$(grep -m1 '^KEY_BACKUP_VERSION=' "$TN_TEST_REPO/lib/tn-key-backup.sh" | cut -d'"' -f2)"
+ST="$R/var/lib/telcoin-key-backup/status"
+check_has "status: the runner's version" "  runner:        ${KV}" "$o"
+check_lacks "status: no hint when the runner is this checkout's" "enable again" "$o"
+cp "$ST" "$T/status.saved"
+sed 's/^version=.*/version=0.9.0/' "$T/status.saved" > "$ST"
+sb status
+check_rc "status: an older runner: still exits 0" 0 "$?"
+o="$(cat "$T/out")"
+check_has "status: an older runner: both versions" "  runner:        0.9.0 (this checkout has ${KV})" "$o"
+check_has "status: an older runner: how to install this checkout's" \
+    "                 run setup-backup.sh enable again with the same options to install it" "$o"
+rm -f "$ST"
+sb status
+check_has "status: no run yet" "  runner:        no run yet" "$(cat "$T/out")"
+mv -f "$T/status.saved" "$ST"
 
 # --- run ------------------------------------------------------------------------------------
 
@@ -628,13 +993,62 @@ case "$(tail -n1 "$T/rclone.argv")" in
     *) check "object lock: the flags" "*--s3-object-lock-mode|GOVERNANCE|...|30d|*" "$(tail -n1 "$T/rclone.argv")" ;;
 esac
 
+SVC="$R/etc/systemd/system/telcoin-key-backup.service"
+check "local path: an S3 destination opens no path for writing" "" "$(grep '^ReadWritePaths' "$SVC")"
+: > "$T/calls"
 DEST="/mnt/backups/example-validator-1" enable --yes
 check_rc "server room: a local path is allowed" 0 "$?"
 says "server room: enable warns" "can be read and deleted"
+check "local path: enable makes the missing directory, root 0700" "dir /mnt/backups/example-validator-1 0700" \
+    "$(grep '^dir /mnt/' "$T/calls")"
+check "local path: the directory is 0700" 700 "$(stat -c %a "$R/mnt/backups/example-validator-1" 2>/dev/null)"
+check "local path: the service may write there, and nowhere else" "ReadWritePaths=-/mnt/backups/example-validator-1" \
+    "$(grep '^ReadWritePaths' "$SVC")"
 sb status
 says "server room: status warns" "can be read and deleted"
+: > "$T/calls"
+DEST=":local:/mnt/backups/example-validator-2/" enable --yes
+check_rc "local path: a :local: path is allowed" 0 "$?"
+check "local path: :local: makes the directory" "dir /mnt/backups/example-validator-2 0700" "$(grep '^dir /mnt/' "$T/calls")"
+check "local path: :local: opens the directory for writing" "ReadWritePaths=-/mnt/backups/example-validator-2" \
+    "$(grep '^ReadWritePaths' "$SVC")"
+# A directory the service cannot see, or one that is not a plain absolute path,
+# is refused before anything changes.
+for c in "/tmp/backups|PrivateTmp=yes" "/var/tmp|PrivateTmp=yes" "//tmp//backups/|PrivateTmp=yes" ":local:/tmp/backups|PrivateTmp=yes" \
+    ":local,nounc=true:/var/tmp/backups|PrivateTmp=yes" "/home/backup/keys|ProtectHome=yes" \
+    "/root/backups|ProtectHome=yes" "/run/user/0/backups|ProtectHome=yes" "/home|ProtectHome=yes" \
+    "/mnt/../tmp/backups|absolute path" ":local:backups|absolute path" "/mnt/./backups|absolute path" \
+    "/|whole file system"; do
+    : > "$T/calls"
+    DEST="${c%%|*}" enable --yes
+    check_rc "local path: ${c%%|*} is refused" 1 "$?"
+    says "local path: ${c%%|*}: says why" "${c#*|}"
+    check "local path: ${c%%|*}: changes nothing" 0 "$(changes)"
+done
+# A directory next to a tree is not inside it.
+for d in /var/lib/telcoin-key-backup-archives /var/lib/telcoin-key-backup2 /var/backups/telcoin2 /var/lib/telcoin2; do
+    DEST="$d" enable --yes
+    check_rc "owned tree: ${d}, next to a tree, is allowed" 0 "$?"
+    check "owned tree: ${d}, next to a tree: opened for writing" "ReadWritePaths=-${d}" "$(grep '^ReadWritePaths' "$SVC")"
+done
+# A remote in rclone.conf that writes to a local path is refused before
+# anything changes: the service may write only to a path given as the
+# destination itself. A remote of another type is allowed.
+printf '%s\n' "[nas]" "type = local" "" "[nas-alias]" "type=alias" "remote = /mnt/backups" "" \
+    "[store]" "type = s3" "provider = Minio" > "$R/etc/telcoin/backup/rclone.conf"
+for c in "nas:/mnt/backups/example-validator-1" "nas-alias:example-validator-1"; do
+    : > "$T/calls"
+    DEST="$c" enable --yes
+    check_rc "local remote: $c is refused" 1 "$?"
+    says "local remote: $c: says to give the path itself" "give the path itself as --destination"
+    check "local remote: $c: changes nothing" 0 "$(changes)"
+done
+DEST="store:example-bucket/example-validator-1" enable --yes
+check_rc "local remote: a remote of type s3 is allowed" 0 "$?"
+rm -f "$R/etc/telcoin/backup/rclone.conf"
 DEST=":sftp,host=backup.example.invalid,user=backup:/srv/backups/example-validator-1" enable --yes
 says "server room: sftp warns" "can be read and deleted"
+check "local path: a remote opens no path for writing" "" "$(grep '^ReadWritePaths' "$SVC")"
 
 # --- enable checks the destination against the environment (a warning, never a choice) ----
 
@@ -702,11 +1116,61 @@ for f in etc/systemd/system/telcoin-key-backup.service etc/systemd/system/telcoi
 done
 check "disable: removes units, runner, binaries, config and state" "" "$left"
 check "disable: takes and releases the lock" "$(printf '%s\n' lock baseline release)" "$(grep -E '^(lock|release|baseline)' "$T/calls")"
+says "disable: says what went" "Removed the units, the runner, age, rclone, the config and the state. Uploaded archives are not touched."
+check "disable: no warning" 0 "$(grep -c 'WARN' "$T/out")"
 sb status
 check_rc "status: exits 1 when off" 1 "$?"
 check_has "status: off" "Key backup: off (not enabled on this host)" "$(cat "$T/out")"
 sb disable --yes
 check_rc "disable: again is fine" 0 "$?"
+# A host set up before enable refused a destination in the state dir or the
+# lib dir: disable keeps that directory with the archives in it byte for byte,
+# removes everything of ours in it and everything else, warns, and its closing
+# line says the directory stays.
+# dis_kept NAME DESTINATION ARCHIVE_DIR KEPT_TREE OTHER_TREE CLOSING NOT_SAID
+dis_kept() {
+    local nm="$1" dest="$2" adir="$R$3" keep="$4" other="$5" sums f left=""
+    DEST="/mnt/backups/example-validator-1" enable --yes
+    check_rc "disable, ${nm}: enabled first" 0 "$?"
+    { grep -v '^DESTINATION=' "$R/etc/telcoin/backup/backup.env"; printf 'DESTINATION=%s\n' "$dest"; } > "$T/env.new"
+    cat "$T/env.new" > "$R/etc/telcoin/backup/backup.env"
+    mkdir -p "$adir"
+    printf 'ciphertext\n' > "$adir/example-validator-1-validator-20261201T000000Z-0.tar.gz.age"
+    printf 'sum\n' > "$adir/example-validator-1-validator-20261201T000000Z-0.tar.gz.age.sha256"
+    sums="$(cd "$adir" && cksum ./*)"
+    sb disable --yes
+    check_rc "disable, ${nm}: exits 0" 0 "$?"
+    check "disable, ${nm}: the archives are byte-identical" "$sums" "$(cd "$adir" 2>/dev/null && cksum ./*)"
+    check "disable, ${nm}: ${keep} stays" yes "$([[ -d "$R$keep" ]] && echo yes || echo no)"
+    check "disable, ${nm}: ${other} is removed" no "$([[ -e "$R$other" || -L "$R$other" ]] && echo yes || echo no)"
+    check "disable, ${nm}: ${keep} holds the archives and nothing of ours" \
+        "$(printf '%s\n' ./archives ./archives/example-validator-1-validator-20261201T000000Z-0.tar.gz.age \
+        ./archives/example-validator-1-validator-20261201T000000Z-0.tar.gz.age.sha256)" "$(ents "$R$keep")"
+    for f in etc/systemd/system/telcoin-key-backup.service etc/systemd/system/telcoin-key-backup.path \
+        etc/systemd/system/telcoin-key-backup.timer usr/local/libexec/telcoin/tn-key-backup \
+        etc/telcoin/backup/backup.env etc/telcoin/backup/recipients; do
+        if [[ -e "$R/$f" ]]; then left="$left $f"; fi
+    done
+    check "disable, ${nm}: removes the units, the runner and the config" "" "$left"
+    says "disable, ${nm}: warns" "${keep} stays: it holds the backup destination ${dest}, and removing it would delete the archives there. Move the archives out of it, then remove ${keep} yourself."
+    says "disable, ${nm}: says what went" "$6"
+    check "disable, ${nm}: does not say ${7}" 0 "$(grep -c -- "$7" "$T/out")"
+    rm -f "$adir/example-validator-1-validator-20261201T000000Z-0.tar.gz.age" \
+        "$adir/example-validator-1-validator-20261201T000000Z-0.tar.gz.age.sha256"
+    rmdir "$adir"
+}
+dis_kept "destination in the state dir" /var/lib/telcoin-key-backup/archives /var/lib/telcoin-key-backup/archives \
+    /var/lib/telcoin-key-backup /usr/local/lib/telcoin/backup \
+    "Removed the units, the runner, age, rclone, the config and the state. /var/lib/telcoin-key-backup stays. Uploaded archives are not touched." \
+    "were removed already"
+dis_kept "destination in the state dir through a symlink" /mnt/links/kb/archives /var/lib/telcoin-key-backup/archives \
+    /var/lib/telcoin-key-backup /usr/local/lib/telcoin/backup \
+    "Removed the units, the runner, age, rclone, the config and the state. /var/lib/telcoin-key-backup stays. Uploaded archives are not touched." \
+    "were removed already"
+dis_kept "destination in the lib dir" /usr/local/lib/telcoin/backup/archives /usr/local/lib/telcoin/backup/archives \
+    /usr/local/lib/telcoin/backup /var/lib/telcoin-key-backup \
+    "Removed the units, the runner, age, rclone, the config and the state. /usr/local/lib/telcoin/backup stays. Uploaded archives are not touched." \
+    "were removed already"
 
 # --- the host files -------------------------------------------------------------------------
 

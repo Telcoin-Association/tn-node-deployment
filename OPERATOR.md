@@ -9,8 +9,8 @@ When you need every option of a script, follow the links into the [README](READM
 
 <!-- release: remove this block when the release that CHANGELOG/scripts-v2.4.0.md describes is cut -->
 > **Not in a script release yet.**
-> `setup-backup.sh` 1.0.0, `lib/backup.sh` 1.0.0, `lib/tn-key-backup.sh` 1.0.0 and `update-scripts.sh` 2.2.3 are on `main` only.
-> `check-node.sh` 2.4.0, `firewall-setup.sh` 2.4.0, `lib/gateway.sh` 2.5.0 and the OpenTofu deployment are on `main` only too, and this runbook already describes them: sections 2.5, 2.9, 2.10 and 2.13, the worker gateway's read RPC check and the gateway and validator checks of `check-node.sh` in section 4.15, and their rows in sections 7 and 9.
+> `setup-backup.sh` 1.0.2, `lib/backup.sh` 1.1.1, `lib/tn-key-backup.sh` 1.2.0, `remove-node.sh` 2.3.1 and `update-scripts.sh` 2.2.4 are on `main` only, and this runbook already describes what they do with the key backup: sections 4.1, 4.7 and 4.12.
+> `check-node.sh` 2.4.1, `firewall-setup.sh` 2.4.1, `lib/gateway.sh` 2.5.0 and the OpenTofu deployment are on `main` only too, and this runbook already describes them: sections 2.5, 2.9, 2.10 and 2.13, the worker gateway's read RPC check and the gateway and validator checks of `check-node.sh` in section 4.15, and their rows in sections 7 and 9.
 > [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md) lists the changes.
 > On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today, there is no `setup-backup.sh`: back up the keys by hand as sections 2.5 and 4.12 describe.
 > Once you have it, [docs/key-backup.md](docs/key-backup.md) sets up automatic encrypted backups.
@@ -687,7 +687,10 @@ sudo bash ~/telcoin-node-scripts/edit-config.sh --set admission=closed
 On mainnet, `check-node.sh` checks the admission mode of a node whose stake status is Staked, Pending Activation, Active or Pending Exit, in a section `Checking admission (mainnet validator)...` after the epoch and committee report.
 It reads `ADMISSION_MODE` in `.node-meta`, else `admission.mode` in `network-config`; with neither, the node runs Open.
 Closed gives `Admission mode closed (from <source>), as mainnet validators run`.
-Any other mode, or none, gives a warning that does not count as an issue: `This node is <status> on mainnet, but its admission mode is <mode> (from <source>); mainnet validators run Closed admission with their trusted hubs. Run: sudo bash edit-config.sh --set admission=closed`, with `, then sudo bash edit-config.sh --set trusted_nodes=<hubs file>` when no trusted nodes map is recorded (`... no admission mode is set, so it runs Open; ...` when none is).
+Any other mode, or none, gives a warning that does not count as an issue: `This node is <status> on mainnet, but its admission mode is <mode> (from <source>); mainnet validators run Closed admission with their trusted hubs. Run: sudo bash edit-config.sh --set admission=closed` (`... no admission mode is set, so it runs Open; ...` when none is).
+That edit alone trusts the published trusted nodes and bootstrap servers, with your own map when one is recorded.
+When trusted nodes are set to none (`TRUSTED_NODES_LOCAL_FILE=none`), the command goes on with `, then sudo bash edit-config.sh --set trusted_nodes=default`.
+When `/etc/telcoin/chain-configs/mainnet` lacks the pinned `trusted_nodes.yaml` or `bootstrap_servers.yaml`, or holds another file there, as on a host set up by `scripts-v2.3.0`, `edit-config.sh` refuses the edit until menu 13 installs them, so the advice starts with `sudo bash edit-config.sh and choose 13) Refresh chain configs, then`.
 On a running validator, take the Day 2 steps above, through Grace.
 Off mainnet, for any other stake status, and when the status cannot be read, it says nothing.
 
@@ -714,15 +717,15 @@ The floor and the P2P source list are always on it too.
 The floor is every address in `/etc/telcoin/bootstrap-peers.yaml`, in the genesis `committee.yaml` the data dir holds and in `/etc/telcoin/trusted-nodes.yaml` (the hubs of `--trusted-nodes`), taken from each of those files that exists.
 One of the first two must exist: `trusted-nodes.yaml` never stands in for the committee, so with neither (a data dir on a disk that is not mounted, say) `on` and every resync refuse with `... committee.yaml is missing and so is /etc/telcoin/bootstrap-peers.yaml, so the P2P committee allowlist floor was not captured ...`, and the loaded table stays as it is.
 Each of the three that exists must be a regular file: a symbolic link, a directory or a FIFO at one of them refuses `on` and every resync, with a message naming the file, what is there and the repair, and the loaded table stays as it is.
-The genesis `committee.yaml` sits in the data dir the node's service user writes, and the capture runs as root, so it never follows a link there; remove what is there and put the network's copy back with `13) Refresh chain configs` in `edit-config.sh`, or for a map run `edit-config.sh --set bootstrap_peers=FILE` or `--set trusted_nodes=FILE` again, then `--p2p-committee sync`.
+The genesis `committee.yaml` sits in the data dir the node's service user writes, and the capture runs as root, so it never follows a link there; remove what is there and put the network's copy back with `13) Refresh chain configs` in `edit-config.sh`, or for a map run `edit-config.sh --set bootstrap_peers=FILE` again, or remove `trusted-nodes.yaml` (`sudo rm -r --`, since `edit-config.sh` does not replace a map that is not a regular file) and run `--set trusted_nodes=default` (the published nodes alone), `=FILE` or `=none`, then `--p2p-committee sync`.
 The tool drops a key on the second sync whose snapshot leaves it out, so a hub or committee member the node stops listing (after a restart with another `network-config`, say) stays on the list only through the floor: give a closed validator its hubs with `--trusted-nodes` and the committee with `--bootstrap-peers`.
-A genesis `committee.yaml` may carry no address at all, so a validator with neither map can have an empty floor, and `on` and every resync then say so: `The P2P committee allowlist floor holds no address: ... Nothing is protected if the node stops listing a peer: a committee member or trusted hub it leaves out is dropped on the second sync without it.`, with the `edit-config.sh --set bootstrap_peers=FILE` and `--set trusted_nodes=FILE` commands that fill it.
+A genesis `committee.yaml` may carry no address at all, so a validator with neither map can have an empty floor, and `on` and every resync then say so: `The P2P committee allowlist floor holds no address: ... Nothing is protected if the node stops listing a peer: a committee member or trusted hub it leaves out is dropped on the second sync without it.`, with the `edit-config.sh --set bootstrap_peers=FILE` and `--set trusted_nodes=FILE` commands that fill it, and on a closed mainnet node `--set trusted_nodes=default`, which installs the published trusted nodes and bootstrap servers.
 The warning does not stop `on`.
 Every resync captures the floor again, and it never takes an address out of the floor on its own.
 When the files no longer hold an address the floor has (a hub removed from `trusted-nodes.yaml`, a peers map without an address the old one had, or a genesis `committee.yaml` gone missing), the resync keeps the floor it had and warns with `The P2P committee allowlist floor was not captured again, so it keeps <addresses>: ...`; the rest of the resync goes on with that floor (the config, the units and the sync), so those addresses stay allowed, and `--p2p-committee sync` then exits 4.
 Until the floor is captured again, an address added to those files is not on it either.
 Check the files first.
-To remove a hub on purpose, take it out of the map (`edit-config.sh --set trusted_nodes=FILE`, or `=none`), then accept the smaller floor with `sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee sync --accept-floor-shrink`: the edit's own resync keeps the old floor and warns with that command, since no script passes that flag for you.
+To remove a hub on purpose, take it out of the map (`edit-config.sh --set trusted_nodes=FILE` with a map without it, `=default` to keep the published nodes alone, or `=none`), then accept the smaller floor with `sudo bash ~/telcoin-node-scripts/firewall-setup.sh --p2p-committee sync --accept-floor-shrink`: the edit's own resync keeps the old floor and warns with that command, since no script passes that flag for you.
 The hub then leaves the list at that sync, or, while the node's snapshot still lists it, on the second sync whose snapshot leaves it out.
 The signed tool `tn-p2p-allow-sync` builds the table and `telcoin-p2p-allow-sync.timer` keeps it in step every 5 minutes.
 The README's [P2P committee allowlist](README.md#p2p-committee-allowlist) is the reference: the verbs, the units, the state dir, the tool's pin and how to verify its release by hand.
@@ -946,7 +949,7 @@ Apply it when the node may restart: in Systems Manager, `Run Command`, run the d
 It runs `update-node.sh --json --apply --yes`.
 A one-way update (section 4.2; the check reports `storage_migration` true) waits on every node: the association prepares it, never applies it, and ends with `The update is prepared and waits`.
 Apply it with the same document once you accept that older releases cannot open the data dir afterwards.
-The association never runs `ui/install-ui.sh --update` or `setup-alerts.sh --refresh`: when its output (State Manager, the association, `Execution history`) shows `update-scripts.sh` printing one of them, run it yourself.
+The association never runs `ui/install-ui.sh --update`, `setup-alerts.sh --refresh` or `setup-backup.sh enable`: when its output (State Manager, the association, `Execution history`) shows `update-scripts.sh` printing one of them, run it yourself.
 A stack launched before `scripts-v2.2.0` installed `scripts-v2.1.0`, whose updater refuses every later release (section 4.1), so once setup has written `/etc/telcoin/.node-meta`, its association fails at `update-scripts.sh` on each daily run until you run the installer once in a Session Manager shell.
 That shell runs as `ssm-user` and the scripts belong to `ubuntu`, so run it the way the stack's own user data does:
 
@@ -1265,6 +1268,14 @@ In the same way, when the release changes the private alerts runner or its libra
 ```bash
 sudo bash ~/telcoin-node-scripts/setup-alerts.sh --refresh
 ```
+
+When the release changes the key backup runner or its library (`lib/tn-key-backup.sh`, `lib/backup.sh`) on a host with encrypted key backups on ([docs/key-backup.md](docs/key-backup.md)), it prints `The key backup runner or its library changed, and this host still runs the old runner and tools. Run enable again with the same options (they are in /etc/telcoin/backup/backup.env):` and the command:
+
+```bash
+sudo bash ~/telcoin-node-scripts/setup-backup.sh enable ... --yes
+```
+
+Put the options the backup was enabled with in place of `...`; until you run it, the host keeps the runner, age and rclone that the last `enable` installed.
 
 A host on `update-scripts.sh` 1.1.72 or older moves to signed releases once: its old updater takes the new `update-scripts.sh` through the old checksum channel (hashes from `main`, unsigned), which then fetches the release keys once through their published checksums (it warns `First signed release on this host: ...`), and from then on every update is a verified manifest.
 
@@ -1658,6 +1669,15 @@ Overwriting is best effort on SSDs, copy-on-write and cloud disks, and the scrip
 It shreds the Alloy ingest token file with the add-ons.
 It removes private alerts (section 4.14) first, before the node stops, so the removal sends your monitor no down heartbeat; after that the monitor gets none at all, so pause or delete it, as the script reminds you: `Pause or delete this node's monitor: a push monitor alerts on silence.`
 It removes a worker gateway (section 4.15) before the node stops too, and keeps the gateway's image and its Caddy site, naming the command that removes each.
+When it removes the keys the encrypted key backup reads ([docs/key-backup.md](docs/key-backup.md)), it turns that backup off before they go, also while another node unit remains: in the menu once you type `DELETE`, with `--json` at `--scope keys` before the node stops, and in the leftover removal; a gateway-role backup goes before the worker gateway it reads.
+While the keys stay (Enter at the `DELETE` prompt, `--scope service` or `--scope data`), the backup stays on and goes on backing them up, and the run says so and prints `sudo bash setup-backup.sh disable --yes` for when you want it off.
+It does what `setup-backup.sh disable` does: the units, the runner, age, rclone, the settings and the state go, and uploaded archives are not touched.
+In `/var/lib/telcoin-key-backup` and `/usr/local/lib/telcoin/backup` only the backup's own files go.
+A directory that still holds anything else, such as the archives of a local destination inside it (a host set up before `enable` refused that), stays, and the run warns `<dir> stays: ...` (a `warn` event with `--json`): move the files out, then remove the directory yourself.
+`/etc/telcoin/backup/rclone.conf` stays, as with `disable`, until the key deletion removes `/etc/telcoin`; the `DELETE` warning names it.
+A backup of another data dir stays and the run says so, as does one whose `backup.env` does not say what it reads when the keys go while another node unit remains.
+When the key deletion removes `/etc/telcoin`, and with it the settings of a backup that stays, the run says so at the end and prints `sudo bash setup-backup.sh enable ... --yes`: run it with the options that backup had.
+When `setup-backup.sh` or its library is not beside the script, or the backup was not removed completely (also when its removal ended early), the run prints `sudo bash setup-backup.sh disable --yes`: run it.
 With the last node unit on the host it also removes the host baseline (section 4.13) and the P2P new-flow limit (`telcoin-p2p-limit.service`, `/etc/telcoin/p2p-limit.nft` and the nftables table); while another node unit remains, both stay whole for that node, and the run says so.
 With the last node it also removes the P2P committee allowlist (section 2.10) without running `firewall-setup.sh` or the tool: the `--p2p-committee auto` timer and service first, then the sync timer, the sync service and the boot unit, with their unit files, the nftables table `inet tn_p2p_allow`, `/usr/local/libexec/telcoin/tn-p2p-allow-sync`, the runner, the engine copy and the record directory of `auto`, and last `/var/lib/telcoin-p2p-allow`, which stays when nft refused the delete.
 It deletes the table and removes the state dir holding the tool's lock, as `off` does; when a sync holds the lock for 30 seconds, both stay and the run says so: run `remove-node.sh` again once the sync has finished.
@@ -1667,6 +1687,7 @@ When no other node install remains, it also removes the host files every install
 If you keep the service user, it asks `Also remove the log-reader group 'telcoin-log'?` before it removes that group.
 
 A removal that stopped part way can be finished: run `remove-node.sh` again, and it removes what is left while `/etc/telcoin`, the backups, the data directory, the start scripts, the allowlist's timer unit or its state dir remain.
+Its list of what is left names the encrypted key backup when that backup reads a data dir or worker gateway that is left, or when its `backup.env` is missing or does not say what it reads, and it turns the backup off with them.
 Menu option `2) Wipe chain data only` keeps the keys and configuration and makes the node resync from scratch.
 It leaves private alerts on, so pause the node's monitor for the resync.
 
@@ -1800,7 +1821,8 @@ Backup.
 Setup prints `BACK UP YOUR KEYS NOW.` after key generation; section 2.5 has the commands.
 Back up `node-keys/` and `node-info.yaml`, and keep the passphrase itself offline and apart from them.
 A backup must not sit on the node's own disk, or in a snapshot or image of it.
-No script makes the backup for you.
+`setup-backup.sh` makes that backup off the host for you: once you enable it, the host encrypts `node-keys/` and `node-info.yaml` to public keys you choose and uploads the archive to storage you own, never with the passphrase ([docs/key-backup.md](docs/key-backup.md)).
+Without it, the archive of section 2.5, copied off the host, is the backup.
 
 Snapshots count as copies.
 A disk snapshot or machine image of a node holds `node-keys/`, `node-info.yaml` and the `.cred` (or the plaintext file).
@@ -1809,6 +1831,7 @@ Treat every snapshot and image as a copy of the key: the restore rule below appl
 
 Restore, only after the old host is gone and cannot start again.
 Two hosts that run one BLS key sign conflicting votes, and no script detects a second copy.
+An encrypted archive of `setup-backup.sh` is decrypted first, away from any node ([docs/key-backup.md](docs/key-backup.md) section 7); the result has the same layout, so use it in place of `telcoin-keys.tgz` below.
 On the new host, with the scripts installed (section 2.1) and the archive from section 2.5 copied into your home directory there (`scp telcoin-keys.tgz user@NEW_SERVER_IP:`):
 
 1. Create the service account and the data directory, and unpack the backup into it as that account:
@@ -1841,6 +1864,7 @@ On node releases with `keytool verify` (telcoin-network #1730) it refuses a pass
 
 Decommissioning.
 `remove-node.sh` shreds `node-keys/` when you delete the keys, the `.cred` and plaintext file, `.node-meta` and `/var/backups/telcoin`, and says that shred is best effort and is not decommissioning.
+When you delete the keys it first turns off an encrypted key backup of them and leaves its uploaded archives; when you keep them, the backup stays on (section 4.7).
 A host that held a validator key is decommissioned when its disk is destroyed or crypto-erased and every snapshot and image taken from it is deleted.
 Leaving the validator set is separate and done from the execution wallet: `beginExit()` while Active, then `unstake(address,bool)` with `false` once the status is Exited and one epoch has passed (section 6.11; `check-node.sh --address` says when `unstake` is eligible).
 `unstake` retires the address and burns its NFT.
