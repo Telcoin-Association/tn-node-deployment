@@ -1419,18 +1419,17 @@ NETWORKS = {
     32285: {"name": "Adiri Devnet", "slug": "devnet"},  # network-gated: display name of the devnet chain 32285, picked by the node's chain id
 }
 
-# Public consensus-block RPC endpoints per chain id, tried in order (first
-# success wins). Both networks front their nodes with a global load balancer, so
-# the balanced hostname goes first; devnet keeps its individual nodes as
-# network-gated: documents the testnet public RPC below
-# fallbacks for when the balancer is degraded. Testnet uses rpc.adiri.tel:
-# rpc.telcoin.network is reserved for mainnet, even though it answers for chain
-# 2017 until mainnet launches. A chain id omitted here degrades the "Network
-# Block"/"Consensus Lag" compare cards to "—".
+# Public RPC endpoints per chain id, tried in order.
+# network-gated: names the testnet public RPC on the next line
+# Mainnet's is https://rpc.telcoin.network and testnet's is rpc.adiri.tel;
+# devnet lists its load balancer first and its individual nodes after it, as
+# fallbacks. The stake read (network_stake_status) trusts an endpoint only once
+# its eth_chainId equals the node's chain id. The compare cards
+# (_network_consensus) take the first endpoint that answers
+# tn_latestConsensusHeader and do not check its chain id. A chain id omitted
+# here shows "—" on the "Network Block" and "Consensus Lag" cards.
 NETWORK_PUBLIC_RPC = {
-    # Mainnet (chain 731): the public endpoint is set at launch. Until then the
-    # list stays empty and the compare cards show "—".
-    731:   [],
+    731:   ["https://rpc.telcoin.network"],
     2017:  ["https://rpc.adiri.tel"],  # network-gated: testnet public RPC, looked up by the node's chain id
     32285: [
         "https://rpc.devnet.telcoin.network",
@@ -2330,13 +2329,12 @@ def network_stake_status(address, chain_id):
 
     Endpoints are tried in list order, skipping any that is backed off, and at
     most two are asked per call. An endpoint is trusted only once its eth_chainId
-    equals `chain_id`: a hostname can serve another chain (rpc.telcoin.network
-    answers for testnet until mainnet launches), and its registry would describe
-    the wrong network. That answer is kept for an hour, so a known endpoint only
-    gets the eth_call. An endpoint that fails, times out or gives no usable
-    answer is backed off (_endpoint_failed). Returns what registry_stake_status
-    returns: the decoded record, NO_RECORD, or None when no endpoint gave a
-    usable answer."""
+    equals `chain_id`: a hostname can serve another chain, and its registry would
+    describe the wrong network. That answer is kept for an hour, so a known
+    endpoint only gets the eth_call. An endpoint that fails, times out or gives
+    no usable answer is backed off (_endpoint_failed). Returns what
+    registry_stake_status returns: the decoded record, NO_RECORD, or None when no
+    endpoint gave a usable answer."""
     data = _registry_calldata(REGISTRY_SELECTORS["getValidator"], address) if address else None
     if data is None or chain_id is None:
         return None
