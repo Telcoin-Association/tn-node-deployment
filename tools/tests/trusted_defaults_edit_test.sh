@@ -756,7 +756,7 @@ check_has "menu 13: the merge's line" \
 check_has "menu 13: 28 privileged peers" "  ->  $(priv 28 10 18 0)" "$OUT"
 check "menu 13: the copy and the records stay" "same ADMISSION_MODE=closed TRUSTED_NODES_LOCAL_FILE=${LOCAL} TRUSTED_NODES_FILE=${DEST}" \
     "$(same "$T/in/hubs.yaml" "$LOCAL") $(records)"
-check "menu 13: restarted, then the P2P committee allowlist synced" "systemctl restart telcoin;firewall-setup --p2p-committee sync;" "$(fwcalls | sed "s# --drop-floor-from [^;]*##")"
+check "menu 13: restarted, then the P2P committee allowlist synced" "systemctl restart telcoin;firewall-setup --p2p-committee sync;" "$(fwcalls)"
 # the pins move to a tag with new parameters alone: the map is the same, nothing of
 # it is written, and the floor is synced all the same
 pin_move v1.0.2 parameters.yaml "$T/in/parameters-2.yaml"

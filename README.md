@@ -2246,9 +2246,6 @@ prints the exact fix command.
 When `systemd-creds has-tpm2` reports a TPM2 whose only gap is the three libtss2 libraries (`libtss2-esys-3.0.2-0t64`, `libtss2-rc0t64`, `libtss2-mu-4.0.1-0t64`), `tn_credential_key` installs them with `apt-get` (no recommended packages, waiting for the apt and dpkg locks, one retry after `apt-get update`) and asks again, so a mainnet keygen, `edit-config.sh --reseal`, the passphrase change and the credential migrations get `host+tpm2` with no flag.
 When it cannot install them (not root, no `apt-get`, a failed install, `TN_TPM_LIBS_INSTALL=0`), the refusal names the three packages and the `apt-get` command, and says `--allow-no-tpm` is only for a host with no TPM2. `--allow-no-tpm` stays as the last resort. The host audit reports the missing libraries as a warning.
 
-### firewall-setup.sh v2.4.1, edit-config.sh v2.2.7 -- an edit that removes trusted nodes drops them from the P2P allowlist floor (#103)
-`edit-config.sh` now passes the old `trusted-nodes.yaml` to its resync as `firewall-setup.sh --p2p-committee sync --drop-floor-from FILE`. The floor may then lose the addresses that old file named and no other floor file names, and nothing else: an address the edit did not remove (a genesis validator, a data disk that is not mounted) keeps today's refusal (exit 4, `--accept-floor-shrink`), and a floor the capture would leave without an address is never shrunk.
-
 ### opentofu/ -- a validator and its worker gateway on AWS, Google Cloud or Azure (new)
 `opentofu/` holds root modules for AWS, Google Cloud and Azure that build a validator host and a worker-gateway host in one private network ([opentofu/README.md](opentofu/README.md), [OPERATOR.md section 2.13](OPERATOR.md#213-deploy-with-opentofu)).
 The tool is OpenTofu (`tofu`), and a Terragrunt layer in `opentofu/terragrunt/` generates the client-side state encryption.

@@ -95,8 +95,7 @@
 # $TN_P2P_STUB_STATUS, when set, as the status file of --state-dir (default
 # $TN_ROOT_PREFIX/var/lib/telcoin-p2p-allow), and exits 2 when that directory is
 # missing, as the tool does. A capture-floor that exits 0 writes
-# $TN_P2P_STUB_FLOOR, when set, as the floor file of --state-dir the same way,
-# or $TN_P2P_STUB_FLOOR_OLD when the file named is old-trusted-nodes.yaml.
+# $TN_P2P_STUB_FLOOR, when set, as the floor file of --state-dir the same way.
 # Not updater-tracked. bash 3.2 safe.
 # =============================================================================
 
@@ -707,7 +706,7 @@ STUB
 # tn-p2p-allow-sync stand-in (tools/tests/fwstub.sh): records each call, answers
 # from the TN_P2P_STUB_* knobs.
 state="${TN_ROOT_PREFIX:-}/var/lib/telcoin-p2p-allow"
-key="" json=false next="" onlyold=""
+key="" json=false next=""
 for a in "$@"; do
     if [ -n "$next" ]; then
         [ "$next" = state ] && state="$a"
@@ -721,7 +720,6 @@ for a in "$@"; do
         --json) json=true ;;
         --version) [ -n "$key" ] || key=VERSION ;;
         -*) ;;
-        */old-trusted-nodes.yaml) onlyold="$a" ;;
         *)
             if [ -z "$key" ]; then
                 case "$a" in
@@ -780,11 +778,7 @@ if [ "$key" = CAPTURE_FLOOR ] && [ -n "${TN_P2P_STUB_FLOOR+x}" ] && [ "$rc" = 0 
         echo "tn-p2p-allow-sync stub: state directory $state is missing" >&2
         exit 2
     fi
-    if [ -n "$onlyold" ] && [ -n "${TN_P2P_STUB_FLOOR_OLD+x}" ]; then
-        printf '%s\n' "$TN_P2P_STUB_FLOOR_OLD" > "$state/floor"
-    else
-        printf '%s\n' "$TN_P2P_STUB_FLOOR" > "$state/floor"
-    fi
+    printf '%s\n' "$TN_P2P_STUB_FLOOR" > "$state/floor"
 fi
 [ -z "$out" ] || printf '%s\n' "$out"
 exit "$rc"

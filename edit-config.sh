@@ -208,7 +208,7 @@ if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/d
 fi
 unset _tn_old
 
-readonly SCRIPT_VERSION="2.2.7"
+readonly SCRIPT_VERSION="2.2.6"
 
 # The largest bootstrap peers file accepted. A map of a few dozen peers is a
 # few KiB, and the whole map travels as one command-line argument.
@@ -1141,7 +1141,6 @@ edit_baseline_refresh() {
 # fails.
 edit_committee_resync() {
     local f mode rc=0 hit=false
-    local -a drop=()
     [[ ${#EDIT_BK_FILES[@]} -gt 0 && "$EDIT_CC_REFRESHED" != true ]] || hit=true
     for f in ${EDIT_BK_FILES[@]+"${EDIT_BK_FILES[@]}"}; do
         case "${f##*/}" in
@@ -1158,15 +1157,7 @@ edit_committee_resync() {
     edit_unlock
     edit_step "Syncing the P2P committee allowlist with the edit"
     rc=0
-    # An edit that replaced trusted-nodes.yaml lets the sync drop the addresses that edit
-    # took out of the floor, and only those (--drop-floor-from, the old file's copy).
-    for f in ${EDIT_BK_FILES[@]+"${!EDIT_BK_FILES[@]}"}; do
-        if [[ "${EDIT_BK_FILES[$f]##*/}" == "trusted-nodes.yaml" && -n "${EDIT_BK_COPIES[$f]}" \
-              && -f "${EDIT_BK_COPIES[$f]}" && ! -L "${EDIT_BK_COPIES[$f]}" ]]; then
-            drop+=(--drop-floor-from "${EDIT_BK_COPIES[$f]}")
-        fi
-    done
-    bash "${SCRIPT_DIR}/firewall-setup.sh" --p2p-committee sync ${drop[@]+"${drop[@]}"} < /dev/null 3>&- || rc=$?
+    bash "${SCRIPT_DIR}/firewall-setup.sh" --p2p-committee sync < /dev/null 3>&- || rc=$?
     case "$rc" in
         0) ;;
         3) edit_warn "The P2P committee allowlist keeps its last-good set for now (the node may not answer yet after its restart); telcoin-p2p-allow-sync.timer syncs it again within 5 minutes." ;;

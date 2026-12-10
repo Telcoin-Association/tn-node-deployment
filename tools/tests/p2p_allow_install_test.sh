@@ -680,41 +680,6 @@ cfk_run
 unset TN_P2P_STUB_RC_CAPTURE_FLOOR
 check "floor shrink: a failed scratch capture: its exit code, named, the floor kept, no scratch dir left" "4|1|same|1|" \
     "$RC|$(grep -c 'capture-floor /etc/telcoin/bootstrap-peers.yaml /var/lib/telcoin/genesis/committee.yaml failed (exit 4)' "$T/err")|$(same_floor)|$(grep -c ' capture-floor ' "$REC.log")|$(ls -A "$TN_FW_SNAP_PARENT")"
-# --drop-floor-from (an edit that took entries out of trusted-nodes.yaml): the floor
-# may lose only addresses that old file named, and never its last address
-OLDT="$T/old-trusted-nodes.yaml"
-printf 'x: {}\n' > "$OLDT"
-printf '# floor 1\n192.0.2.1\n198.18.0.77\n' > "$FW_ALLOW_DIR/floor"
-cp "$FW_ALLOW_DIR/floor" "$T/floor.before"
-export TN_P2P_STUB_FLOOR="# floor 1
-192.0.2.1"
-export TN_P2P_STUB_FLOOR_OLD="# floor 1
-198.18.0.77"
-FW_FLOOR_DROP_FROM="$OLDT" cfk_run
-check "floor drop: the departed address leaves, rc 0, nothing kept, the new floor, named" "0||# floor 1
-192.0.2.1|1" \
-    "$RC|$FW_FLOOR_KEPT|$(cat "$FW_ALLOW_DIR/floor")|$(grep -c 'Dropped from the P2P committee allowlist floor: 198.18.0.77' "$T/out")"
-check "floor drop: the scratch dirs are gone" "" "$(ls -A "$TN_FW_SNAP_PARENT")"
-# an address the removed file did not name (a genesis validator, an unmounted disk) is kept
-printf '# floor 1\n192.0.2.1\n198.18.0.77\n203.0.113.9\n' > "$FW_ALLOW_DIR/floor"
-cp "$FW_ALLOW_DIR/floor" "$T/floor.before"
-FW_FLOOR_DROP_FROM="$OLDT" cfk_run
-check "floor drop: a lost address the old file did not name keeps the floor, only it named" "0|203.0.113.9|same" \
-    "$RC|$FW_FLOOR_KEPT|$(same_floor)"
-# the capture would leave no address: never emptied, kept as it is
-printf '# floor 1\n198.18.0.77\n' > "$FW_ALLOW_DIR/floor"
-cp "$FW_ALLOW_DIR/floor" "$T/floor.before"
-export TN_P2P_STUB_FLOOR="# floor 1"
-FW_FLOOR_DROP_FROM="$OLDT" cfk_run
-check "floor drop: a floor that would be empty is kept" "0|198.18.0.77|same" "$RC|$FW_FLOOR_KEPT|$(same_floor)"
-# without the flag the same shrink is still kept
-export TN_P2P_STUB_FLOOR="# floor 1
-192.0.2.1"
-printf '# floor 1\n192.0.2.1\n198.18.0.77\n' > "$FW_ALLOW_DIR/floor"
-cp "$FW_ALLOW_DIR/floor" "$T/floor.before"
-cfk_run
-check "floor drop: no flag, the shrink is kept as before" "0|198.18.0.77|same" "$RC|$FW_FLOOR_KEPT|$(same_floor)"
-unset TN_P2P_STUB_FLOOR_OLD TN_P2P_STUB_FLOOR
 printf '# floor 1\n' > "$FW_ALLOW_DIR/floor"
 cfk_run
 check "floor shrink: a saved floor without an address is not compared" "0|--state-dir $FW_ALLOW_DIR capture-floor $PEERS $GEN" "$RC|$(cat "$REC.log")"
