@@ -42,7 +42,7 @@
 # Version (tracked by update-scripts.sh). Plain, not readonly, so a second
 # source cannot trip on a readonly redefinition.
 # shellcheck disable=SC2034  # read by update-scripts.sh
-BACKUP_VERSION="1.0.1"
+BACKUP_VERSION="1.1.0"
 
 __BACKUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
@@ -73,6 +73,10 @@ BK_TIMER="telcoin-key-backup.timer"
 # Results for the caller.
 BK_ERR=""
 BK_ARCH=""
+BK_RECIPIENTS_FILE=""
+# The download dir of bk_deps_install while it exists; setup-backup.sh removes
+# it on exit (bk_work_remove), also after a signal.
+BK_WORK=""
 
 bk_p() { printf '%s\n' "${TN_ROOT_PREFIX:-}$1"; }
 
@@ -119,6 +123,43 @@ bk_server_room() {
         /^\[/ { inside = 0 }
         inside && $1 == "type" && $2 == "=" && $3 ~ /^(local|sftp|smb|ftp|webdav)$/ { found = 1 }
         END { exit found ? 0 : 1 }
+    ' "$conf" 2>/dev/null
+}
+
+# bk_local_dir DEST -- print the directory of a local destination (an absolute
+# path or a :local: path) with repeated and trailing slashes removed; rc 1 when
+# DEST is not one. A named remote of type local is not seen here (bk_conf_local).
+bk_local_dir() {
+    local d
+    case "$1" in
+        /*) d="$1" ;;
+        :local:* | :local,*) d="${1#:local}"; d="${d#*:}" ;;
+        *) return 1 ;;
+    esac
+    d="$(printf '%s' "$d" | tr -s /)"
+    while [[ "$d" == */ && "$d" != / ]]; do d="${d%/}"; done
+    printf '%s\n' "$d"
+}
+
+# bk_conf_local DEST -- rc 0 when DEST names a remote whose section in
+# rclone.conf has type = local, or type = alias with a remote that is a local
+# path (/... or :local:...).
+bk_conf_local() {
+    local name conf
+    case "$1" in
+        :* | /*) return 1 ;;
+        *:*) name="${1%%:*}" ;;
+        *) return 1 ;;
+    esac
+    conf="$(bk_p "$KB_ETC_DIR")/rclone.conf"
+    [[ -r "$conf" ]] || return 1
+    awk -v want="[$name]" '
+        { l = $0; gsub(/[ \t\r]/, "", l) }
+        l == want { inside = 1; next }
+        l ~ /^\[/ { inside = 0 }
+        inside && l ~ /^type=/ { type = substr(l, 6) }
+        inside && l ~ /^remote=/ { remote = substr(l, 8) }
+        END { exit (type == "local" || (type == "alias" && remote ~ /^(\/|:local[:,])/)) ? 0 : 1 }
     ' "$conf" 2>/dev/null
 }
 
@@ -343,13 +384,32 @@ bk_dest_mismatch() {
 
 # bk_precheck RECIPIENTS_FILE -- check everything enable needs before it changes
 # anything: the KB_* settings the caller set (kb_config_check), the recipient
-# list (kb_recipients_read), the role's files (kb_role_check), the CPU (bk_arch)
-# and that no other role is enabled here. rc 0, or 1 with BK_ERR.
+# list (kb_recipients_read), the role's files (kb_role_check), a local
+# destination the service can write, the CPU (bk_arch) and that no other role is
+# enabled here. rc 0 (BK_RECIPIENTS_FILE names the file read), or 1 with BK_ERR.
 bk_precheck() {
-    local have
+    local have dir
     BK_ERR=""
     if ! kb_config_check || ! kb_recipients_read "$1" "$KB_MIN_RECIPIENTS" || ! kb_role_check; then
         BK_ERR="$KB_ERR"
+        return 1
+    fi
+    BK_RECIPIENTS_FILE="$1"
+    # The service sees /tmp and /var/tmp as its own empty directories, removed
+    # after each run (PrivateTmp=yes), and /home, /root and /run/user not at all
+    # (ProtectHome=yes); it may write only the directory of a local destination.
+    if dir="$(bk_local_dir "$KB_DESTINATION")"; then
+        case "$dir" in
+            /) BK_ERR="DESTINATION / would let the backup service write to the whole file system; use a directory such as /mnt/backups/${KB_NODE_NAME}" ;;
+            */./* | */. | */../* | */..) BK_ERR="a local DESTINATION must be an absolute path without . or .. parts: ${dir}" ;;
+            /tmp | /tmp/* | /var/tmp | /var/tmp/*) BK_ERR="DESTINATION ${dir} is under /tmp or /var/tmp, which the backup service sees as its own empty directory, removed after each run (PrivateTmp=yes); use a directory such as /mnt/backups/${KB_NODE_NAME}" ;;
+            /home | /home/* | /root | /root/* | /run/user | /run/user/*) BK_ERR="DESTINATION ${dir} is under /home, /root or /run/user, which the backup service cannot see (ProtectHome=yes); use a directory such as /mnt/backups/${KB_NODE_NAME}" ;;
+            /*) ;;
+            *) BK_ERR="a local DESTINATION must be an absolute path without . or .. parts: ${dir:-(empty)}" ;;
+        esac
+        [[ -z "$BK_ERR" ]] || return 1
+    elif bk_conf_local "$KB_DESTINATION"; then
+        BK_ERR="DESTINATION ${KB_DESTINATION} names a remote in ${KB_ETC_DIR}/rclone.conf that writes to a local path, and the backup service may write only to a path given as the destination itself; give the path itself as --destination, such as /mnt/backups/${KB_NODE_NAME}"
         return 1
     fi
     bk_arch || return 1
@@ -417,10 +477,20 @@ bk_deps_ok() {
     return 0
 }
 
+# bk_work_remove -- remove BK_WORK when it is set.
+bk_work_remove() {
+    if [[ -n "$BK_WORK" ]]; then
+        rm -rf -- "$BK_WORK"
+        BK_WORK=""
+    fi
+}
+
 # bk_deps_install -- install the pinned age and rclone for BK_ARCH unless they
 # are installed already (bk_deps_ok). Both archives are downloaded and checked
 # against the pins, and both binaries against the pinned version, before either
-# is installed. rc 0; 2 with BK_ERR (nothing installed by this call).
+# is installed. The download dir (BK_WORK, 0700) is in BK_LIB_DIR, not in
+# TMPDIR: a /tmp mounted noexec would stop the version check. rc 0; 2 with
+# BK_ERR (nothing installed by this call).
 bk_deps_install() {
     local work a="$BK_ARCH" age_file rcl_file f want got v member rc=0 pins_text
     BK_ERR=""
@@ -431,21 +501,22 @@ bk_deps_install() {
     age_file="age-${BK_AGE_VERSION}-linux-${a}.tar.gz"
     rcl_file="rclone-${BK_RCLONE_VERSION}-linux-${a}.zip"
     member="rclone-${BK_RCLONE_VERSION}-linux-${a}/rclone"
-    if ! work="$(mktemp -d "${TMPDIR:-/tmp}/tn-backup-deps.XXXXXXXX")"; then
-        BK_ERR="a temp dir cannot be made"
+    if ! work="$(mktemp -d "$(bk_p "$BK_LIB_DIR")/deps.XXXXXXXX")"; then
+        BK_ERR="a download dir cannot be made in ${BK_LIB_DIR}"
         return 2
     fi
+    BK_WORK="$work"
     print_info "Downloading ${age_file} and ${rcl_file}"
     if ! bk_fetch "${BK_AGE_URL}/${BK_AGE_VERSION}/${age_file}" "${work}/${age_file}" \
         || ! bk_fetch "${BK_RCLONE_URL}/${BK_RCLONE_VERSION}/${rcl_file}" "${work}/${rcl_file}"; then
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="the download from github.com failed; check this host's https access and run enable again"
         return 2
     fi
     while IFS=' ' read -r _ _ f want; do
         got="$(kb_sha256 < "${work}/${f}")" || got=""
         if [[ "$got" != "$want" ]]; then
-            rm -rf -- "$work"
+            bk_work_remove
             BK_ERR="the sha256 of ${f} is ${got:-unreadable}, not the pinned ${want}; nothing was installed"
             return 2
         fi
@@ -458,25 +529,25 @@ bk_deps_install() {
         python3 -I -c 'import sys, zipfile
 sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "${work}/${rcl_file}" "$member" > "${work}/rclone" || rc=2
     else
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="unzip or python3 is needed to unpack rclone (apt-get install unzip)"
         return 2
     fi
     if [[ $rc -ne 0 ]]; then
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="age or rclone could not be unpacked from the checked archives"
         return 2
     fi
     chmod 0755 "${work}/age" "${work}/rclone"
     v="$("${work}/age" --version 2>/dev/null)" || v=""
     if [[ "$v" != "$BK_AGE_VERSION" ]]; then
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="the unpacked age reports '${v}', not ${BK_AGE_VERSION}"
         return 2
     fi
     v="$("${work}/rclone" version 2>/dev/null)" || v=""
     if [[ "${v%%$'\n'*}" != "rclone ${BK_RCLONE_VERSION}" ]]; then
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="the unpacked rclone reports '${v%%$'\n'*}', not rclone ${BK_RCLONE_VERSION}"
         return 2
     fi
@@ -488,12 +559,35 @@ sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "${work
     if ! tn_install_root_binary "${work}/age" "$(bk_p "$KB_BIN_DIR")/age" \
         || ! tn_install_root_binary "${work}/rclone" "$(bk_p "$KB_BIN_DIR")/rclone" \
         || ! tn_write_root_file "$(bk_p "$BK_LIB_DIR")/pins" 0644 <<< "$pins_text"; then
-        rm -rf -- "$work"
+        bk_work_remove
         BK_ERR="age and rclone could not be installed in ${KB_BIN_DIR}"
         return 2
     fi
-    rm -rf -- "$work"
+    bk_work_remove
     print_ok "Installed age ${BK_AGE_VERSION} and rclone ${BK_RCLONE_VERSION} (sha256 checked) in ${KB_BIN_DIR}"
+    return 0
+}
+
+# bk_recipients_check -- encrypt nothing to each recipient in KB_RECIPIENTS with
+# the installed age, which also checks what kb_recipients_read cannot (the
+# bech32 checksum). rc 0; 1 with BK_ERR naming the first line of
+# BK_RECIPIENTS_FILE that age refuses.
+bk_recipients_check() {
+    local age k n line
+    age="$(bk_p "$KB_BIN_DIR")/age"
+    for k in "${KB_RECIPIENTS[@]}"; do
+        "$age" -e -r "$k" -o /dev/null < /dev/null 2>/dev/null && continue
+        n=0
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            n=$((n + 1))
+            line="${line%$'\r'}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [[ "$line" == "$k" ]] && break
+        done < "$BK_RECIPIENTS_FILE"
+        BK_ERR="line ${n} of ${BK_RECIPIENTS_FILE} is a recipient that age refuses (${k:0:20}...): check it for a typo; the recipients, backup.env and the units were not changed"
+        return 1
+    done
     return 0
 }
 
@@ -534,9 +628,12 @@ bk_recipients_text() {
 
 # bk_service_text -- telcoin-key-backup.service: a oneshot as root (node-keys/
 # belongs to the service user, 0700) that can read every file and write only its
-# own state dir and /tmp, cannot see the BLS passphrase or the TPM, and keeps
-# only the capability to read and search.
+# own state dir, /tmp and the directory of a local destination, cannot see the
+# BLS passphrase or the TPM, and keeps only the capability to read and search.
+# The - lets a run start when that directory is gone (an unmounted share), so
+# the run fails and status says so.
 bk_service_text() {
+    local dir
     printf '%s\n' \
         '[Unit]' \
         'Description=Telcoin encrypted key backup' \
@@ -574,6 +671,9 @@ bk_service_text() {
         'LockPersonality=yes' \
         'SystemCallArchitectures=native' \
         'LimitCORE=0'
+    if dir="$(bk_local_dir "$KB_DESTINATION")"; then
+        printf '%s\n' "ReadWritePaths=-${dir}"
+    fi
 }
 
 # bk_path_text -- telcoin-key-backup.path: start the service when the role's
@@ -617,13 +717,19 @@ bk_status_line() {
 }
 
 # bk_apply -- install and start everything for the KB_* settings (after
-# bk_precheck). rc 0; 2 a step failed (BK_ERR says what is left); 3 installed,
-# but the first backup run failed.
+# bk_precheck). rc 0; 1 age refuses a recipient (only age and rclone may have
+# been installed); 2 a step failed (BK_ERR says what is left); 3 installed, but
+# the first backup run failed.
 bk_apply() {
-    local path_had=0 path_wrote=0 sysd result
+    local path_had=0 path_wrote=0 sysd result dir
     BK_ERR=""
     sysd="$(bk_p /etc/systemd/system)"
     print_step "Installing encrypted key backups (${KB_ROLE}, ${KB_NODE_NAME})"
+    # The service cannot make a local destination's directory (ProtectSystem=strict).
+    if dir="$(bk_local_dir "$KB_DESTINATION")" && ! _bk_dir "$dir" 0700; then
+        BK_ERR="the destination directory ${dir} could not be made; nothing else was changed"
+        return 2
+    fi
     if ! _bk_dir /etc/telcoin 0755 || ! _bk_dir "$KB_ETC_DIR" 0755 always \
         || ! _bk_dir /usr/local/lib/telcoin 0755 || ! _bk_dir "$BK_LIB_DIR" 0755 always \
         || ! _bk_dir "$KB_BIN_DIR" 0755 always || ! _bk_dir /usr/local/libexec/telcoin 0755; then
@@ -631,6 +737,7 @@ bk_apply() {
         return 2
     fi
     bk_deps_install || return 2
+    bk_recipients_check || return 1
     bk_install_runner || return 2
     if ! _bk_write "$(bk_p "$KB_ETC_DIR")/recipients" 0644 "$(bk_recipients_text)" \
         || ! _bk_write "$(bk_p "$KB_ETC_DIR")/backup.env" 0644 "$(bk_env_text)"; then
@@ -657,6 +764,9 @@ bk_apply() {
     fi
     print_ok "Installed: ${BK_PATH_UNIT} (on a key or config change) and ${BK_TIMER} (daily)"
     print_info "Running the first backup now"
+    # Forget the last upload, so that the first run uploads to the destination
+    # as it is now, also when the inputs did not change.
+    rm -f -- "$(bk_p "$KB_STATE_DIR")/uploaded"
     if ! systemctl start "$BK_SERVICE"; then
         BK_ERR="the first backup run failed: $(bk_status_line last_error). See setup-backup.sh status and journalctl -u ${BK_SERVICE}"
         return 3
@@ -716,11 +826,12 @@ _bk_time() {
         || printf '%s\n' "$1"
 }
 
-# bk_status -- print the backup's settings, units and last run. rc 0 when it is
-# on, both units are active and the last run uploaded or found nothing changed;
-# 1 otherwise. Needs no root.
+# bk_status -- print the backup's settings, units, last run and the version of
+# the runner that made it (with a hint when this checkout holds another one).
+# rc 0 when it is on, both units are active and the last run uploaded or found
+# nothing changed; 1 otherwise. Needs no root.
 bk_status() {
-    local env pu tm res err n ok=0
+    local env pu tm res err n rv ok=0
     env="$(bk_p "$KB_ETC_DIR")/backup.env"
     if [[ ! -f "$env" ]]; then
         printf '%s\n' "Key backup: off (not enabled on this host)"
@@ -740,6 +851,7 @@ bk_status() {
     tm="$(systemctl is-active "$BK_TIMER" 2>/dev/null)" || true
     res="$(bk_status_line result)"
     err="$(bk_status_line last_error)"
+    rv="$(bk_status_line version)"
     printf '%s\n' "Key backup: on" \
         "  role:          ${KB_ROLE}" \
         "  node:          ${KB_NODE_NAME}" \
@@ -752,6 +864,12 @@ bk_status() {
         "  last upload:   $(_bk_time "$(bk_status_line last_upload)")" \
         "  last archive:  $(bk_status_line last_archive)" \
         "  last error:    ${err:-none}"
+    if [[ -n "$rv" && "$rv" != "$KEY_BACKUP_VERSION" ]]; then
+        printf '%s\n' "  runner:        ${rv} (this checkout has ${KEY_BACKUP_VERSION})" \
+            "                 run setup-backup.sh enable again with the same options to install it"
+    else
+        printf '%s\n' "  runner:        ${rv:-no run yet}"
+    fi
     if [[ -n "$KB_LOCK_MODE" ]]; then
         printf '%s\n' "  object lock:   ${KB_LOCK_MODE}, ${KB_LOCK_DAYS} days"
     fi

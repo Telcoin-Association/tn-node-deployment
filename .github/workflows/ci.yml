@@ -10,6 +10,8 @@ name: CI
 # default; each job asks for read access to the contents only.
 # One run per ref: a new push to a pull request cancels the run still going
 # for its old head. Runs for main and for tags queue instead.
+# Every job sets timeout-minutes, a few times its usual run time, so a hung
+# test or tool fails the job instead of holding it for GitHub's 360 minutes.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -31,6 +33,7 @@ jobs:
   parse-linux:
     name: bash -n (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -54,6 +57,7 @@ jobs:
   parse-macos:
     name: bash -n and bash-3.2 lint (macOS bash 3.2)
     runs-on: macos-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -90,6 +94,7 @@ jobs:
   shellcheck:
     name: shellcheck
     runs-on: ubuntu-latest  # shellcheck is preinstalled on ubuntu runners
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -126,6 +131,7 @@ jobs:
   fixture-tests:
     name: fixture tests (Linux bash 5)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -136,7 +142,10 @@ jobs:
       # A documentation-only change (tools/ci-scope.sh kind) needs no fixture
       # run, so the step exits 0 at once. Not a step `if:`: a skipped required
       # check counts as passed. run.sh runs the files in parallel
-      # (TN_TEST_JOBS, default: the processors).
+      # (TN_TEST_JOBS, default: the processors). Under GitHub Actions it ends
+      # with an ::error:: line per failing file (ten at most), so the run's
+      # summary page names the files and their FAIL lines; the docker jobs
+      # pass GITHUB_ACTIONS in with -e for that.
       - name: tools/tests under bash 5
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -151,6 +160,7 @@ jobs:
   fixture-tests-bash32:
     name: fixture tests (Linux bash 3.2)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -171,8 +181,38 @@ jobs:
               echo "documentation-only change: nothing to test"
               exit 0
           fi
-          docker run --rm -v "$PWD:/w" -w /w \
+          docker run --rm -e GITHUB_ACTIONS -v "$PWD:/w" -w /w \
               bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
+              bash tools/tests/run.sh
+
+  fixture-tests-root:
+    name: fixture tests (Ubuntu 24.04 root)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The same suite as root with the GNU tools in the digest-pinned
+      # ubuntu:24.04 image, nothing installed. The checks that need root in a
+      # container (/.dockerenv), GNU cp and useradd run only here: the
+      # updater's backup and rollback, edit-config's backup and restore, the
+      # storage migration's backups and the naming migration. Not the runner
+      # with sudo: it has no /.dockerenv, so those checks would skip.
+      - name: tools/tests as root (docker)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$(bash tools/ci-scope.sh --base "${BASE_SHA:-$BEFORE_SHA}" kind)" = docs-only ]; then
+              echo "documentation-only change: nothing to test"
+              exit 0
+          fi
+          docker run --rm -e GITHUB_ACTIONS -v "$PWD:/w" -w /w \
+              ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
               bash tools/tests/run.sh
 
   fixture-tests-macos:
@@ -181,6 +221,7 @@ jobs:
     # and the Linux bash 3.2 job covers bash 3.2 there. Not a required check.
     if: github.event_name != 'pull_request'
     runs-on: macos-latest
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -193,6 +234,7 @@ jobs:
   hardening-lint:
     name: hardening lints
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -216,6 +258,7 @@ jobs:
   manifest:
     name: release manifest
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -276,10 +319,30 @@ jobs:
             fi
           fi
           bash tools/check-gateway-pin.sh
+      # The tn-p2p-allow-sync pin of lib/common.sh (TN_P2P_ALLOW_VERSION and
+      # TN_P2P_ALLOW_TARBALL_SHA256) must be the tarball hash that release's
+      # SHA256SUMS gives, and its SHA256SUMS.asc must verify against
+      # lib/release-keys, as on a host. --check downloads the two files, runs
+      # no gh and writes nothing. When it runs: as the step above, with the
+      # tool in place of the gateway files.
+      - name: Check the tn-p2p-allow-sync pin against its signed release
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = "pull_request" ] && [ -n "$BASE_SHA" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            changed="$(git diff --name-only "$BASE_SHA" HEAD)"
+            if ! grep -qE '^(lib/common\.sh|lib/release-keys/.+|tools/pin-p2p-allow\.sh|\.github/workflows/(ci|publish-installer)\.yml|MANIFEST|MANIFEST\.asc|RELEASE)$' <<< "$changed"; then
+              echo "No pin, release key, release or check changed: the tn-p2p-allow-sync pin is not checked."
+              exit 0
+            fi
+          fi
+          bash tools/pin-p2p-allow.sh --check
 
   ui-tests:
     name: Node Manager UI tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -309,6 +372,7 @@ jobs:
   checksums:
     name: checksum freshness
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -346,6 +410,7 @@ jobs:
   cfn-lint:
     name: cfn lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -388,6 +453,7 @@ jobs:
     # release tag's run as failed.
     if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:

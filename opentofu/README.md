@@ -70,6 +70,7 @@ cd opentofu/terragrunt/validator-1
 terragrunt apply
 ```
 
+A state or a `terraform.tfvars` that a direct apply left in the root's directory is not copied into a validator directory's run: each plans against its own state and its own inputs.
 In the rest of this page, `terragrunt` takes the place of `tofu` there: `terragrunt output -raw next_steps`, `terragrunt apply`.
 
 Either way, the first apply creates the network, both static IPs, every firewall rule and the validator host; no gateway VM yet.
@@ -313,6 +314,8 @@ Turn one on only when you want that copy in your own account, and give it the ca
 Only the principals in `writers` may upload to it and only those in `readers` may read it.
 Nothing on the hosts uploads the archive: you do, from your workstation, as [Upload the archive to the backup store](#upload-the-archive-to-the-backup-store) says.
 The BLS passphrase never goes into it.
+The encrypted key backups that a host makes by itself are another thing: `setup-backup.sh enable` turns them on, and they need storage and a host identity of their own, set up as [docs/key-backup.md](../docs/key-backup.md) says, because `node_keys_backup` gives the hosts no access to its store.
+A host gets `setup-backup.sh` with the first scripts release that holds it; `scripts-v2.3.0` does not.
 
 `data_disk_snapshots` takes scheduled snapshots of the data disk, which the output `data_disk_snapshots.policy` names, and keeps `daily_retention` daily and `monthly_retention` monthly ones.
 On Google Cloud and Azure only daily snapshots are kept, because a Compute Engine snapshot schedule runs hourly, daily or weekly and Azure Backup for disks keeps daily snapshots only: set `monthly_retention = 0` there, or the plan refuses it.
@@ -417,7 +420,8 @@ The three roots give the same outputs.
 
 ## State
 
-The roots have no backend block, so the state is a local `terraform.tfstate` unless you add a backend of your own beside the root, or use the Terragrunt layer.
+The roots have no backend block, so the state is a local `terraform.tfstate` in the root's directory unless you add a backend of your own beside the root.
+Through the Terragrunt layer it is a local `terraform.tfstate` in each validator directory, beside its `terragrunt.hcl` and outside `.terragrunt-cache`, unless `state.hcl` (below) puts it in a bucket; a copy of a validator directory is a copy of its state.
 Where to keep it is your choice.
 It holds resource IDs, addresses and the rendered first-boot input, the hubs map included: all public, nothing secret.
 Keep it anyway: without it OpenTofu no longer knows the resources it made, and they stay in the cloud.

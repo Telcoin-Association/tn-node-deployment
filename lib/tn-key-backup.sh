@@ -14,9 +14,10 @@
 #
 # run reads /etc/telcoin/backup/backup.env (KEY=value lines, read key by key and
 # never sourced) and /etc/telcoin/backup/recipients, then:
-#   1. hashes the role's files, the recipients and the destination; when the hash
-#      equals the one of the last successful upload it records an unchanged check
-#      and exits 0;
+#   1. hashes the role's files, the recipients, the destination, the Object
+#      Lock settings and the rclone.conf the run uses; when the hash equals the
+#      one of the last successful upload and that upload is younger than the
+#      refresh period (KB_REFRESH_DAYS) it records an unchanged check and exits 0;
 #   2. refuses (exit 1, nothing uploaded) on fewer recipients than
 #      MIN_RECIPIENTS, a recipient that is not a native age key (post-quantum
 #      age1pq1 or X25519 age1), a list that mixes the two kinds, or a refusal
@@ -47,7 +48,8 @@
 # missing.
 #
 # The tools: age and rclone from /usr/local/lib/telcoin/backup/bin (the pinned
-# copies setup-backup.sh installs), else from PATH.
+# copies setup-backup.sh installs). run fails (exit 2) when either is missing;
+# pack falls back to age on PATH.
 #
 # State: STATE_DIRECTORY (systemd sets it; default /var/lib/telcoin-key-backup):
 #   uploaded   the inputs hash of the last successful upload (0600)
@@ -74,7 +76,7 @@
 
 # Version (tracked by update-scripts.sh). Plain, not readonly, so a second
 # source of this file cannot trip on a readonly redefinition.
-KEY_BACKUP_VERSION="1.1.0"
+KEY_BACKUP_VERSION="1.2.0"
 
 KB_ETC_DIR="/etc/telcoin/backup"
 KB_BIN_DIR="/usr/local/lib/telcoin/backup/bin"
@@ -84,6 +86,18 @@ KB_CADDY_DATA_DIR="/var/lib/caddy/.local/share/caddy"
 KB_DEFAULT_DATA_DIR="/var/lib/telcoin"
 KB_DEFAULT_MIN_RECIPIENTS=2
 KB_MAX_RECIPIENTS=32
+# With unchanged inputs a run uploads again once the last upload is this many
+# days old (half the Object Lock days, at least 1, when that is less). The runs
+# never read the destination, so this is how a store that lost the archive
+# (emptied, recreated, a lifecycle rule) gets one again. The daily timer
+# (OnCalendar=daily, RandomizedDelaySec=1h) starts the run that finds the period
+# over up to about a day and an hour after it ends. With a lock of 3 days or
+# more, the period plus that delay stays inside the lock, so the next archive is
+# locked before the last one's retention ends, as long as the host is up and
+# the runs succeed. With 1 or 2 days the period is 1 day, and the next upload
+# can come up to about 2 days and an hour after the last: for up to about a day
+# and an hour (1 day) or an hour (2 days) no archive is locked.
+KB_REFRESH_DAYS=30
 KB_ENV_KEYS="ROLE NODE_NAME DATA_DIR DESTINATION MIN_RECIPIENTS S3_OBJECT_LOCK_MODE S3_OBJECT_LOCK_RETAIN_DAYS"
 # No read, list or head: the destination is never checked, the bucket or
 # container is never checked or created, and an uploaded object is not read
@@ -103,8 +117,27 @@ KB_BECH32_RE='^[023456789acdefghjklmnpqrstuvwxyz]+$'
 KB_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
 KB_PATH_RE='^/[A-Za-z0-9._/-]*$'
 KB_DEST_RE='^[A-Za-z0-9:/._@+=,-]+$'
-# A connection-string option that holds a credential (lower-cased first).
-KB_DEST_SECRET_RE='(^|[,:])(access_key_id|secret_access_key|session_token|sas_url|key|account_key|pass|password|token|client_secret|service_account_credentials|connection_string|key_pem)='
+# A connection-string option that holds a credential or an account detail,
+# matched in the lower-cased destination: every option name that rclone 1.76.0
+# marks as a password or as sensitive (`rclone config providers`: IsPassword or
+# Sensitive). The pattern takes every name that ends in key, keys, token, pass,
+# password, passphrase, secret or credentials (a digit may follow), and
+# KB_DEST_SECRET_NAMES the marked names it misses. account (the Azure storage
+# account in the documented destination), sse_kms_key_id (a KMS key's id) and
+# host, user and url (named by the documented SFTP and WebDAV destinations) are
+# marked as sensitive, but they are identifiers, not credentials, so they stay
+# allowed.
+KB_DEST_SECRET_NAMES="access_grant|access_key_id|account_id|api_url|app_id|apple_id"
+KB_DEST_SECRET_NAMES+="|application_credential_id|application_credential_name|authorization"
+KB_DEST_SECRET_NAMES+="|base_folder_uuid|client_id|client_uid|cloud_name|compartment"
+KB_DEST_SECRET_NAMES+="|connection_string|cookies|deleted_id|device_id|domain|drive_id|email"
+KB_DEST_SECRET_NAMES+="|impersonate|impersonate_admin|key_pem|mnemonic|msi_client_id"
+KB_DEST_SECRET_NAMES+="|msi_mi_res_id|msi_object_id|namenode|namespace|plex_username"
+KB_DEST_SECRET_NAMES+="|project_number|root_folder_id|root_folder_slug|root_id|sas_url"
+KB_DEST_SECRET_NAMES+="|service_principal_name|session_id|spn|sse_customer_key_base64"
+KB_DEST_SECRET_NAMES+="|sse_customer_key_md5|team_drive|tenant|tenant_domain|tenant_id"
+KB_DEST_SECRET_NAMES+="|user_id|user_project|username|workspace_id|workstation"
+KB_DEST_SECRET_RE="(^|[,:])([a-z0-9_.]*(key|keys|token|pass|password|passphrase|secret|credentials)[0-9]*|${KB_DEST_SECRET_NAMES})="
 
 # What the functions leave for their caller.
 KB_ERR=""
@@ -141,8 +174,9 @@ kb_sha256() {
 }
 
 # kb_config_check [pack] -- check KB_ROLE, KB_NODE_NAME, KB_DATA_DIR,
-# KB_DESTINATION (not for pack), KB_MIN_RECIPIENTS and the lock settings; fill in
-# the defaults of an empty data dir and minimum. rc 0, or 1 with KB_ERR.
+# KB_DESTINATION (not for pack), KB_MIN_RECIPIENTS and the lock settings (which
+# need an S3 destination, kb_dest_is_s3); fill in the defaults of an empty data
+# dir and minimum. rc 0, or 1 with KB_ERR.
 kb_config_check() {
     local re lower
     KB_ERR=""
@@ -200,10 +234,36 @@ kb_config_check() {
     lower="$(printf '%s' "$KB_DESTINATION" | tr '[:upper:]' '[:lower:]')"
     re="$KB_DEST_SECRET_RE"
     if [[ "$lower" =~ $re ]]; then
-        KB_ERR="DESTINATION carries a credential; keep a stored credential in ${KB_ETC_DIR}/rclone.conf (root 0600) and name its remote instead"
+        KB_ERR="DESTINATION carries a credential or an account detail (${BASH_REMATCH[2]}); keep it in ${KB_ETC_DIR}/rclone.conf (root 0600) and name its remote instead"
+        return 1
+    fi
+    # rclone passes the --s3-object-lock-* flags to S3 only; any other backend
+    # ignores them and the archive would have no retention.
+    if [[ -n "$KB_LOCK_MODE" ]] && ! kb_dest_is_s3; then
+        KB_ERR="S3_OBJECT_LOCK_MODE works only with an S3 destination: an :s3 path, or a remote whose section in ${KB_ETC_DIR}/rclone.conf has type = s3; for other storage, drop the Object Lock settings and turn on the storage's own retention"
         return 1
     fi
     return 0
+}
+
+# kb_dest_is_s3 -- rc 0 when KB_DESTINATION is an on-the-fly :s3 path, or names
+# a remote whose section in rclone.conf has type = s3. A local path, another
+# backend, or a remote missing from rclone.conf (or no rclone.conf) is rc 1.
+kb_dest_is_s3() {
+    local d="$KB_DESTINATION" conf="${TN_ROOT_PREFIX:-}${KB_ETC_DIR}/rclone.conf"
+    case "$d" in
+        :s3:* | :s3,*) return 0 ;;
+        :* | /*) return 1 ;;
+        *:*) ;;
+        *) return 1 ;;
+    esac
+    [[ -f "$conf" && -r "$conf" ]] || return 1
+    LC_ALL=C awk -v want="[${d%%[,:]*}]" '
+        { line = $0; sub(/\r$/, "", line); sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+        substr(line, 1, 1) == "[" { inside = (line == want); next }
+        inside { gsub(/[ \t]/, "", line); if (line == "type=s3") found = 1 }
+        END { exit found ? 0 : 1 }
+    ' "$conf" 2>/dev/null
 }
 
 # kb_env_read FILE -- read backup.env key by key into the KB_* settings and check
@@ -380,14 +440,19 @@ _kb_hash_each() {
     done
 }
 
-# kb_inputs_hash -- the sha256 of what decides an upload: the role, the node
-# name, the destination, the recipients and the sha256 of every file the role
-# archives (after kb_role_check). rc 1 when a file cannot be read.
+# kb_inputs_hash [CONF] covers the role, node name, destination, Object Lock
+# policy, the content of CONF (the rclone.conf the run uses, if any),
+# recipients and every archived file. Returns 1 when a file cannot be read.
 kb_inputs_hash() {
-    local list
+    local list conf=""
     list="$(cd "$KB_TAR_BASE" && find "${KB_TAR_MEMBERS[@]}" -type f -print0 | LC_ALL=C sort -z | _kb_hash_each)" || return 1
+    if [[ -n "${1:-}" ]]; then
+        conf="$(kb_sha256 < "$1")" || return 1
+    fi
     {
         printf 'role=%s\nnode=%s\ndestination=%s\n' "$KB_ROLE" "$KB_NODE_NAME" "$KB_DESTINATION"
+        printf 's3_object_lock_mode=%s\ns3_object_lock_days=%s\n' "$KB_LOCK_MODE" "$KB_LOCK_DAYS"
+        printf 'rclone_conf=%s\n' "$conf"
         printf 'recipient=%s\n' "${KB_RECIPIENTS[@]}"
         printf '%s\n' "$list"
     } | kb_sha256
@@ -453,14 +518,14 @@ kb_pack() {
     return 0
 }
 
-# kb_tool NAME -- the path of the pinned NAME, else NAME on PATH. rc 1 when neither.
-kb_tool() {
+# kb_pinned_tool NAME prints the installed executable's path or returns 1.
+kb_pinned_tool() {
     local p="${TN_ROOT_PREFIX:-}${KB_BIN_DIR}/$1"
     if [[ -f "$p" && ! -L "$p" && -x "$p" ]]; then
         printf '%s\n' "$p"
         return 0
     fi
-    command -v "$1" 2>/dev/null
+    return 1
 }
 
 # kb_dest_join DEST NAME -- DEST/NAME (no slash after a bare "remote:").
@@ -518,7 +583,7 @@ kb_status_write() {
 
 # kb_run -- one backup run from the installed config (see the header).
 kb_run() {
-    local etc="${TN_ROOT_PREFIX:-}${KB_ETC_DIR}" state hash last age rclone conf f tmp
+    local etc="${TN_ROOT_PREFIX:-}${KB_ETC_DIR}" state hash last age rclone conf f tmp up now period days
     state="${STATE_DIRECTORY:-${TN_ROOT_PREFIX:-}${KB_STATE_DIR}}"
     if [[ ! -d "$state" ]] && ! mkdir -p -- "$state"; then
         kb_log 3 "failed: the state dir ${state} cannot be made"
@@ -531,23 +596,43 @@ kb_run() {
         kb_status_write "$state" refused "$KB_ERR"
         return 1
     fi
-    if ! hash="$(kb_inputs_hash)" || [[ -z "$hash" ]]; then
-        KB_ERR="the ${KB_ROLE} files cannot be read"
+    if ! age="$(kb_pinned_tool age)" || ! rclone="$(kb_pinned_tool rclone)"; then
+        KB_ERR="the pinned age or rclone executable is missing or unusable; run setup-backup.sh enable"
+        kb_log 3 "failed: ${KB_ERR}"
+        kb_status_write "$state" failed "$KB_ERR"
+        return 2
+    fi
+    conf=""
+    if [[ -f "${etc}/rclone.conf" ]]; then
+        conf="${etc}/rclone.conf"
+    fi
+    if ! hash="$(kb_inputs_hash "$conf")" || [[ -z "$hash" ]]; then
+        KB_ERR="the ${KB_ROLE} files${conf:+ or ${conf}} cannot be read"
         kb_log 3 "failed: ${KB_ERR}"
         kb_status_write "$state" failed "$KB_ERR"
         return 2
     fi
     last="$(cat "${state}/uploaded" 2>/dev/null)" || last=""
     if [[ "$hash" == "$last" ]]; then
-        kb_log 6 "unchanged since the last upload ($(kb_state_get last_archive "${state}/status"))"
-        kb_status_write "$state" unchanged
-        return 0
-    fi
-    if ! age="$(kb_tool age)" || ! rclone="$(kb_tool rclone)"; then
-        KB_ERR="age or rclone is not installed; run setup-backup.sh enable"
-        kb_log 3 "failed: ${KB_ERR}"
-        kb_status_write "$state" failed "$KB_ERR"
-        return 2
+        # A last upload that is missing, unreadable or in the future is due.
+        up="$(kb_state_get last_upload "${state}/status")"
+        now="$(date -u +%s)"
+        period="$KB_REFRESH_DAYS"
+        if [[ -n "$KB_LOCK_MODE" ]] && (( KB_LOCK_DAYS / 2 < period )); then
+            period=$(( KB_LOCK_DAYS / 2 ))
+            (( period >= 1 )) || period=1
+        fi
+        if [[ "$up" =~ ^[0-9]{1,12}$ && "$now" =~ ^[0-9]+$ ]] && (( 10#$up <= now )); then
+            days=$(( (now - 10#$up) / 86400 ))
+            if (( now - 10#$up < period * 86400 )); then
+                kb_log 6 "unchanged since the last upload ($(kb_state_get last_archive "${state}/status")), which is ${days} days old"
+                kb_status_write "$state" unchanged
+                return 0
+            fi
+            kb_log 6 "the inputs are unchanged and the last upload is ${days} days old; uploading again (every ${period} days)"
+        else
+            kb_log 6 "the inputs are unchanged and the time of the last upload is missing or in the future; uploading again"
+        fi
     fi
     tmp="${TMPDIR:-/tmp}"
     if ! KB_SCRATCH="$(mktemp -d "${tmp%/}/tn-key-backup.XXXXXXXX")"; then
@@ -561,10 +646,6 @@ kb_run() {
         kb_log 3 "failed: ${KB_ERR}"
         kb_status_write "$state" failed "$KB_ERR"
         return 2
-    fi
-    conf=""
-    if [[ -f "${etc}/rclone.conf" ]]; then
-        conf="${etc}/rclone.conf"
     fi
     for f in "$KB_ARCHIVE" "${KB_ARCHIVE}.sha256"; do
         if ! kb_upload "$f" "$rclone" "$conf"; then
@@ -628,7 +709,7 @@ kb_pack_cmd() {
         kb_log 3 "refused: ${KB_ERR}"
         return 1
     fi
-    if ! KB_AGE="$(kb_tool age)"; then
+    if ! KB_AGE="$(kb_pinned_tool age || command -v age 2>/dev/null)"; then
         kb_log 3 "failed: age is not installed"
         return 2
     fi

@@ -6,6 +6,7 @@
 # makes is a system account (no fixed UID), and an account at UID 1101 an older
 # setup made passes on a re-run. Maintainer tooling (not updater-tracked).
 # bash 3.2 safe.
+# run.sh: alone (as root it adds and removes service accounts)
 # shellcheck source=tools/tests/lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 eval "$(tn_test_source_common)"

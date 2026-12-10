@@ -16,7 +16,8 @@
 #              unit and the timer, takes and releases the update lock, refreshes
 #              the host baseline and runs the first backup (which uploads);
 #   idempotent a second enable with the same inputs downloads nothing, rewrites
-#              nothing, uploads nothing and exits 0; a damaged install is
+#              nothing, uploads a new archive and exits 0 (run with the same
+#              inputs uploads nothing); a damaged install is
 #              repaired; a download that does not match its pin exits 2 and
 #              installs nothing; a first run that fails exits 3;
 #   status     on and off, as root and not, the server-room warning;
@@ -74,6 +75,7 @@ mkdir -p "$T/sb/lib" "$T/bin" "$T/dl" "$T/tmp" "$T/remote" "$T/fx" \
 : > "$T/systemctl.log"
 : > "$T/rclone.argv"
 : > "$T/age.argv"
+: > "$T/exec.log"
 
 sha() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -103,9 +105,14 @@ cat > "$T/fx/age/age" <<'STUB'
 out=""; n=0; line=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --version) echo v1.4.0; exit 0 ;;
+        --version) echo "$0" >> "$SBT_DIR/exec.log"; echo v1.4.0; exit 0 ;;
         -o) out="$2"; line="$line -o OUT"; shift 2; continue ;;
-        -r) n=$((n + 1)); line="$line -r $2"; shift 2; continue ;;
+        -r)
+            if [ -n "${SBT_AGE_REFUSE:-}" ] && [ "$2" = "$SBT_AGE_REFUSE" ]; then
+                echo "age: error: malformed recipient \"$2\": invalid checksum" >&2
+                exit 1
+            fi
+            n=$((n + 1)); line="$line -r $2"; shift 2; continue ;;
         *) line="$line $1" ;;
     esac
     shift
@@ -131,7 +138,7 @@ mk_rclone_zip() { # ARCH
     mkdir -p "$d"
     cat > "$d/rclone" <<'STUB'
 #!/bin/sh
-case "$1" in version|--version) echo "rclone v1.76.0"; exit 0 ;; esac
+case "$1" in version|--version) echo "$0" >> "$SBT_DIR/exec.log"; echo "rclone v1.76.0"; exit 0 ;; esac
 { printf '%s|' "$@"; echo; } | sed "s#$SBT_DIR/tmp/[^/|]*/#SCRATCH/#g" >> "$SBT_DIR/rclone.argv"
 if [ -n "${SBT_RCLONE_FAIL:-}" ]; then echo "rclone: stand-in failure" >&2; exit 1; fi
 if [ "$1" = copyto ]; then cp "$2" "$SBT_DIR/remote/${3##*/}"; fi
@@ -264,7 +271,10 @@ while [ $# -gt 0 ]; do
     shift
 done
 echo "$url" >> "$SBT_DIR/curl.log"
+echo "$out" >> "$SBT_DIR/exec.log"
 [ -n "${SBT_CURL_FAIL:-}" ] && exit 22
+# The installer is stopped (systemctl stop, Ctrl-C) during the download.
+if [ -n "${SBT_CURL_TERM:-}" ]; then kill -TERM "$PPID"; exit 22; fi
 [ -f "$SBT_DIR/dl/${url##*/}" ] || exit 22
 cp "$SBT_DIR/dl/${url##*/}" "$out"
 STUB
@@ -539,6 +549,31 @@ check "enable: the first run uploaded the archive and its .sha256" "2" "$(find "
 check "enable: age got the three recipients" "age -e -r $K1 -r $K2 -r $K3 -o OUT" "$(tail -n1 "$T/age.argv")"
 check "enable: takes and releases the lock, refreshes the baseline" "$(printf '%s\n' lock baseline release)" \
     "$(grep -E '^(lock|release|baseline)' "$T/calls")"
+# The archives are downloaded, and the binaries run for their version check, in
+# a directory under the install dir (a /tmp mounted noexec cannot stop them).
+check "enable: downloads and checks the tools in the install dir" "4 under $B/" \
+    "$(grep -c "^$B/[^/]*/[^/]*\$" "$T/exec.log") under $B/"
+check "enable: removes the download dir" "bin pins" "$(cd "$B" && echo *)"
+
+# A recipient in the right format that age refuses (a typo in its checksum)
+# stops enable on a new host before the runner, the recipients, backup.env or a
+# unit is written.
+KT="age1${Q57}y"
+printf '%s\n' "# key holders (fake keys)" "$K1" "" "  $KT" "$K2" > "$T/rcp-typo"
+F="$T/fresh"
+mkdir -p "$F/etc/systemd/system"
+: > "$T/systemctl.log"
+TN_ROOT_PREFIX="$F" SBT_AGE_REFUSE="$KT" enable --recipients-file "$T/rcp-typo" --yes
+check_rc "a recipient age refuses: exits 1" 1 "$?"
+says "a recipient age refuses: names the line and the start of the key" "line 4 of $T/rcp-typo is a recipient that age refuses (${KT:0:20}"
+left=""
+for f in usr/local/libexec/telcoin/tn-key-backup etc/telcoin/backup/recipients etc/telcoin/backup/backup.env \
+    etc/systemd/system/telcoin-key-backup.service etc/systemd/system/telcoin-key-backup.path \
+    etc/systemd/system/telcoin-key-backup.timer; do
+    if [[ -e "$F/$f" ]]; then left="$left $f"; fi
+done
+check "a recipient age refuses: writes no runner, recipients, backup.env or unit" "" "$left"
+check "a recipient age refuses: enables and starts nothing" "" "$(cat "$T/systemctl.log")"
 
 # --- idempotent re-enable -----------------------------------------------------------------
 
@@ -548,9 +583,13 @@ u="$(lines "$T/rclone.argv")"
 enable --yes
 check_rc "re-enable: exits 0" 0 "$?"
 check "re-enable: downloads nothing" "$c" "$(lines "$T/curl.log")"
-check "re-enable: uploads nothing" "$u" "$(lines "$T/rclone.argv")"
+check "re-enable: the first run uploads the archive and its .sha256 again" "$((u + 2))" "$(lines "$T/rclone.argv")"
 check "re-enable: rewrites no file" "" "$(grep -E '^(write|install) ' "$T/calls")"
-says "re-enable: says the backup is unchanged" "unchanged"
+says "re-enable: says where the archive is" "First run: uploaded"
+u="$(lines "$T/rclone.argv")"
+sb run
+check_rc "run with the same inputs: exits 0" 0 "$?"
+check "run with the same inputs: uploads nothing" "$u" "$(lines "$T/rclone.argv")"
 
 rm -f "$B/bin/rclone"
 enable --yes
@@ -573,8 +612,22 @@ mv -f "$T/rclone.good" "$T/dl/rclone-v1.76.0-linux-amd64.zip"
 enable --yes
 check_rc "pin mismatch: the next enable repairs it" 0 "$?"
 
+# enable stopped with SIGTERM during the download leaves no download directory
+# behind and releases the lock.
+rm -f "$B/bin/rclone"
+mkdir -p "$T/tmpdir"
+: > "$T/calls"
+SBT_CURL_TERM=1 TMPDIR="$T/tmpdir" enable --yes 2>/dev/null
+check_rc "a stopped download: exits 143" 143 "$?"
+check "a stopped download: leaves nothing in the install dir or TMPDIR" "bin pins|" \
+    "$(cd "$B" && echo *)|$(ls -A "$T/tmpdir")"
+check "a stopped download: releases the lock" "$(printf '%s\n' lock release)" "$(grep -E '^(lock|release)' "$T/calls")"
+enable --yes
+check_rc "a stopped download: the next enable repairs it" 0 "$?"
+
 # --- status -------------------------------------------------------------------------------
 
+sb run
 sb status
 check_rc "status: exits 0 when on and the last run worked" 0 "$?"
 o="$(cat "$T/out")"
@@ -591,6 +644,25 @@ check_has "status: last error" "  last error:    none" "$o"
 check_lacks "status: no server-room warning for S3" "warning" "$o"
 SBT_UID=1000 sb status
 check_rc "status: works without root" 0 "$?"
+
+# status names the installed runner's version (from its status file) and, when
+# this checkout holds another one, says how to install it.
+KV="$(grep -m1 '^KEY_BACKUP_VERSION=' "$TN_TEST_REPO/lib/tn-key-backup.sh" | cut -d'"' -f2)"
+ST="$R/var/lib/telcoin-key-backup/status"
+check_has "status: the runner's version" "  runner:        ${KV}" "$o"
+check_lacks "status: no hint when the runner is this checkout's" "enable again" "$o"
+cp "$ST" "$T/status.saved"
+sed 's/^version=.*/version=0.9.0/' "$T/status.saved" > "$ST"
+sb status
+check_rc "status: an older runner: still exits 0" 0 "$?"
+o="$(cat "$T/out")"
+check_has "status: an older runner: both versions" "  runner:        0.9.0 (this checkout has ${KV})" "$o"
+check_has "status: an older runner: how to install this checkout's" \
+    "                 run setup-backup.sh enable again with the same options to install it" "$o"
+rm -f "$ST"
+sb status
+check_has "status: no run yet" "  runner:        no run yet" "$(cat "$T/out")"
+mv -f "$T/status.saved" "$ST"
 
 # --- run ------------------------------------------------------------------------------------
 
@@ -628,13 +700,56 @@ case "$(tail -n1 "$T/rclone.argv")" in
     *) check "object lock: the flags" "*--s3-object-lock-mode|GOVERNANCE|...|30d|*" "$(tail -n1 "$T/rclone.argv")" ;;
 esac
 
+SVC="$R/etc/systemd/system/telcoin-key-backup.service"
+check "local path: an S3 destination opens no path for writing" "" "$(grep '^ReadWritePaths' "$SVC")"
+: > "$T/calls"
 DEST="/mnt/backups/example-validator-1" enable --yes
 check_rc "server room: a local path is allowed" 0 "$?"
 says "server room: enable warns" "can be read and deleted"
+check "local path: enable makes the missing directory, root 0700" "dir /mnt/backups/example-validator-1 0700" \
+    "$(grep '^dir /mnt/' "$T/calls")"
+check "local path: the directory is 0700" 700 "$(stat -c %a "$R/mnt/backups/example-validator-1" 2>/dev/null)"
+check "local path: the service may write there, and nowhere else" "ReadWritePaths=-/mnt/backups/example-validator-1" \
+    "$(grep '^ReadWritePaths' "$SVC")"
 sb status
 says "server room: status warns" "can be read and deleted"
+: > "$T/calls"
+DEST=":local:/mnt/backups/example-validator-2/" enable --yes
+check_rc "local path: a :local: path is allowed" 0 "$?"
+check "local path: :local: makes the directory" "dir /mnt/backups/example-validator-2 0700" "$(grep '^dir /mnt/' "$T/calls")"
+check "local path: :local: opens the directory for writing" "ReadWritePaths=-/mnt/backups/example-validator-2" \
+    "$(grep '^ReadWritePaths' "$SVC")"
+# A directory the service cannot see, or one that is not a plain absolute path,
+# is refused before anything changes.
+for c in "/tmp/backups|PrivateTmp=yes" "/var/tmp|PrivateTmp=yes" "//tmp//backups/|PrivateTmp=yes" ":local:/tmp/backups|PrivateTmp=yes" \
+    ":local,nounc=true:/var/tmp/backups|PrivateTmp=yes" "/home/backup/keys|ProtectHome=yes" \
+    "/root/backups|ProtectHome=yes" "/run/user/0/backups|ProtectHome=yes" "/home|ProtectHome=yes" \
+    "/mnt/../tmp/backups|absolute path" ":local:backups|absolute path" "/mnt/./backups|absolute path" \
+    "/|whole file system"; do
+    : > "$T/calls"
+    DEST="${c%%|*}" enable --yes
+    check_rc "local path: ${c%%|*} is refused" 1 "$?"
+    says "local path: ${c%%|*}: says why" "${c#*|}"
+    check "local path: ${c%%|*}: changes nothing" 0 "$(changes)"
+done
+# A remote in rclone.conf that writes to a local path is refused before
+# anything changes: the service may write only to a path given as the
+# destination itself. A remote of another type is allowed.
+printf '%s\n' "[nas]" "type = local" "" "[nas-alias]" "type=alias" "remote = /mnt/backups" "" \
+    "[store]" "type = s3" "provider = Minio" > "$R/etc/telcoin/backup/rclone.conf"
+for c in "nas:/mnt/backups/example-validator-1" "nas-alias:example-validator-1"; do
+    : > "$T/calls"
+    DEST="$c" enable --yes
+    check_rc "local remote: $c is refused" 1 "$?"
+    says "local remote: $c: says to give the path itself" "give the path itself as --destination"
+    check "local remote: $c: changes nothing" 0 "$(changes)"
+done
+DEST="store:example-bucket/example-validator-1" enable --yes
+check_rc "local remote: a remote of type s3 is allowed" 0 "$?"
+rm -f "$R/etc/telcoin/backup/rclone.conf"
 DEST=":sftp,host=backup.example.invalid,user=backup:/srv/backups/example-validator-1" enable --yes
 says "server room: sftp warns" "can be read and deleted"
+check "local path: a remote opens no path for writing" "" "$(grep '^ReadWritePaths' "$SVC")"
 
 # --- enable checks the destination against the environment (a warning, never a choice) ----
 

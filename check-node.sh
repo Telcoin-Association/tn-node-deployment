@@ -40,7 +40,7 @@ source "${SCRIPT_DIR}/lib/common.sh"
 # else should abort the run.
 set +e
 
-readonly SCRIPT_VERSION="2.4.0"
+readonly SCRIPT_VERSION="2.4.1"
 readonly STALE_THRESHOLD_SECONDS=60
 # WorkerConfigs system contract: numWorkers() is the number of workers every
 # committee member must run.
@@ -1877,7 +1877,7 @@ network_config_admission_mode() {
 # node's network-config, else unset, which the node runs as Open. Silent off
 # mainnet, for any other stake status and when the status cannot be read.
 check_admission_mainnet() {
-    local st meta mode="" src="" rc=0 dd nc fix
+    local st meta mode="" src="" rc=0 dd nc fix ccd f
     have_fns tn_detect_network node_stake_status || return 0
     [[ "$(tn_detect_network 2>/dev/null || true)" == "mainnet" ]] || return 0
     st="$(stake_status_for_rule)"
@@ -1917,9 +1917,25 @@ check_admission_mainnet() {
         print_ok "Admission mode closed (from ${src}), as mainnet validators run"
         return 0
     fi
+    # edit-config.sh's admission=closed merges the published trusted nodes and
+    # bootstrap servers into the node's trusted nodes, with the operator's own map
+    # when one is recorded, unless TRUSTED_NODES_LOCAL_FILE is none: that node trusts
+    # none of them until trusted_nodes is default. The merge reads the pinned copies
+    # of both files in the chain-config directory and refuses while one is missing or
+    # does not match its pin, as on a host set up before trusted_nodes.yaml was
+    # pinned; menu 13 installs them.
     fix="sudo bash edit-config.sh --set admission=closed"
-    if [[ -z "$(meta_get TRUSTED_NODES_FILE 2>/dev/null || true)" ]]; then
-        fix="${fix}, then sudo bash edit-config.sh --set trusted_nodes=<hubs file>"
+    if [[ "$(meta_get TRUSTED_NODES_LOCAL_FILE 2>/dev/null || true)" == "none" ]]; then
+        fix="${fix}, then sudo bash edit-config.sh --set trusted_nodes=default"
+    fi
+    if have_fns tn_chain_configs_dir tn_chain_config_extra_check; then
+        ccd="$(tn_chain_configs_dir mainnet)"
+        for f in trusted_nodes.yaml bootstrap_servers.yaml; do
+            if ! tn_chain_config_extra_check "$ccd" mainnet "$f" 2>/dev/null; then
+                fix="sudo bash edit-config.sh and choose 13) Refresh chain configs, then ${fix}"
+                break
+            fi
+        done
     fi
     if [[ -n "$mode" ]]; then
         print_warn "This node is $(stake_label "$st") on mainnet, but its admission mode is ${mode} (from ${src}); mainnet validators run Closed admission with their trusted hubs. Run: ${fix}"
