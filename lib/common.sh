@@ -7201,7 +7201,10 @@ TN_TPM_LIBS_PKGS="libtss2-esys-3.0.2-0t64 libtss2-rc0t64 libtss2-mu-4.0.1-0t64"
 
 # tn_tpm2_libs_missing -- rc 0 when the TPM2 itself is there (no "-firmware" or "-driver")
 # and only the libtss2 libraries are missing: has-tpm2's "-libraries" line, or, with no
-# output, its exit status (the bit mask of missing parts: 16 is the libraries alone).
+# output, its exit status. That status is the bit mask of the missing parts (1 firmware,
+# 2 driver, 4 system, 8 subsystem, 16 libraries), so it counts only with 16 set and 1 and 2
+# clear. 126 (cannot execute), 127 (not found) and 128 or more (a signal) come from the
+# shell, not from has-tpm2, and are not masks.
 tn_tpm2_libs_missing() {
     local out="" rc=0
     command -v systemd-creds >/dev/null 2>&1 || return 1
@@ -7211,7 +7214,7 @@ tn_tpm2_libs_missing() {
         *-firmware*|*-driver*) return 1 ;;
         *-libraries*) return 0 ;;
     esac
-    [[ -z "$out" ]] && (( rc >= 16 && rc < 128 && (rc & 16) == 16 ))
+    [[ -z "$out" ]] && (( rc >= 16 && rc < 126 && (rc & 16) == 16 && (rc & 3) == 0 ))
 }
 
 # tn_tpm_libs_install -- install the three libraries with apt-get, quiet (the caller may sit

@@ -203,6 +203,35 @@ rm -f "$REC/apt.argv"
 STUB_TPM=1 tn_credential_key mainnet >/dev/null 2>&1 || true
 check "libs: no TPM at all runs no apt-get" "no" "$([ -e "$REC/apt.argv" ] && echo yes || echo no)"
 
+# With no output, has-tpm2's status is the bit mask of the missing parts (1 firmware,
+# 2 driver, 4 system, 8 subsystem, 16 libraries). Only 16 with 1 and 2 clear means a TPM2
+# whose libraries are missing; 27 is what a host with no TPM2 and no libraries answers.
+rm -f "$REC/libs-installed" "$REC/apt.argv"
+for row in "16 0 libraries" "24 0 subsystem and libraries" "27 1 firmware, driver, subsystem and libraries" "18 1 driver and libraries" "127 1 not found"; do
+    set -- $row
+    st="$1" want="$2"
+    shift 2
+    rc=0; STUB_TPM="$st" tn_tpm2_libs_missing || rc=$?
+    if [[ "$want" == 0 ]]; then what="missing"; else what="not missing"; fi
+    check_rc "libs: no output, status ${st} ($*): ${what}" "$want" "$rc"
+done
+# A systemd-creds that cannot be executed (status 126) is not a mask either. Its directory
+# holds the apt-get and id shims and no other systemd-creds, so the shell finds no
+# executable one further on PATH. It would answer 16 if it ran. Each call runs in a
+# subshell, so the PATH change leaves this shell's command hash alone.
+mkdir -p "$T/bin126"
+printf '#!/bin/sh\nexit 16\n' > "$T/bin126/systemd-creds"
+chmod 0644 "$T/bin126/systemd-creds"
+cp "$T/bin/apt-get" "$T/bin/id" "$T/bin126/"
+rm -f "$REC/libs-installed" "$REC/apt.argv"
+rc=0; ( PATH="$T/bin126"; tn_tpm2_libs_missing ) || rc=$?
+check_rc "libs: systemd-creds cannot be executed (126): not missing" 1 "$rc"
+check "libs: testnet, systemd-creds cannot be executed: host key" "host" "$( (PATH="$T/bin126"; tn_credential_key testnet) 2>/dev/null)"
+rc=0; out="$( (PATH="$T/bin126"; tn_credential_key mainnet) 2>&1 >/dev/null)" || rc=$?
+check_rc "libs: mainnet, systemd-creds cannot be executed: refused" 1 "$rc"
+check_has "libs: mainnet, systemd-creds cannot be executed: no usable TPM2" "yes" "$(grep -q 'No usable TPM2 on this host' <<< "$out" && echo yes)"
+check "libs: systemd-creds cannot be executed runs no apt-get" "no" "$(exists "$REC/apt.argv")"
+
 # ---- tn_store_credential ----------------------------------------------------------------
 PASS='st0re-Pa$$ @c|d'
 fixture testnet credential
