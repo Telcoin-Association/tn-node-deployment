@@ -2237,6 +2237,13 @@ prints the exact fix command.
 > ([CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md)).
 > `scripts-v2.3.0` ends at `lib/common.sh v2.2.12` below.
 
+### telcoin-ui v2.1.6 -- a mainnet node asks https://rpc.telcoin.network
+`NETWORK_PUBLIC_RPC` lists `https://rpc.telcoin.network` for mainnet (chain 731); the list was empty.
+On a mainnet node the Node Manager UI reads the node's `getValidator` record from that endpoint once its `eth_chainId` answers chain 731, the same check as on every network.
+The "Network Block" and "Consensus Lag" cards show that endpoint's block and the node's lag against it.
+Before, a mainnet node's role came from the node itself or the saved answer, and both cards showed a dash.
+See [Validator view](#validator-view).
+
 ### lib/backup.sh v1.1.1 and remove-node v2.3.1 -- enable refuses a local destination in a directory of the node scripts, and disable and remove-node never delete archives
 Fix for a local destination inside the backup's own state dir (`/var/lib/telcoin-key-backup`): `enable` accepted it, and `disable` and `remove-node.sh` then removed that directory with the archives in it.
 - `enable` refuses a local destination in a directory that belongs to the node scripts, which `remove-node.sh` or `disable` removes or removes files from (the backup's own two directories, the data dir, `/etc/telcoin`, `/opt/telcoin`, `/var/backups/telcoin` and the rest of the list in [docs/key-backup.md section 4](docs/key-backup.md#4-choose-and-set-up-the-storage)). It checks the path as written and as the file system resolves it, so a symlink cannot lead around a check (a symlink to `/` included), and refuses a path it cannot resolve, or any path while a directory of that list cannot be resolved, naming that directory.
@@ -2341,7 +2348,8 @@ See [Node admission settings](#node-admission-settings).
 It needs lib/common.sh 2.2.14 or later.
 
 ### lib/common.sh v2.2.15 — the explorers are telscan.xyz
-`TESTNET_EXPLORER` is now `https://adiri.telscan.xyz` and `MAINNET_EXPLORER` `https://telscan.xyz`; both were `https://telscan.io`. Setup shows and records them.
+`TESTNET_EXPLORER` is now `https://adiri.telscan.xyz` and `MAINNET_EXPLORER` `https://telscan.xyz`; both were `https://telscan.io`. Setup shows them.
+The documents name both addresses of each network: `https://adiri.telscan.io` and `https://adiri.telscan.xyz` for the testnet, `https://telscan.io` and `https://telscan.xyz` for mainnet.
 
 ### lib/common.sh v2.2.14 — trusted_nodes.yaml and committee_peers.yaml pinned with the chain configs, the trusted nodes merge, and the privileged peers count
 `trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files of a network's pinned chain configs, under the new `TESTNET_TRUSTED_NODES_SHA256` and `TESTNET_COMMITTEE_PEERS_SHA256`, empty, and `MAINNET_TRUSTED_NODES_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256`, the sha256 of the two files at `v1.0.0`, so the mainnet set is six files; a tag that carries one of the three with no pin for it is refused with nothing installed, and `ui/test_mainnet_flag.py` requires both mainnet pins while mainnet is on.

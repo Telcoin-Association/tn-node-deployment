@@ -7,6 +7,17 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
+### The explorers are telscan.xyz, and the Node Manager UI asks the mainnet public RPC, December 2026 -- lib/common 2.2.15, Node Manager UI 2.1.6
+Not yet in a scripts release; part of the pending note
+[CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). The explorer links setup prints are
+`https://adiri.telscan.xyz` on testnet and `https://telscan.xyz` on mainnet, where both were
+`https://telscan.io`, and the documents name both addresses of each network:
+`https://adiri.telscan.io` and `https://adiri.telscan.xyz`, `https://telscan.io` and
+`https://telscan.xyz`. On a mainnet node the Node Manager UI reads the node's validator record from
+`https://rpc.telcoin.network` once its `eth_chainId` answers chain 731. Its "Network Block" and
+"Consensus Lag" cards show that endpoint's block and the node's lag against it; before, the mainnet
+list was empty, the role came from the node or the saved answer, and both cards showed a dash.
+
 ### The pin helper checks the tarball it pins, trusted nodes advice names trusted_nodes=default, a root fixture job, Terragrunt state beside each validator, and key backups that refresh and go with their keys, December 2026 -- check-node 2.4.1, firewall-setup 2.4.1, lib/tn-key-backup 1.2.0, lib/backup 1.1.1, setup-backup 1.0.2, remove-node 2.3.1, update-scripts 2.2.4
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `tools/pin-p2p-allow.sh` accepts a

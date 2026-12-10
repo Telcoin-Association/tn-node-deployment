@@ -288,7 +288,9 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 ### lib/common 2.2.15
 
 - The explorer links are `https://adiri.telscan.xyz` on testnet and `https://telscan.xyz` on
-  mainnet; both were `https://telscan.io`.
+  mainnet; both were `https://telscan.io`. The documents name both addresses of each network:
+  `https://adiri.telscan.io` and `https://adiri.telscan.xyz` for the testnet,
+  `https://telscan.io` and `https://telscan.xyz` for mainnet.
 - `trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files
   of a network's pinned chain configs. A pinned file is fetched from the chain-config tag, checked
   against its pin and installed in `/etc/telcoin/chain-configs/<network>/`; a tag that carries
@@ -307,6 +309,15 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 - Fix for `tn_docker_local_digest` and `tn_docker_holds_digest` missing a digest the image
   holds: under `set -o pipefail` a pipeline whose reader exited before the producer's last write
   failed (SIGPIPE, status 141); the reader now gets a here-string of the captured output.
+
+### Node Manager UI 2.1.6
+
+- `NETWORK_PUBLIC_RPC` lists `https://rpc.telcoin.network` for mainnet (chain 731); the list was
+  empty. On a mainnet node the UI reads the node's `getValidator` record from that endpoint once
+  its `eth_chainId` answers chain 731, the same check as on every network. The "Network Block"
+  and "Consensus Lag" cards show that endpoint's block and the node's lag against it. Before, a
+  mainnet node's role came from the node itself or the saved answer, and both cards showed a
+  dash. Run `sudo bash ui/install-ui.sh --update` when update-scripts prints it.
 
 ### tools/pin-p2p-allow.sh
 
