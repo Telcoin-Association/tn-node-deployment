@@ -4,8 +4,8 @@
 
 ## Status
 
-> [!WARNING]
-> The scripts offer mainnet from `scripts-v2.3.0`; older releases refuse it until `update-scripts.sh`.
+> [!NOTE]
+> Mainnet is live. On a server with an older copy of the scripts, run `update-scripts.sh` before setup.
 
 ## Hardware per role
 
@@ -34,8 +34,8 @@
 | | |
 |---|---|
 | Chain ID | 731 (`0x2db`) |
-| Public RPC | `https://rpc.telcoin.network` is planned and set at launch; today it serves the testnet |
-| Explorer | `https://telscan.xyz` |
+| Public RPC | `https://rpc.telcoin.network` |
+| Explorer | `https://telscan.io` and `https://telscan.xyz` |
 | Epochs | Six hours |
 
 ## Operating system and host
@@ -72,7 +72,7 @@ curl --proto '=https' --tlsv1.2 -fsSL \
 sudo bash ~/telcoin-node-scripts/setup-node.sh
 ```
 
-Setup's `2) Mainnet` choice is refused until launch.
+Choose `2) Mainnet` when setup asks for the network.
 
 - Source, release, Docker: signed `vX.Y.Z` release tags only.
 - Docker: `ghcr.io/telcoin-association/tn-mainnet`, by release tag; the signed release gives the digest.
