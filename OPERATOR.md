@@ -9,7 +9,7 @@ When you need every option of a script, follow the links into the [README](READM
 
 <!-- release: remove this block when the release that CHANGELOG/scripts-v2.4.0.md describes is cut -->
 > **Not in a script release yet.**
-> `setup-backup.sh` 1.0.2, `lib/backup.sh` 1.1.0, `lib/tn-key-backup.sh` 1.2.0, `remove-node.sh` 2.3.0 and `update-scripts.sh` 2.2.4 are on `main` only, and this runbook already describes what they do with the key backup: sections 4.1, 4.7 and 4.12.
+> `setup-backup.sh` 1.0.2, `lib/backup.sh` 1.1.1, `lib/tn-key-backup.sh` 1.2.0, `remove-node.sh` 2.3.1 and `update-scripts.sh` 2.2.4 are on `main` only, and this runbook already describes what they do with the key backup: sections 4.1, 4.7 and 4.12.
 > `check-node.sh` 2.4.1, `firewall-setup.sh` 2.4.1, `lib/gateway.sh` 2.5.0 and the OpenTofu deployment are on `main` only too, and this runbook already describes them: sections 2.5, 2.9, 2.10 and 2.13, the worker gateway's read RPC check and the gateway and validator checks of `check-node.sh` in section 4.15, and their rows in sections 7 and 9.
 > [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md) lists the changes.
 > On `scripts-v2.3.0`, which `update-scripts.sh` and the installer install today, there is no `setup-backup.sh`: back up the keys by hand as sections 2.5 and 4.12 describe.
@@ -1670,6 +1670,8 @@ It removes a worker gateway (section 4.15) before the node stops too, and keeps 
 When it removes the keys the encrypted key backup reads ([docs/key-backup.md](docs/key-backup.md)), it turns that backup off before they go, also while another node unit remains: in the menu once you type `DELETE`, with `--json` at `--scope keys` before the node stops, and in the leftover removal; a gateway-role backup goes before the worker gateway it reads.
 While the keys stay (Enter at the `DELETE` prompt, `--scope service` or `--scope data`), the backup stays on and goes on backing them up, and the run says so and prints `sudo bash setup-backup.sh disable --yes` for when you want it off.
 It does what `setup-backup.sh disable` does: the units, the runner, age, rclone, the settings and the state go, and uploaded archives are not touched.
+In `/var/lib/telcoin-key-backup` and `/usr/local/lib/telcoin/backup` only the backup's own files go.
+A directory that still holds anything else, such as the archives of a local destination inside it (a host set up before `enable` refused that), stays, and the run warns `<dir> stays: ...` (a `warn` event with `--json`): move the files out, then remove the directory yourself.
 `/etc/telcoin/backup/rclone.conf` stays, as with `disable`, until the key deletion removes `/etc/telcoin`; the `DELETE` warning names it.
 A backup of another data dir stays and the run says so, as does one whose `backup.env` does not say what it reads when the keys go while another node unit remains.
 When the key deletion removes `/etc/telcoin`, and with it the settings of a backup that stays, the run says so at the end and prints `sudo bash setup-backup.sh enable ... --yes`: run it with the options that backup had.

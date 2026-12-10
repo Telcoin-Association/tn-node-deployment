@@ -804,6 +804,29 @@ The operator guide is `docs/key-backup.md`.
   objects.
 - The destination is configuration and never inferred. `detect` and `enable` may ask the
   metadata service where the host runs; the runner never does (only rclone, to sign in).
+- `enable` refuses a local destination inside a directory that belongs to the node scripts and
+  that `remove-node.sh` or `setup-backup.sh disable` removes or removes files from. The one list
+  is the default of `bk_dest_tree` in `lib/backup.sh`: the state dir and `BK_LIB_DIR`, the
+  backup's data dir and `/var/lib/telcoin` (also when the data dir is another one), and every
+  directory `remove-node.sh` removes or removes files from (`/etc/telcoin`, `/opt/telcoin`,
+  `/var/backups/telcoin` and the rest). A directory `remove-node.sh` starts to remove joins that
+  list in the same change; comments beside `remove_node_host_files` and `remove_leftovers` say
+  so. `bk_dest_tree` resolves the symlinks on both sides (shell builtins `cd -P` and `pwd -P` on
+  the deepest part that exists, repeated slashes squeezed, because `pwd -P` prints a leading
+  `//` after a symlink to `/`). A destination it cannot resolve counts as inside, and so does
+  one outside every tree while a tree cannot be resolved (rc 2, the tree printed and named in
+  the refusal). `bk_precheck` refuses before anything is written. A host set up before this
+  check may still record such a destination in `backup.env`; `disable` keeps its archives (next
+  bullet), and `remove-node.sh` removes the node's directories as before.
+- `bk_disable` never runs `rm -rf` on the state dir or `BK_LIB_DIR`, and does not depend on
+  `backup.env`: it removes only the files the scripts put there, by name (`_bk_owned`, the one
+  list), never following a symlink, then each directory with `rmdir`. A download dir
+  (`deps.XXXXXXXX`) goes only when it holds nothing but the download's files. A directory that
+  still holds anything else stays with one warning each (`BK_KEPT`, rc 0); the warning names the
+  recorded `DESTINATION` when it is there and lies inside (`bk_dest_tree`), else up to three of
+  the files. rc 2 means a file of ours could not be removed, and a second run is always safe.
+  Code that writes a new file in either directory adds its name to `_bk_owned` in the same
+  change.
 - age and rclone are pinned in `lib/backup.sh` (`BK_AGE_VERSION`, `BK_RCLONE_VERSION` and a
   sha256 per architecture). A pin moves only in a `chore` commit of a scripts release, with the
   new sums; never "latest".

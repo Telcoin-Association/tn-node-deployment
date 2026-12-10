@@ -7,7 +7,7 @@ For recent entries (v1.1.40 onwards), see the Changelog section of README.md.
 
 ## Unreleased
 
-### The pin helper checks the tarball it pins, trusted nodes advice names trusted_nodes=default, a root fixture job, Terragrunt state beside each validator, and key backups that refresh and go with their keys, December 2026 -- check-node 2.4.1, firewall-setup 2.4.1, lib/tn-key-backup 1.2.0, lib/backup 1.1.0, setup-backup 1.0.2, remove-node 2.3.0, update-scripts 2.2.4
+### The pin helper checks the tarball it pins, trusted nodes advice names trusted_nodes=default, a root fixture job, Terragrunt state beside each validator, and key backups that refresh and go with their keys, December 2026 -- check-node 2.4.1, firewall-setup 2.4.1, lib/tn-key-backup 1.2.0, lib/backup 1.1.1, setup-backup 1.0.2, remove-node 2.3.1, update-scripts 2.2.4
 Not yet in a scripts release; part of the pending note
 [CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md). `tools/pin-p2p-allow.sh` accepts a
 release workflow run only when it verified the tag being pinned, takes a run's attempt or job URL
@@ -31,12 +31,15 @@ by its line number, and always uploads in its first run; a run uploads again eve
 unchanged keys (half the Object Lock days when that is shorter) and when `rclone.conf` or the Object
 Lock settings change, and uses only the age and rclone that `enable` installed. A local path as the
 destination works, and `enable` refuses one the backup service cannot use and a remote in
-`rclone.conf` that writes to a local path. The destination may hold no option that rclone marks as a
-password or as sensitive, other than `account`, `sse_kms_key_id`, `host`, `user` and `url`;
-Object Lock settings work only with S3. `status` names the runner's version. remove-node turns the
-key backup off when it removes the keys or the worker gateway the backup reads, also while another
-node unit remains, and keeps it on, and says so, while the keys stay; update-scripts prints the
-`setup-backup.sh enable` command when the runner or its library changes.
+`rclone.conf` that writes to a local path. `enable` also refuses a local path in a directory of the
+node scripts, as written and as the file system resolves it. `disable` and remove-node never delete
+archives: they remove only the backup's own files and keep, with a warning, a directory that holds
+anything else. The destination may hold no option that rclone marks as a password or as sensitive,
+other than `account`, `sse_kms_key_id`, `host`, `user` and `url`; Object Lock settings work only
+with S3. `status` names the runner's version. remove-node turns the key backup off when it removes
+the keys or the worker gateway the backup reads, also while another node unit remains, and keeps it
+on, and says so, while the keys stay; update-scripts prints the `setup-backup.sh enable` command
+when the runner or its library changes.
 
 ### OpenTofu deployment, the gateway checks and a mainnet gateway's query URL check, December 2026 -- check-node 2.4.0, firewall-setup 2.4.0, lib/gateway 2.5.0
 Not yet in a scripts release; part of the pending note
