@@ -18,6 +18,7 @@
 # account; elsewhere those cases are skipped. Where python3 has PyYAML, every
 # rendered file is loaded with duplicate keys refused, as the node refuses them.
 # Maintainer tooling (not updater-tracked). bash 3.2 safe.
+# run.sh: alone (as root it adds and removes the account tnncsvc)
 # =============================================================================
 
 set -u

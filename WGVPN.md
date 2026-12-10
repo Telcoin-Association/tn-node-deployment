@@ -15,8 +15,8 @@ thing comes off with `setup-vpn.sh --disable`.
 
 Full trust model and the re-vendoring procedure: [docs/testnet-addons.md](docs/testnet-addons.md).
 
-This page is the operator + maintainer guide. For diagnosing a connection that won't come
-up, jump to [DEBUG.md](DEBUG.md).
+This page is the operator + maintainer guide. For a maintainer who cannot reach your node, see
+[8. If the maintainers cannot reach your node](#8-if-the-maintainers-cannot-reach-your-node).
 
 ---
 
@@ -171,6 +171,38 @@ works on a host laid out by an older release; there it may not be able to record
 
 `remove-node.sh` does the same teardown when it removes the node, and also removes the
 deny list and the `tnadmin` account.
+
+### 8. If the maintainers cannot reach your node
+
+A maintainer's SSH attempt that times out during the banner exchange is almost always
+transport (the tunnel is not up, or your active firewall drops the connection), not keys.
+A missing key gives `Permission denied (publickey)`, not a timeout.
+Start on your node:
+
+```bash
+sudo bash setup-vpn.sh --status      # tunnel, reboot persistence, keys, sshd drop-in, firewall
+```
+
+`--status` prints the exact fix under any failing check. To look at the raw state:
+
+```bash
+sudo wg show wg0                                   # a recent handshake with the hub, nonzero transfer?
+sudo ss -tlnp 'sport = :22'                        # is sshd listening on :22?
+sudo ufw status                                    # active? an ALLOW from the maintainers' range to :22?
+sudo wc -l /etc/wgvpn/tnadmin.authorized_keys      # maintainer keys present, one per line?
+sudo sshd -t                                       # sshd configuration valid? (a bad drop-in blocks a reload)
+sudo journalctl -u ssh -n50 --no-pager             # what sshd says when they connect
+```
+
+| What the maintainer sees | Most likely cause | Fix on your node |
+|---|---|---|
+| Timeout during banner exchange | `wg0` is not handshaking with the hub: the tunnel is down, or your key differs from the one the Association registered | `sudo bash setup-vpn.sh --status`, then `sudo wg-quick up wg0`; if your key changed, tell the Association |
+| Timeout, but `wg0` has a handshake | Your active ufw has no rule for the maintainers' range to :22 (ufw enabled or tightened after you enrolled) | `sudo bash setup-vpn.sh --apply-firewall` |
+| Worked before, dead after a reboot | `wg-quick@wg0` is not enabled | `sudo systemctl enable wg-quick@wg0` |
+| `Permission denied (publickey)` | Their key is not on your node, or is revoked, or the connection is not from the maintainers' range | `bash update-scripts.sh && sudo bash setup-vpn.sh --sync-keys` |
+| Host key verification failed | You rebuilt the node, so its host key changed | The maintainer clears the old `known_hosts` line for your overlay IP |
+
+The three timeout rows are checks 1, 5 and 2 of `--status`.
 
 ### Command summary
 

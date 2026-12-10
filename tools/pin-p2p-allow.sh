@@ -11,13 +11,16 @@
 # TN_P2P_ALLOW_VERSION names the tag and TN_P2P_ALLOW_TARBALL_SHA256 the sha256
 # of its x86_64-unknown-linux-musl tarball, from the release's signed
 # SHA256SUMS. The pin moves only in a chore commit of a scripts release. This
-# tool moves it the way a host checks it, in this order:
+# tool moves it after it has checked the release files the way a host checks
+# them before an install, with the same functions of lib/common.sh. It does
+# not run the binary: the --version check a host makes as the build account,
+# and the install itself, happen on the host only. In this order:
 #   1. gh: release TAG of Telcoin-Association/tn-p2p-allow-sync is published
 #      (not a draft), and its release workflow run (the run of the "release"
 #      event for TAG) completed with conclusion success and a green
 #      verify-release job. A release published with GITHUB_TOKEN starts no
-#      such run: the tool then prints the dispatch that runs the check and
-#      takes the green run's URL as --run-url. --no-run-check skips this step;
+#      such run: the tool prints the dispatch and accepts its green run URL
+#      when the verification job log identifies TAG. --no-run-check skips this step;
 #      the commit message then says the run was not checked.
 #   2. SHA256SUMS and SHA256SUMS.asc of TAG are downloaded over https, and the
 #      signature is verified against lib/release-keys by _tn_release_keyring
@@ -25,11 +28,18 @@
 #   3. SHA256SUMS must have the shape the installer takes, one tarball line
 #      and nothing else (_tn_release_sums_shape), and that tarball must be
 #      the x86_64 one.
-#   4. The two readonly lines of lib/common.sh are rewritten with TAG and the
+#   4. That tarball is downloaded the same way, within the limits a host sets
+#      on it (64 MiB, 600 s), and must have the sha256 of its line and hold
+#      exactly tn-p2p-allow-sync (a regular file), LICENSE-APACHE, LICENSE-MIT
+#      and NOTICE under its top directory (tn_release_extract_binary, the
+#      host's member check). A release without it cannot be checked (exit 2).
+#   5. The two readonly lines of lib/common.sh are rewritten with TAG and the
 #      hash of that line; nothing else in the file changes. A pin that already
 #      holds both values is left as it is; TAG pinned with another hash is
-#      refused, since a release's tarball does not change under its tag.
-#   5. The lines of README.md, OPERATOR.md and CHANGELOG.md that name the old
+#      refused, since a release's tarball does not change under its tag. The
+#      new content is written to a file beside lib/common.sh and renamed over
+#      it, so a write that fails or is interrupted leaves the file as it was.
+#   6. The lines of README.md, OPERATOR.md and CHANGELOG.md that name the old
 #      tag are listed, with the COMMON_VERSION bump the chore commit carries,
 #      and the commit message is printed, with the release and run URLs.
 #      lib/common.sh.sha256 is left alone: the chore(release) commit refreshes
@@ -50,20 +60,28 @@
 # Environment:
 #   TN_RELEASE_KEYS_DIR  release keys to verify against instead of
 #                        lib/release-keys (the test hook of lib/common.sh).
-#                        Refused for a release on TN_P2P_ALLOW_BASE_URL, so a
-#                        published release is never judged against other keys.
+#                        Without --release-dir, refused for every URL on the
+#                        host of TN_P2P_ALLOW_BASE_URL, whatever the path and
+#                        however the host is spelled (letter case, a user
+#                        part, a port, www., a trailing dot), and for a host
+#                        written with a %-escape or a non-ASCII letter, so a
+#                        published release is never judged against other
+#                        keys. The commit message names the directory when it
+#                        is set.
 #   TMPDIR               where the work directory is made (default /tmp)
 #
 # Exit status:
 #   0  the pin was written, already held TAG's values, or (--check) holds the
 #      hash its signed release gives the tarball
 #   1  refused: a draft release, no green run, a signature, the shape of
-#      SHA256SUMS, TAG pinned with another hash, or (--check) the pin; a
-#      "...: refused: ..." line on stdout says why. Nothing is written.
+#      SHA256SUMS, the tarball's bytes or members, TAG pinned with another
+#      hash, or (--check) the pin; a "...: refused: ..." line on stdout says
+#      why. Nothing is written.
 #   2  the tool cannot run: a usage error; a missing tool, library function or
-#      variable; TN_RELEASE_KEYS_DIR with a published release; no readable
+#      variable; TN_RELEASE_KEYS_DIR with the published host; no readable
 #      release key; a release file that could not be downloaded or read; gh
-#      failing; FILE without the two pin lines, or not writable. 2 wins over 1.
+#      failing; FILE without the two pin lines, or FILE or its directory not
+#      writable. 2 wins over 1.
 #
 # Maintainer tooling: update-scripts.sh does not track tools/ and this file has
 # no .sha256 sidecar. bash 3.2 safe.
@@ -79,8 +97,12 @@ PPA_VERIFY_JOB="verify-release"
 # The limits lib/common.sh sets on a release's SHA256SUMS.
 PPA_SUMS_MAX=1048576
 PPA_SECS=60
+# The limits _tn_p2p_allow_install_from of lib/common.sh sets on the tarball.
+PPA_TAR_MAX=67108864
+PPA_TAR_SECS=600
 
 PPA_WORK=""
+PPA_NEW=""
 PPA_SUM=""
 PPA_RUN_LINE=""
 PPA_RELEASE_URL=""
@@ -92,8 +114,9 @@ usage: tools/pin-p2p-allow.sh TAG [--run-url URL | --no-run-check] [--common FIL
 
 Moves the tn-p2p-allow-sync pin of lib/common.sh (TN_P2P_ALLOW_VERSION,
 TN_P2P_ALLOW_TARBALL_SHA256) to release TAG once gh shows it published with a
-green release workflow run and its SHA256SUMS.asc verifies against
-lib/release-keys, then prints the chore commit message. --check verifies the
+green release workflow run, its SHA256SUMS.asc verifies against
+lib/release-keys and its x86_64 tarball has the hash and the files a host
+takes, then prints the chore commit message. --check verifies the
 pin lib/common.sh holds and writes nothing. Exit 0 done or ok, 1 refused, 2
 the tool cannot run.
 EOF
@@ -105,9 +128,12 @@ cannot() {
     exit 2
 }
 
-# _ppa_cleanup -- the EXIT trap: stop any gpg-agent of the keyring and remove
-# the work directory.
+# _ppa_cleanup -- the EXIT trap: remove a new pin file that was not renamed
+# into place, stop any gpg-agent of the keyring and remove the work directory.
 _ppa_cleanup() {
+    if [ -n "$PPA_NEW" ]; then
+        rm -f -- "$PPA_NEW"
+    fi
     if [ -z "$PPA_WORK" ] || [ ! -d "$PPA_WORK" ]; then
         return 0
     fi
@@ -245,7 +271,7 @@ fi
 source "${PPA_REPO}/lib/common.sh" || cannot "could not load ${PPA_REPO}/lib/common.sh"
 set +e
 for f in _tn_release_keyring _tn_release_sig_ok _tn_release_get _tn_release_cleanup \
-    _tn_release_sum _tn_release_sums_shape _tn_release_keys_dir; do
+    _tn_release_sum _tn_release_sums_shape _tn_release_keys_dir tn_release_extract_binary; do
     declare -F "$f" >/dev/null 2>&1 \
         || cannot "lib/common.sh lacks ${f}; this tool runs only with the lib/common.sh beside it"
 done
@@ -257,13 +283,49 @@ case "$TN_P2P_ALLOW_BASE_URL" in
 esac
 PPA_SLUG="${TN_P2P_ALLOW_BASE_URL#https://github.com/}"
 PPA_SLUG="${PPA_SLUG%/releases/download}"
+if [ "$opt_run" -eq 1 ]; then
+    # The run's page, or the page of one of its attempts or jobs as a browser
+    # shows it; gh reads the run, its latest attempt, either way.
+    ppa_run_page="https://github.com/${PPA_SLUG}/actions/runs/${PPA_RUN_ID}"
+    ppa_run_given="${PPA_RUN_URL%%\?*}"
+    ppa_run_rest_re='^(/(attempts|job)/[0-9]+)?$'
+    if [ "${ppa_run_given:0:${#ppa_run_page}}" != "$ppa_run_page" ] \
+        || [[ ! "${ppa_run_given:${#ppa_run_page}}" =~ $ppa_run_rest_re ]]; then
+        cannot "--run-url must name an Actions run in ${PPA_SLUG}"
+    fi
+fi
 
 if [ "$opt_dir" -eq 0 ] && [ "$opt_base" -eq 0 ]; then
     PPA_BASE="${TN_P2P_ALLOW_BASE_URL%/}"
 fi
-if [ -n "${TN_RELEASE_KEYS_DIR:-}" ] && [ "$opt_dir" -eq 0 ] \
-    && [ "$PPA_BASE" = "${TN_P2P_ALLOW_BASE_URL%/}" ]; then
-    cannot "TN_RELEASE_KEYS_DIR names other release keys; a release on ${TN_P2P_ALLOW_BASE_URL} is checked only against lib/release-keys (unset it, or give --release-dir)"
+# _ppa_url_host URL -- the host of an https URL as the guard below compares
+# it: what follows "https:" and its slashes up to the first "/", "?" or "#",
+# without a user part (up to the last "@") or a port, lower case, without
+# trailing dots or a leading "www.". rc 1 when URL is more than one line, or
+# that host is empty or holds anything but letters, digits, "." and "-": curl
+# turns a %-escape back into a letter, and IDN a non-ASCII letter, so such a
+# host may be any host.
+_ppa_url_host() {
+    printf '%s\n' "$1" | LC_ALL=C awk 'NR > 1 { exit 1 } {
+        h = tolower($0)
+        sub(/^https:\/*/, "", h)
+        i = match(h, /[\/?#]/)
+        if (i > 0) h = substr(h, 1, i - 1)
+        sub(/^.*@/, "", h)
+        sub(/:[0-9]*$/, "", h)
+        sub(/\.+$/, "", h)
+        sub(/^www\./, "", h)
+        if (h == "" || h ~ /[^-a-z0-9.]/) exit 1
+        print h
+    }'
+}
+# Every URL on the published release's host is refused, whatever its path,
+# so a release there is never judged against other keys.
+if [ -n "${TN_RELEASE_KEYS_DIR:-}" ] && [ "$opt_dir" -eq 0 ]; then
+    ppa_host="$(_ppa_url_host "$PPA_BASE")" || ppa_host=""
+    if [ -z "$ppa_host" ] || [ "$ppa_host" = "$(_ppa_url_host "$TN_P2P_ALLOW_BASE_URL")" ]; then
+        cannot "TN_RELEASE_KEYS_DIR names other release keys; a release on ${TN_P2P_ALLOW_BASE_URL} is checked only against lib/release-keys (unset it, or give --release-dir)"
+    fi
 fi
 
 # _ppa_var NAME -- the value of the one `NAME="..."` line of PPA_FILE, with or
@@ -291,6 +353,9 @@ cur_ver="$(_ppa_var COMMON_VERSION)" || cur_ver=""
 for t in gpg gpgv; do
     command -v "$t" >/dev/null 2>&1 || cannot "${t} is not installed; a release cannot be verified without it"
 done
+if [ "$opt_check" -eq 0 ] && ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+    cannot "sha256sum (or shasum) is not installed; the tarball cannot be checked without it"
+fi
 if [ "$opt_dir" -eq 0 ]; then
     command -v curl >/dev/null 2>&1 || cannot "curl is not installed; a release cannot be fetched without it"
 fi
@@ -308,7 +373,7 @@ PPA_WORK="$(mktemp -d "${ppa_tmp%/}/pin-p2p-allow.XXXXXX")" \
 # PPA_RELEASE_URL and PPA_RUN_LINE for the commit message. rc 0, 1 refused,
 # 2 gh failed.
 _ppa_run_check() {
-    local tag="$1" out draft pre url id status concl runurl jobs
+    local tag="$1" out draft pre url id status concl runurl jobs job_id path event ref trace
     if ! out="$(gh release view "$tag" --repo "$PPA_SLUG" --json isDraft,isPrerelease,url \
         --jq '"\(.isDraft) \(.isPrerelease) \(.url)"' 2>/dev/null)"; then
         printf 'release: cannot check: gh release view %s --repo %s failed (no such release, no network, or gh is not logged in)\n' \
@@ -348,12 +413,12 @@ _ppa_run_check() {
         read -r id status concl runurl <<< "$out"
     fi
     if ! out="$(gh run view "$id" --repo "$PPA_SLUG" --json status,conclusion,url,jobs \
-        --jq '"\(.status) \(.conclusion) \(.url) " + ([.jobs[] | select(.name == "'"$PPA_VERIFY_JOB"'") | .conclusion] | join(","))' \
+        --jq '"\(.status) \(.conclusion) \(.url) " + ([.jobs[] | select(.name == "'"$PPA_VERIFY_JOB"'") | .conclusion] | join(",")) + " " + ([.jobs[] | select(.name == "'"$PPA_VERIFY_JOB"'") | .databaseId | tostring] | join(","))' \
         2>/dev/null)"; then
         printf 'run: cannot check: gh run view %s --repo %s failed\n' "$id" "$PPA_SLUG"
         return 2
     fi
-    read -r status concl runurl jobs <<< "$out"
+    read -r status concl runurl jobs job_id <<< "$out"
     if [ "$status" != "completed" ]; then
         printf 'run: refused: run %s is %s, not completed; wait for it (gh run watch %s --repo %s --exit-status)\n' \
             "$runurl" "$status" "$id" "$PPA_SLUG"
@@ -368,16 +433,63 @@ _ppa_run_check() {
             "$runurl" "$PPA_VERIFY_JOB" "${jobs:-no such job}"
         return 1
     fi
+    if ! out="$(gh api "repos/${PPA_SLUG}/actions/runs/${id}" \
+        --jq '"\(.path) \(.event) \(.head_branch)"' 2>/dev/null)"; then
+        printf 'run: cannot check: could not read run metadata for %s\n' "$runurl"
+        return 2
+    fi
+    read -r path event ref <<< "$out"
+    if [ "$path" != ".github/workflows/${PPA_WORKFLOW}" ]; then
+        printf 'run: refused: %s did not run %s\n' "$runurl" "$PPA_WORKFLOW"
+        return 1
+    fi
+    case "$event" in
+        release)
+            if [ "$ref" != "$tag" ]; then
+                printf 'run: refused: %s verified release %s, expected %s\n' "$runurl" "$ref" "$tag"
+                return 1
+            fi
+            ;;
+        workflow_dispatch)
+            if [ "$opt_run" -ne 1 ] || [ "$ref" != main ] || [[ ! "$job_id" =~ ^[0-9]+$ ]]; then
+                printf 'run: refused: %s must be an explicit verify dispatch from main\n' "$runurl"
+                return 1
+            fi
+            if ! trace="$(gh run view --repo "$PPA_SLUG" --job "$job_id" --log 2>/dev/null)"; then
+                printf 'run: cannot check: could not read %s job log for %s\n' "$PPA_VERIFY_JOB" "$runurl"
+                return 2
+            fi
+            # The workflow sets RELEASE_TAG from the dispatch input. The
+            # runner logs that environment value even if the step name is absent.
+            if ! printf '%s\n' "$trace" | LC_ALL=C awk -F '\t' -v tag="$tag" -v job="$PPA_VERIFY_JOB" '
+                $1 == job && $3 ~ /^[0-9][^ ]*Z +RELEASE_TAG: +/ {
+                    value = $3
+                    sub(/^[0-9][^ ]*Z +RELEASE_TAG: +/, "", value)
+                    sub(/[[:space:]]+$/, "", value)
+                    seen = 1
+                    if (value != tag) mismatch = 1
+                }
+                END { exit (!seen || mismatch) }'; then
+                printf 'run: refused: %s does not verify requested tag %s\n' "$runurl" "$tag"
+                return 1
+            fi
+            ;;
+        *)
+            printf 'run: refused: %s is neither a release run nor a verify dispatch\n' "$runurl"
+            return 1
+            ;;
+    esac
     printf 'run: ok: %s completed with conclusion success and %s green (%s)\n' "$PPA_WORKFLOW" "$PPA_VERIFY_JOB" "$runurl"
     PPA_RUN_LINE="Release workflow, green: ${runurl}"
     return 0
 }
 
-# _ppa_get TAG NAME OUT -- release TAG's file NAME into OUT: from DIR/TAG/NAME
-# offline, else downloaded from <URL>/TAG/NAME (at most PPA_SUMS_MAX bytes).
-# rc 2 when the file cannot be had, with the reason on stdout.
+# _ppa_get TAG NAME OUT [MAX SECS] -- release TAG's file NAME into OUT: from
+# DIR/TAG/NAME offline, else downloaded from <URL>/TAG/NAME (at most MAX bytes
+# in SECS seconds, default PPA_SUMS_MAX and PPA_SECS). rc 2 when the file cannot
+# be had, with the reason on stdout.
 _ppa_get() {
-    local tag="$1" name="$2" out="$3" src
+    local tag="$1" name="$2" out="$3" max="${4:-$PPA_SUMS_MAX}" secs="${5:-$PPA_SECS}" src
     if [ "$opt_dir" -eq 1 ]; then
         src="${PPA_DIR}/${tag}/${name}"
         if [ ! -f "$src" ] || [ -L "$src" ]; then
@@ -390,7 +502,7 @@ _ppa_get() {
         fi
         return 0
     fi
-    if ! _tn_release_get "${PPA_BASE}/${tag}/${name}" "$out" "$PPA_SUMS_MAX" "$PPA_SECS"; then
+    if ! _tn_release_get "${PPA_BASE}/${tag}/${name}" "$out" "$max" "$secs"; then
         printf 'could not download %s/%s/%s (the release may not exist, or the download failed)\n' \
             "$PPA_BASE" "$tag" "$name"
         return 2
@@ -473,16 +585,76 @@ _ppa_verify() {
     return 0
 }
 
+# _ppa_sha256 FILE -- FILE's sha256 in hex: sha256sum, or shasum on macOS.
+_ppa_sha256() {
+    local h
+    if command -v sha256sum >/dev/null 2>&1; then
+        h="$(sha256sum < "$1")" || return 1
+    else
+        h="$(shasum -a 256 < "$1")" || return 1
+    fi
+    printf '%s\n' "${h%% *}"
+}
+
+# _ppa_tarball TAG -- step 4: the x86_64 tarball, fetched like the sums but
+# within the limits a host sets on it, has the sha256 PPA_SUM, and holds what
+# tn_release_extract_binary of lib/common.sh, the host's member check, takes
+# from it. Prints the "tarball:" line on stdout. rc 0, 1 refused, 2 the check
+# cannot run.
+_ppa_tarball() {
+    local tag="$1" d="${PPA_WORK}/rel" tar top why got
+    tar="${PPA_TOOL_NAME}-${tag}-${PPA_TRIPLE}.tar.gz"
+    top="${tar%.tar.gz}"
+    if ! why="$(_ppa_get "$tag" "$tar" "${d}/${tar}" "$PPA_TAR_MAX" "$PPA_TAR_SECS")"; then
+        printf 'tarball: cannot check: %s\n' "$why"
+        return 2
+    fi
+    got="$(_ppa_sha256 "${d}/${tar}")" || got=""
+    if [ "$got" != "$PPA_SUM" ]; then
+        printf 'tarball: refused: %s %s: %s has the sha256 %s, but SHA256SUMS gives it %s\n' \
+            "$PPA_TOOL_NAME" "$tag" "$tar" "${got:-(none)}" "$PPA_SUM"
+        return 1
+    fi
+    tn_release_extract_binary "${d}/${tar}" "${d}/${PPA_TOOL_NAME}" "$PPA_TOOL_NAME" >/dev/null 2>&1
+    case $? in
+        0) ;;
+        1)
+            printf 'tarball: refused: %s %s: %s must hold exactly %s (a regular file), LICENSE-APACHE, LICENSE-MIT and NOTICE under %s/\n' \
+                "$PPA_TOOL_NAME" "$tag" "$tar" "$PPA_TOOL_NAME" "$top"
+            return 1
+            ;;
+        *)
+            printf 'tarball: cannot check: tar could not list or extract %s\n' "$tar"
+            return 2
+            ;;
+    esac
+    printf 'tarball: ok: %s has that sha256 and holds %s, LICENSE-APACHE, LICENSE-MIT and NOTICE (the binary is not run)\n' \
+        "$tar" "$PPA_TOOL_NAME"
+    return 0
+}
+
 # _ppa_write TAG SUM -- rewrite the two pin lines of PPA_FILE, nothing else, and
-# read them back. rc 2 when the file could not be written.
+# read them back. The new content goes into a new file beside PPA_FILE, made
+# with PPA_FILE's mode (cp -p), which is then renamed over it: a write that
+# fails or is interrupted leaves PPA_FILE as it was. rc 2 when the file could
+# not be written.
 _ppa_write() {
-    local tmp="${PPA_WORK}/common.sh"
-    awk -v tagline="readonly TN_P2P_ALLOW_VERSION=\"$1\"" \
-        -v sumline="readonly TN_P2P_ALLOW_TARBALL_SHA256=\"$2\"" '
-        index($0, "readonly TN_P2P_ALLOW_VERSION=\"") == 1 { print tagline; next }
-        index($0, "readonly TN_P2P_ALLOW_TARBALL_SHA256=\"") == 1 { print sumline; next }
-        { print }' "$PPA_FILE" > "$tmp" || return 2
-    cat -- "$tmp" > "$PPA_FILE" || return 2
+    if ! PPA_NEW="$(mktemp "${PPA_FILE}.new.XXXXXX" 2>/dev/null)"; then
+        PPA_NEW=""
+        return 2
+    fi
+    if ! cp -p -- "$PPA_FILE" "$PPA_NEW" 2>/dev/null \
+        || ! awk -v tagline="readonly TN_P2P_ALLOW_VERSION=\"$1\"" \
+            -v sumline="readonly TN_P2P_ALLOW_TARBALL_SHA256=\"$2\"" '
+            index($0, "readonly TN_P2P_ALLOW_VERSION=\"") == 1 { print tagline; next }
+            index($0, "readonly TN_P2P_ALLOW_TARBALL_SHA256=\"") == 1 { print sumline; next }
+            { print }' "$PPA_FILE" > "$PPA_NEW" \
+        || ! mv -f -- "$PPA_NEW" "$PPA_FILE"; then
+        rm -f -- "$PPA_NEW"
+        PPA_NEW=""
+        return 2
+    fi
+    PPA_NEW=""
     [ "$(_ppa_var TN_P2P_ALLOW_VERSION)" = "$1" ] || return 2
     [ "$(_ppa_var TN_P2P_ALLOW_TARBALL_SHA256)" = "$2" ] || return 2
     return 0
@@ -554,6 +726,9 @@ fi
 _ppa_verify "$PPA_TAG"
 rc=$?
 [ "$rc" -eq 0 ] || _ppa_done "$rc"
+_ppa_tarball "$PPA_TAG"
+rc=$?
+[ "$rc" -eq 0 ] || _ppa_done "$rc"
 
 if [ "$cur_tag" = "$PPA_TAG" ]; then
     if [ "$cur_sum" = "$PPA_SUM" ]; then
@@ -586,7 +761,11 @@ printf 'chore(lib): pin %s %s\n\n' "$PPA_TOOL_NAME" "$PPA_TAG"
 printf 'lib/common.sh: TN_P2P_ALLOW_VERSION %s -> %s and TN_P2P_ALLOW_TARBALL_SHA256 to\n' "$cur_tag" "$PPA_TAG"
 printf '%s, the hash the signed SHA256SUMS of the\n' "$PPA_SUM"
 printf 'release gives its %s tarball. SHA256SUMS.asc verifies against\n' "$PPA_TRIPLE"
-printf 'lib/release-keys (tools/pin-p2p-allow.sh).\n\n'
+if [ -n "${TN_RELEASE_KEYS_DIR:-}" ]; then
+    printf 'TN_RELEASE_KEYS_DIR %s, not lib/release-keys (tools/pin-p2p-allow.sh).\n\n' "$(_tn_release_keys_dir)"
+else
+    printf 'lib/release-keys (tools/pin-p2p-allow.sh).\n\n'
+fi
 printf 'Release: %s\n' "$PPA_RELEASE_URL"
 printf '%s\n' "$PPA_RUN_LINE"
 _ppa_done 0

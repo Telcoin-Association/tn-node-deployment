@@ -14,6 +14,7 @@
 # exists. The default lock (/run/telcoin/update.lock) runs only as root inside
 # a container that has no /run/telcoin yet, and needs setpriv for the
 # unprivileged probe. bash 3.2 safe.
+# run.sh: alone (as root it creates and removes the real /run/telcoin)
 # =============================================================================
 
 set -u

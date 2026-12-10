@@ -137,8 +137,8 @@ FLIP = ("the release that sets TN_MAINNET_ENABLED=1 must also set MAINNET_CHAIN_
         "MIN_SOURCE_VERSION_MAINNET in lib/common.sh and GW_MAINNET_IMAGE_PIN with "
         "GW_MAINNET_PIN_RELEASE in lib/gateway.sh")
 
-# The flip constants: empty until the launch release, which sets every one of them
-# in the change that flips the flag. The bootstrap-servers pin is among them because
+# The flip constants: the launch release set every one of them in the change
+# that flipped the flag. The bootstrap-servers pin is among them because
 # chain-configs/mainnet/bootstrap_servers.yaml exists upstream (telcoin-network
 # #1848), so the launch tag carries it and tn_chain_configs_from_tag refuses a
 # mainnet install without the pin. The trusted-nodes and committee-peers pins

@@ -14,6 +14,7 @@
 # useradd and groupadd (throwaway system accounts and the telcoin-log group), so
 # they run in the ubuntu container and are skipped elsewhere. Maintainer tooling
 # (not updater-tracked). bash 3.2 safe.
+# run.sh: alone (as root it adds three accounts and the telcoin-log group)
 # =============================================================================
 
 set -u

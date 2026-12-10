@@ -77,7 +77,7 @@ source "${SCRIPT_DIR}/lib/common.sh"
 # shellcheck source=lib/backup.sh
 source "${SCRIPT_DIR}/lib/backup.sh"
 
-readonly SCRIPT_VERSION="1.0.1"
+readonly SCRIPT_VERSION="1.0.2"
 
 sb_usage() {
     printf '%s\n' \
@@ -104,6 +104,7 @@ sb_fail() {
 
 # shellcheck disable=SC2329  # run by the EXIT trap (sb_lock)
 sb_on_exit() {
+    bk_work_remove || true
     tn_remove_inflight_tmp || true
     tn_release_update_lock || true
 }

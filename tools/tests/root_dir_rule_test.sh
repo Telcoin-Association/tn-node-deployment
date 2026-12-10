@@ -15,6 +15,7 @@
 # The real /var/log case (root:syslog 0775, a syslog group added when absent)
 # runs only inside a container, which is thrown away afterwards; /var/log's
 # group and mode are put back all the same. bash 3.2 safe.
+# run.sh: alone (it changes the real /var/log and adds two groups)
 # =============================================================================
 
 set -u
