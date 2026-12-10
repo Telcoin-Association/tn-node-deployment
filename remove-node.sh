@@ -905,6 +905,7 @@ _rm_p2p_allow() {
 # every node operation takes, and /run is emptied at reboot. The caller runs it
 # only when no other node install remains. Every path is under TN_RM_ROOT (see
 # the top of this file).
+# A directory removed here, or anywhere in this file, joins bk_dest_tree's list in lib/backup.sh.
 remove_node_host_files() {
     local r="$TN_RM_ROOT" lx m f
     local -a files=()
@@ -1051,6 +1052,7 @@ remove_leftovers() {
     case "$dd" in
         "${r}/var/lib/telcoin"|"${r}/var/lib/telcoin/"*) dd="" ;;
     esac
+    # A directory added to this list joins bk_dest_tree's list in lib/backup.sh.
     for item in "${r}/var/lib/telcoin" "$dd" "${r}/opt/telcoin" "${r}/opt/telcoin-source" \
                 "${r}/etc/telcoin" "${r}/var/log/telcoin"; do
         if [[ -n "$item" ]] && [[ -e "$item" || -L "$item" ]]; then
@@ -1698,7 +1700,15 @@ remove_key_backup() {
         fi
         # shellcheck source=lib/backup.sh
         ( source "${lib}/backup.sh" && declare -F bk_disable >/dev/null 2>&1 || exit 3
-          bk_disable && exit 0
+          kb_rc=0
+          bk_disable || kb_rc=$?
+          # bk_disable printed the warning of a directory it kept because
+          # something it did not install is in it, the archives among them;
+          # with --json its output goes to stderr.
+          if [[ -n "${BK_KEPT:-}" && "$RM_JSON" == "true" ]]; then
+              json_event warn "$BK_KEPT"
+          fi
+          [[ $kb_rc -ne 0 ]] || exit 0
           rm_baseline_say warn "The encrypted key backup was not removed completely (${BK_ERR}); finish with: sudo bash setup-backup.sh disable --yes"
           exit 2 ) || rc=$?
     else

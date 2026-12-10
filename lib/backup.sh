@@ -74,6 +74,8 @@ BK_TIMER="telcoin-key-backup.timer"
 BK_ERR=""
 BK_ARCH=""
 BK_RECIPIENTS_FILE=""
+# bk_disable: the warning about a tree it kept because the archives are in it.
+BK_KEPT=""
 # The download dir of bk_deps_install while it exists; setup-backup.sh removes
 # it on exit (bk_work_remove), also after a signal.
 BK_WORK=""
@@ -161,6 +163,111 @@ bk_conf_local() {
         inside && l ~ /^remote=/ { remote = substr(l, 8) }
         END { exit (type == "local" || (type == "alias" && remote ~ /^(\/|:local[:,])/)) ? 0 : 1 }
     ' "$conf" 2>/dev/null
+}
+
+# _bk_realpath PATH -- print the absolute PATH with every symlink in it
+# resolved: its deepest part that exists as a directory goes through cd -P and
+# pwd -P (shell builtins, so it needs no GNU realpath), and the missing rest is
+# added as written. Repeated slashes are squeezed in what it prints too: after
+# a symlink to /, bash's pwd -P prints a leading //, which no prefix test
+# matches. rc 1, nothing printed, when PATH is not absolute or has a . or ..
+# part, when a part of the missing rest exists (a file, or a symlink that leads
+# nowhere), or when a directory cannot be entered.
+_bk_realpath() {
+    local p="$1" rest="" base
+    [[ "$p" == /* ]] || return 1
+    case "/${p}/" in
+        */./* | */../*) return 1 ;;
+    esac
+    p="$(printf '%s' "$p" | tr -s /)"
+    while [[ "$p" == */ && "$p" != / ]]; do p="${p%/}"; done
+    while [[ ! -d "$p" ]]; do
+        [[ ! -e "$p" && ! -L "$p" ]] || return 1
+        rest="/${p##*/}${rest}"
+        p="${p%/*}"
+        [[ -n "$p" ]] || p=/
+    done
+    base="$(cd -P -- "$p" 2>/dev/null && pwd -P)" || return 1
+    [[ "$base" == /* ]] || return 1
+    p="$(printf '%s' "${base}${rest}" | tr -s /)"
+    while [[ "$p" == */ && "$p" != / ]]; do p="${p%/}"; done
+    printf '%s\n' "${p:-/}"
+}
+
+# bk_resolve DIR -- the absolute DIR as the file system resolves it
+# (_bk_realpath), looked up under TN_ROOT_PREFIX like every path here and
+# printed without it (a symlink that leads out of the prefix prints the real
+# path it reaches). rc 1 when it cannot be resolved.
+bk_resolve() {
+    local r pre
+    r="$(_bk_realpath "$(bk_p "$1")")" || return 1
+    if [[ -n "${TN_ROOT_PREFIX:-}" ]]; then
+        pre="$(_bk_realpath "$TN_ROOT_PREFIX")" || return 1
+        pre="${pre%/}"
+        if [[ -n "$pre" && "$r" == "$pre" ]]; then
+            r=/
+        elif [[ -n "$pre" && "$r" == "$pre"/* ]]; then
+            r="${r#"$pre"}"
+        fi
+    fi
+    printf '%s\n' "$r"
+}
+
+# bk_dest_tree DEST [TREE...] -- rc 0 and print TREE when the local destination
+# DEST (bk_local_dir) is TREE or lies inside it, with the symlinks on both sides
+# followed (bk_resolve). rc 1 when DEST is not a local path or lies in none of
+# them; rc 2 when DEST cannot be resolved, or lies in no tree that can and a
+# tree cannot (the first such tree printed), which bk_precheck takes as inside
+# and refuses. bk_disable asks it only to word the warning about a directory it
+# keeps.
+#
+# The trees default to every directory the node scripts own and remove, or
+# remove files from: the backup's state and lib dirs (setup-backup.sh disable
+# removes the files it put there, and remove-node.sh runs it), the backup's
+# data dir and the default one, and the directories remove-node.sh removes
+# (remove_leftovers, remove_shared_components, remove_node_host_files,
+# _rm_p2p_allow, remove_alerts, remove_testnet_addons, remove_ui_components).
+# A directory remove-node.sh starts to remove joins this list.
+bk_dest_tree() {
+    local dir real t tp bad=""
+    dir="$(bk_local_dir "$1")" || return 1
+    shift
+    if [[ $# -eq 0 ]]; then
+        set -- "$KB_STATE_DIR" "$BK_LIB_DIR" "${KB_DATA_DIR:-$KB_DEFAULT_DATA_DIR}" "$KB_DEFAULT_DATA_DIR" \
+            /etc/telcoin /usr/local/libexec/telcoin /opt/telcoin /opt/telcoin-source /var/log/telcoin \
+            /var/backups/telcoin /var/lib/telcoin-staging /var/lib/tn-build /var/lib/telcoin-p2p-allow \
+            /var/lib/telcoin-p2p-committee /var/lib/private/telcoin-heartbeat /var/lib/telcoin-heartbeat \
+            /var/lib/telcoin-alloy /etc/wgvpn /opt/telcoin-ui /opt/telcoin-ui-venv /opt/telcoin-ui-update \
+            /etc/telcoin-ui /var/lib/telcoin-ui
+    fi
+    real="$(bk_resolve "$dir")" || return 2
+    for t in "$@"; do
+        if ! tp="$(bk_resolve "$t")"; then
+            [[ -n "$bad" ]] || bad="$t"
+            continue
+        fi
+        if [[ "${real%/}/" == "${tp%/}/"* ]]; then
+            printf '%s\n' "$t"
+            return 0
+        fi
+    done
+    if [[ -n "$bad" ]]; then
+        printf '%s\n' "$bad"
+        return 2
+    fi
+    return 1
+}
+
+# _bk_dest_unseen DIR -- why the backup service cannot use the local directory
+# DIR, as a clause that follows "DESTINATION <dir> is"; rc 1 when it can.
+_bk_dest_unseen() {
+    case "$1" in
+        /tmp | /tmp/* | /var/tmp | /var/tmp/*)
+            printf '%s\n' "under /tmp or /var/tmp, which the backup service sees as its own empty directory, removed after each run (PrivateTmp=yes)" ;;
+        /home | /home/* | /root | /root/* | /run/user | /run/user/*)
+            printf '%s\n' "under /home, /root or /run/user, which the backup service cannot see (ProtectHome=yes)" ;;
+        *) return 1 ;;
+    esac
 }
 
 BK_SERVER_ROOM_WARNING="this destination (a local path or a file server) can be read and deleted from this host, so whoever takes over the host can remove its backups. Prefer an S3-compatible store with Object Lock and a write-only key (docs/key-backup.md)."
@@ -388,25 +495,49 @@ bk_dest_mismatch() {
 # destination the service can write, the CPU (bk_arch) and that no other role is
 # enabled here. rc 0 (BK_RECIPIENTS_FILE names the file read), or 1 with BK_ERR.
 bk_precheck() {
-    local have dir
+    local have dir real tree why rc=0 use
     BK_ERR=""
     if ! kb_config_check || ! kb_recipients_read "$1" "$KB_MIN_RECIPIENTS" || ! kb_role_check; then
         BK_ERR="$KB_ERR"
         return 1
     fi
     BK_RECIPIENTS_FILE="$1"
+    use="use a directory such as /mnt/backups/${KB_NODE_NAME}"
     # The service sees /tmp and /var/tmp as its own empty directories, removed
     # after each run (PrivateTmp=yes), and /home, /root and /run/user not at all
     # (ProtectHome=yes); it may write only the directory of a local destination.
+    # A directory of the node scripts (bk_dest_tree) is no place for archives:
+    # remove-node.sh deletes some with everything in them, and disable keeps its
+    # own directories only by leaving them behind. The path is checked as
+    # written and as the file system resolves it (repeated slashes squeezed),
+    # so a symlink cannot lead around a check.
     if dir="$(bk_local_dir "$KB_DESTINATION")"; then
         case "$dir" in
-            /) BK_ERR="DESTINATION / would let the backup service write to the whole file system; use a directory such as /mnt/backups/${KB_NODE_NAME}" ;;
+            /) BK_ERR="DESTINATION / would let the backup service write to the whole file system; ${use}" ;;
             */./* | */. | */../* | */..) BK_ERR="a local DESTINATION must be an absolute path without . or .. parts: ${dir}" ;;
-            /tmp | /tmp/* | /var/tmp | /var/tmp/*) BK_ERR="DESTINATION ${dir} is under /tmp or /var/tmp, which the backup service sees as its own empty directory, removed after each run (PrivateTmp=yes); use a directory such as /mnt/backups/${KB_NODE_NAME}" ;;
-            /home | /home/* | /root | /root/* | /run/user | /run/user/*) BK_ERR="DESTINATION ${dir} is under /home, /root or /run/user, which the backup service cannot see (ProtectHome=yes); use a directory such as /mnt/backups/${KB_NODE_NAME}" ;;
             /*) ;;
             *) BK_ERR="a local DESTINATION must be an absolute path without . or .. parts: ${dir:-(empty)}" ;;
         esac
+        if [[ -z "$BK_ERR" ]] && why="$(_bk_dest_unseen "$dir")"; then
+            BK_ERR="DESTINATION ${dir} is ${why}; ${use}"
+        elif [[ -z "$BK_ERR" ]] && ! real="$(bk_resolve "$dir")"; then
+            BK_ERR="DESTINATION ${dir} cannot be resolved: a part of it is a file or a broken symlink, or cannot be entered; ${use}"
+        elif [[ -z "$BK_ERR" ]]; then
+            tree="$(bk_dest_tree "$dir")" || rc=$?
+            if [[ $rc -eq 0 ]]; then
+                why=""
+                [[ "$real" == "$dir" ]] || why=" resolves to ${real} and"
+                BK_ERR="DESTINATION ${dir}${why} would put the archives in ${tree}, which belongs to the node scripts: remove-node.sh or setup-backup.sh disable removes it or files in it; ${use}"
+            elif [[ $rc -eq 2 && -n "$tree" ]]; then
+                BK_ERR="DESTINATION ${dir} cannot be checked against ${tree}, which belongs to the node scripts, because ${tree} cannot be resolved: a part of it is a file or a broken symlink, or cannot be entered; ${use}"
+            elif [[ $rc -eq 2 ]]; then
+                BK_ERR="DESTINATION ${dir} cannot be resolved: a part of it is a file or a broken symlink, or cannot be entered; ${use}"
+            elif [[ "$real" == / ]]; then
+                BK_ERR="DESTINATION ${dir} resolves to /, which would let the backup service write to the whole file system; ${use}"
+            elif why="$(_bk_dest_unseen "$real")"; then
+                BK_ERR="DESTINATION ${dir} resolves to ${real}, ${why}; ${use}"
+            fi
+        fi
         [[ -z "$BK_ERR" ]] || return 1
     elif bk_conf_local "$KB_DESTINATION"; then
         BK_ERR="DESTINATION ${KB_DESTINATION} names a remote in ${KB_ETC_DIR}/rclone.conf that writes to a local path, and the backup service may write only to a path given as the destination itself; give the path itself as --destination, such as /mnt/backups/${KB_NODE_NAME}"
@@ -483,6 +614,105 @@ bk_work_remove() {
         rm -rf -- "$BK_WORK"
         BK_WORK=""
     fi
+}
+
+# _bk_owned KIND NAME -- the files the scripts write in BK_LIB_DIR (KIND lib),
+# in its bin dir (bin), in a download dir of bk_deps_install (deps) and in the
+# state dir (state), by name: prints "file", or "bin" or "deps" for a directory
+# of ours of that KIND; rc 1 for a name that is not ours. bk_disable removes
+# only these, so any other file keeps its directory in place. The list: pins and
+# the temp file tn_write_root_file writes it through (.tn.XXXXXX); bin/age and
+# bin/rclone with the temp files of tn_install_root_binary (<name>.new.<pid>);
+# the download dirs (deps.XXXXXXXX, mktemp -d) with the two archives and the two
+# binaries unpacked from them; the runner's status and uploaded and their .tmp
+# files (lib/tn-key-backup.sh: kb_status_write, kb_run; its scratch dir is in
+# TMPDIR). A file newly written in one of these directories joins this list, or
+# disable leaves it, and its directory, behind with a warning.
+_bk_owned() {
+    # Every character listed: a range such as [A-Za-z] follows the locale.
+    local c='[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]' d='[0123456789]'
+    # shellcheck disable=SC2254  # $c and $d are patterns on purpose
+    case "$1/$2" in
+        lib/pins | lib/.tn.$c$c$c$c$c$c) printf 'file\n' ;;
+        lib/bin) printf 'bin\n' ;;
+        lib/deps.$c$c$c$c$c$c$c$c) printf 'deps\n' ;;
+        bin/age | bin/rclone | bin/age.new.$d* | bin/rclone.new.$d*) printf 'file\n' ;;
+        deps/age | deps/rclone | deps/age-v*-linux-*.tar.gz | deps/rclone-v*-linux-*.zip) printf 'file\n' ;;
+        state/status | state/status.tmp | state/uploaded | state/uploaded.tmp) printf 'file\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+# _bk_empty DIR -- rc 0 when DIR holds no entry (dot files included).
+_bk_empty() {
+    local e
+    for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [[ -e "$e" || -L "$e" ]] && return 1
+    done
+    return 0
+}
+
+# _bk_only_ours DIR KIND -- rc 0 when every entry of DIR is a file (or a
+# symlink) that _bk_owned names for KIND.
+_bk_only_ours() {
+    local e k
+    for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [[ -e "$e" || -L "$e" ]] || continue
+        k="$(_bk_owned "$2" "${e##*/}")" || return 1
+        [[ "$k" == file && ( -L "$e" || ! -d "$e" ) ]] || return 1
+    done
+    return 0
+}
+
+# _bk_rm_owned DIR KIND TOP REL -- remove the entries of DIR (a path with the
+# prefix) that _bk_owned names for KIND, then DIR itself with rmdir when nothing
+# is left in it. Nothing is followed: a symlink is removed as a symlink, and the
+# bin dir, when it is a real directory, is emptied the same way first. A
+# download dir goes only when it is a real directory that holds nothing but the
+# download's files, so a directory of the operator's that only looks like one
+# is left whole. TOP is the real path of the directory bk_disable removes and
+# REL the path of DIR under it ("" or "bin/").
+# Works on bk_disable's locals: an entry that is not ours stays and joins
+# _bk_foreign (its path under TOP, one per line); one of ours that cannot be
+# removed joins _bk_left; _bk_did becomes 1 when anything went.
+_bk_rm_owned() {
+    local dir="$1" kind="$2" top="$3" rel="$4" e n k
+    for e in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+        [[ -e "$e" || -L "$e" ]] || continue
+        n="${e##*/}"
+        k="$(_bk_owned "$kind" "$n")" || k=""
+        if [[ "$k" == file && ( -L "$e" || ! -d "$e" ) ]] || [[ "$k" == bin && -L "$e" ]]; then
+            if rm -f -- "$e" 2>/dev/null; then
+                _bk_did=1
+            else
+                _bk_left="${_bk_left} ${top}/${rel}${n}"
+            fi
+        elif [[ "$k" == bin && -d "$e" ]]; then
+            _bk_rm_owned "$e" bin "$top" "${rel}${n}/"
+        elif [[ "$k" == deps && -d "$e" && ! -L "$e" ]] && _bk_only_ours "$e" deps; then
+            _bk_rm_owned "$e" deps "$top" "${rel}${n}/"
+        else
+            _bk_foreign="${_bk_foreign}${rel}${n}"$'\n'
+        fi
+    done
+    _bk_empty "$dir" || return 0
+    if rmdir -- "$dir" 2>/dev/null; then
+        _bk_did=1
+    else
+        _bk_left="${_bk_left} ${top}${rel:+/${rel%/}}"
+    fi
+}
+
+# _bk_names LINES -- up to three of LINES, comma-separated, then "and N more".
+_bk_names() {
+    local l out="" n=0
+    while IFS= read -r l; do
+        [[ -n "$l" ]] || continue
+        n=$((n + 1))
+        [[ $n -gt 3 ]] || out="${out:+${out}, }${l}"
+    done <<< "$1"
+    [[ $n -le 3 ]] || out="${out} and $((n - 3)) more"
+    printf '%s\n' "$out"
 }
 
 # bk_deps_install -- install the pinned age and rclone for BK_ARCH unless they
@@ -781,21 +1011,65 @@ bk_apply() {
 }
 
 # bk_disable -- stop and remove everything bk_apply installed and the state dir.
-# Uploaded archives are not touched; rclone.conf stays. rc 0, 2 when a file
-# could not be removed (BK_ERR).
+# It never deletes archives, whatever backup.env says or whether it is there:
+# in BK_LIB_DIR and in the state dir it removes only the files the scripts put
+# there (_bk_owned), never following a symlink, and then each directory with
+# rmdir. A directory that still holds anything else stays, with one warning
+# each: when backup.env (read before it goes) records a local destination that
+# is there, inside it (bk_dest_tree; enable refuses that now, but a host may
+# have been set up before), the warning names the destination, otherwise up to
+# three of the files. BK_KEPT holds the warnings, and the closing line names only what
+# went, so a second run is safe and says what is still there. Archives
+# elsewhere are not touched; rclone.conf stays. rc 0, also with a directory
+# kept; 2 when a file of ours could not be removed (BK_ERR).
 bk_disable() {
-    local sysd f left="" etc
+    local sysd f left="" etc dest ddir t d kind w stays=""
+    local _bk_left="" _bk_foreign="" _bk_did=0
     BK_ERR=""
+    BK_KEPT=""
     sysd="$(bk_p /etc/systemd/system)"
     etc="$(bk_p "$KB_ETC_DIR")"
     print_step "Removing encrypted key backups from this host"
+    # Where the archives go, read before backup.env is removed.
+    dest="$(_bk_env_value DESTINATION)"
     systemctl disable --now "$BK_PATH_UNIT" "$BK_TIMER" >/dev/null 2>&1 || true
     systemctl stop "$BK_SERVICE" >/dev/null 2>&1 || true
     for f in "${sysd}/${BK_SERVICE}" "${sysd}/${BK_PATH_UNIT}" "${sysd}/${BK_TIMER}" \
         "$(bk_p "$BK_RUNNER")" "${etc}/backup.env" "${etc}/recipients"; do
-        rm -f -- "$f" 2>/dev/null || left="${left} ${f}"
+        [[ -e "$f" || -L "$f" ]] || continue
+        if rm -f -- "$f" 2>/dev/null; then
+            _bk_did=1
+        else
+            left="${left} ${f}"
+        fi
     done
-    rm -rf -- "$(bk_p "$BK_LIB_DIR")" "$(bk_p "$KB_STATE_DIR")" 2>/dev/null || left="${left} ${BK_LIB_DIR} ${KB_STATE_DIR}"
+    for t in "$BK_LIB_DIR" "$KB_STATE_DIR"; do
+        d="$(bk_p "$t")"
+        if [[ -L "$d" ]]; then
+            if rm -f -- "$d" 2>/dev/null; then
+                _bk_did=1
+            else
+                left="${left} ${t}"
+            fi
+            continue
+        fi
+        [[ -d "$d" ]] || continue
+        kind=lib
+        [[ "$t" != "$KB_STATE_DIR" ]] || kind=state
+        _bk_foreign=""
+        _bk_rm_owned "$d" "$kind" "$t" ""
+        [[ -d "$d" && -n "$_bk_foreign" ]] || continue
+        stays="${stays:+${stays} and }${t}"
+        if [[ -n "$dest" ]] && ddir="$(bk_local_dir "$dest")" && [[ -d "$(bk_p "$ddir")" ]] \
+            && bk_dest_tree "$dest" "$t" >/dev/null; then
+            w="${t} stays: it holds the backup destination ${dest}, and removing it would delete the archives there. Move the archives out of it, then remove ${t} yourself."
+        else
+            w="${t} stays: it holds files setup-backup.sh did not install there ($(_bk_names "$_bk_foreign")). Move them out of it, then remove ${t} yourself."
+        fi
+        print_warn "$w"
+        BK_KEPT="${BK_KEPT:+${BK_KEPT} }${w}"
+    done
+    left="${left}${_bk_left}"
     systemctl daemon-reload || true
     systemctl reset-failed "$BK_SERVICE" >/dev/null 2>&1 || true
     if [[ -f "${etc}/rclone.conf" ]]; then
@@ -811,7 +1085,16 @@ bk_disable() {
         BK_ERR="could not remove:${left}"
         return 2
     fi
-    print_ok "Removed the units, the runner, age, rclone, the config and the state. Uploaded archives are not touched."
+    case "$stays" in
+        "") ;;
+        *" and "*) stays=" ${stays} stay." ;;
+        *) stays=" ${stays} stays." ;;
+    esac
+    if [[ $_bk_did -eq 1 ]]; then
+        print_ok "Removed the units, the runner, age, rclone, the config and the state.${stays} Uploaded archives are not touched."
+    else
+        print_ok "The units, the runner, age, rclone, the config and the state were removed already.${stays} Uploaded archives are not touched."
+    fi
     return 0
 }
 
