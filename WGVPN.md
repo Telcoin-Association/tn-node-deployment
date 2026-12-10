@@ -199,7 +199,7 @@ sudo journalctl -u ssh -n50 --no-pager             # what sshd says when they co
 | Timeout during banner exchange | `wg0` is not handshaking with the hub: the tunnel is down, or your key differs from the one the Association registered | `sudo bash setup-vpn.sh --status`, then `sudo wg-quick up wg0`; if your key changed, tell the Association |
 | Timeout, but `wg0` has a handshake | Your active ufw has no rule for the maintainers' range to :22 (ufw enabled or tightened after you enrolled) | `sudo bash setup-vpn.sh --apply-firewall` |
 | Worked before, dead after a reboot | `wg-quick@wg0` is not enabled | `sudo systemctl enable wg-quick@wg0` |
-| `Permission denied (publickey)` | Their key is not on your node, or is revoked, or the connection is not from the maintainers' range | `sudo bash setup-vpn.sh --sync-keys` |
+| `Permission denied (publickey)` | Their key is not on your node, or is revoked, or the connection is not from the maintainers' range | `bash update-scripts.sh && sudo bash setup-vpn.sh --sync-keys` |
 | Host key verification failed | You rebuilt the node, so its host key changed | The maintainer clears the old `known_hosts` line for your overlay IP |
 
 The three timeout rows are checks 1, 5 and 2 of `--status`.
