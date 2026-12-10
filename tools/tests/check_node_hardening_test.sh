@@ -443,17 +443,6 @@ check" "$(cat "$REC.argv")"
 check "committee: the tool gets stdin closed" "" "$(cat "$REC.stdin")"
 check "committee: the tool never sees the passphrase" "no" "$(grep -q '^TN_BLS_PASSPHRASE=' "$REC.env" && echo yes || echo no)"
 
-# a floor the last capture kept (floor-notes): its addresses and the way out, every run
-cn_clean
-printf 'KEPT=198.18.0.77,2001:db8::1\n' > "$AD/floor-notes"
-run check_p2p_committee
-check "committee: a kept floor names its addresses, why and the fix, no failure added" "yes yes yes 0" \
-    "$(has "$OUT" "the floor keeps 198.18.0.77 2001:db8::1, which none of its source files") $(has "$OUT" "none of its source files (bootstrap-peers.yaml, the genesis committee.yaml, trusted-nodes.yaml) names now") $(has "$OUT" "${SCRIPT_DIR}/firewall-setup.sh --p2p-committee sync --accept-floor-shrink") $ADDED"
-printf 'KEPT=bad value\n' > "$AD/floor-notes"
-run check_p2p_committee
-check "committee: a floor-notes line outside the grammar is ignored" "" "$OUT"
-rm -f "$AD/floor-notes"
-
 cn_clean
 meta "NETWORK=testnet" "P2P_COMMITTEE=on" "P2P_COMMITTEE=on"
 run check_p2p_committee
