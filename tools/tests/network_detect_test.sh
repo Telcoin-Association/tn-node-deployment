@@ -159,8 +159,8 @@ pick() {
         select_network
         printf "picked: %s|%s|%s|%s|%s\n" "$NETWORK" "$CHAIN_ID" "$CHAIN_NAME" "$RPC_URL" "$EXPLORER_URL"' _ "$1" 2>&1
 }
-TESTNET_PICK="picked: testnet|2017|adiri|https://rpc.adiri.tel|https://telscan.io"
-MAINNET_PICK="picked: mainnet|731|telcoin|https://rpc.telcoin.network|https://telscan.io"
+TESTNET_PICK="picked: testnet|2017|adiri|https://rpc.adiri.tel|https://adiri.telscan.xyz"
+MAINNET_PICK="picked: mainnet|731|telcoin|https://rpc.telcoin.network|https://telscan.xyz"
 # "2", then one line for the Enter prompt, then "1": no "Please enter 1 or 2."
 # shows that the Enter prompt took the second line. Every input ends in "1", so
 # the menu returns whatever it does with "2" (at end of input it would ask forever).
@@ -193,10 +193,10 @@ check_has "switch 0 copy: json_set_network mainnet, disabled: error event" "{\"e
 check_has "switch 0 copy: json_set_network mainnet, disabled: done event" "{\"event\":\"done\",\"ok\":false,\"msg\":\"${MAINNET_OFF}\"}" "$OUT"
 check "switch 0 copy: json_set_network mainnet, disabled: no network set" no "$(has "$OUT" "set: ")"
 run jsn "$T/off" testnet
-check_has "switch 0 copy: json_set_network testnet, disabled: testnet" "set: testnet|2017|adiri|https://rpc.adiri.tel|https://telscan.io" "$OUT"
+check_has "switch 0 copy: json_set_network testnet, disabled: testnet" "set: testnet|2017|adiri|https://rpc.adiri.tel|https://adiri.telscan.xyz" "$OUT"
 run jsn "$T/on" mainnet
 check_rc "json_set_network mainnet, enabled: rc 0" 0 "$RC"
-check_has "json_set_network mainnet, enabled: the mainnet values" "set: mainnet|731|telcoin|https://rpc.telcoin.network|https://telscan.io" "$OUT"
+check_has "json_set_network mainnet, enabled: the mainnet values" "set: mainnet|731|telcoin|https://rpc.telcoin.network|https://telscan.xyz" "$OUT"
 
 # The whole script: --network mainnet stops at the gate, before the install
 # flags are even read (the shipped library, at 1, goes on to ask for --install-method).

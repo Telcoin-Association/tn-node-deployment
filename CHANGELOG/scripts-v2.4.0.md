@@ -24,6 +24,10 @@ mainnet worker gateway's query URL answers chain 731; checks of a gateway host's
 a mainnet validator behind a worker gateway in `check-node.sh`; and three fixes to
 `firewall-setup.sh --p2p-committee auto`.
 
+It also holds a fix. A mainnet host with a TPM2 whose libtss2 libraries are missing gets them
+installed (or a refusal that names them) instead of a refusal that offers only `--allow-no-tpm`
+(#102).
+
 It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pin in
 `lib/common.sh` to a release it has verified first, and changes to CI and the fixture-test
 runner. Nothing a host installs changes with them, and `update-scripts.sh` does not track
@@ -211,8 +215,13 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 - `opentofu/` is not shipped to hosts: `update-scripts.sh` does not track it and it has no `.sha256` sidecars.
   `tools/check-opentofu.sh` and the CI job `opentofu static checks` (pull requests and pushes to `main`, not a required check) run its static checks (`tofu fmt`, `tofu validate`, `tofu test` and `terragrunt hcl fmt --check`, with tflint and checkov), and `opentofu/REHEARSAL.md` lists what a rehearsal on each cloud must confirm.
 
-### setup-node 2.1.9
+### setup-node 2.1.10
 
+- On a mainnet host whose TPM2 lacks only its libtss2 libraries, and where they cannot be
+  installed (see lib/common 2.2.16), setup without `--allow-no-tpm` stops in the pre-flight with a
+  message that names the three packages and the `apt-get` command that installs them, and says
+  `--allow-no-tpm` is only for a host with no TPM2. Before, the message offered only
+  `--allow-no-tpm`.
 - On a closed install whose network pins `trusted_nodes.yaml` or `bootstrap_servers.yaml`, setup
   writes as `trusted_nodes` the operator's entries, then the entries of the pinned
   `trusted_nodes.yaml` they do not name, then those of the pinned `bootstrap_servers.yaml`, each
@@ -257,8 +266,12 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
   copy, so its entries come first, and a genesis validator there is told how to take
   `committee_peers.yaml`.
 
-### edit-config 2.2.5
+### edit-config 2.2.6
 
+- On a mainnet host whose TPM2 lacks only its libtss2 libraries, and where they cannot be
+  installed, `--reseal` and the BLS passphrase menu's "Seal the credential again" and "Change the
+  stored passphrase" refuse without `--allow-no-tpm` with the message setup prints, in place of
+  one that offered only `--allow-no-tpm`. The passphrase change adds `Passphrase unchanged.`
 - `--set trusted_nodes=` and menu 12 take a path, `default` or `none`, as setup's
   `--trusted-nodes` does: a path is kept as the operator's copy,
   `/etc/telcoin/trusted-nodes.local.yaml`, `default` removes that copy, and `none` removes both
@@ -285,8 +298,28 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
   mainnet one with no trusted node gets setup's warning, naming `--set trusted_nodes=default`.
 - The menu and the config display show the operator's map beside the installed one.
 
-### lib/common 2.2.14
+### lib/common 2.2.16
 
+- When `systemd-creds has-tpm2` fails on a host whose TPM2 is there but whose libtss2 libraries
+  are missing (a `-libraries` line and no `-firmware` or `-driver` line, or with no output its
+  exit status; `tn_tpm2_libs_missing`), `tn_credential_key` prints `TPM2 found but its libtss2
+  libraries are missing: installing <packages>.` and installs `libtss2-esys-3.0.2-0t64`,
+  `libtss2-rc0t64` and `libtss2-mu-4.0.1-0t64` with `DEBIAN_FRONTEND=noninteractive apt-get
+  install -y -q -o DPkg::Lock::Timeout=120 --no-install-recommends`, its output discarded. After a
+  failed install it runs `apt-get update` and the install once more. It then asks `has-tpm2` again
+  and returns `host+tpm2` when that passes. It installs nothing when `TN_TPM_LIBS_INSTALL=0`,
+  when it does not run as root or when `apt-get` is missing. When the TPM2 stays unusable it
+  warns with the message of `tn_tpm_libs_text`, which names the packages and the `sudo apt-get
+  install --no-install-recommends` command and says `--allow-no-tpm` is only for a host with no
+  TPM2. Then, as before, it refuses on mainnet without `--allow-no-tpm`, and goes on with `host`
+  on testnet, on devnet and with `--allow-no-tpm`. The host audit (`setup-node.sh --audit`,
+  `check-node.sh --audit`) reports such a host as the warning `TPM2 present but the libtss2
+  libraries are missing: sudo apt-get install --no-install-recommends <packages>`, where it
+  printed `no usable TPM2 (credentials rest on the host key)` as information.
+- The explorer links are `https://adiri.telscan.xyz` on testnet and `https://telscan.xyz` on
+  mainnet; both were `https://telscan.io`. The documents name both addresses of each network:
+  `https://adiri.telscan.io` and `https://adiri.telscan.xyz` for the testnet,
+  `https://telscan.io` and `https://telscan.xyz` for mainnet.
 - `trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files
   of a network's pinned chain configs. A pinned file is fetched from the chain-config tag, checked
   against its pin and installed in `/etc/telcoin/chain-configs/<network>/`; a tag that carries
@@ -305,6 +338,15 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 - Fix for `tn_docker_local_digest` and `tn_docker_holds_digest` missing a digest the image
   holds: under `set -o pipefail` a pipeline whose reader exited before the producer's last write
   failed (SIGPIPE, status 141); the reader now gets a here-string of the captured output.
+
+### Node Manager UI 2.1.6
+
+- `NETWORK_PUBLIC_RPC` lists `https://rpc.telcoin.network` for mainnet (chain 731); the list was
+  empty. On a mainnet node the UI reads the node's `getValidator` record from that endpoint once
+  its `eth_chainId` answers chain 731, the same check as on every network. The "Network Block"
+  and "Consensus Lag" cards show that endpoint's block and the node's lag against it. Before, a
+  mainnet node's role came from the node itself or the saved answer, and both cards showed a
+  dash. Run `sudo bash ui/install-ui.sh --update` when update-scripts prints it.
 
 ### tools/pin-p2p-allow.sh
 
@@ -402,6 +444,8 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
 - `lib/common.sh`: `TESTNET_TRUSTED_NODES_SHA256`, `MAINNET_TRUSTED_NODES_SHA256`,
   `TESTNET_COMMITTEE_PEERS_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256`, and
   `TN_PRIVILEGED_PEERS_SIZED` (25) and `TN_PRIVILEGED_PEERS_MAX` (64).
+- `TN_TPM_LIBS_INSTALL=0` in the environment: `tn_credential_key` does not install missing
+  libtss2 libraries, and warns, refuses or goes on as it does when the install fails.
 - `tools/pin-p2p-allow.sh` (maintainer tooling): 0 ok, 1 refused, 2 the check could not run.
 - `tools/tests/run.sh` (maintainer tooling) exits 1 also when a file exits 0 without its summary
   line (`exit 0, no summary line`), and under `GITHUB_ACTIONS=true` ends with an `::error::`
@@ -440,6 +484,8 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
 | `The encrypted key backup was not removed completely (<reason>); finish with: sudo bash setup-backup.sh disable --yes`, or `(exit <status>)` when the removal ended early (`remove-node.sh`, warning) | Run the command. |
 | `Encrypted key backup kept: the node keys stay and it goes on backing them up; turn it off with: sudo bash setup-backup.sh disable --yes` (`remove-node.sh`, information; a `log` event with `--json`) | Nothing, while you keep the keys for a reinstall; run the command when they need no backup any more. |
 | `The encrypted key backup stays on, but its settings in /etc/telcoin/backup (backup.env, recipients, rclone.conf) went with /etc/telcoin, so each run fails; ...` (`remove-node.sh`, warning) | Run `setup-backup.sh enable` with the options the backup had, or `setup-backup.sh disable --yes` when you no longer want it. |
+| `systemd-creds cannot use this host's TPM2 because the libtss2 libraries are missing: install them with "sudo apt-get install --no-install-recommends <packages>" and run this again. --allow-no-tpm is only for a host with no TPM2.` (every script that makes the passphrase credential, warning; on mainnet without `--allow-no-tpm` the script refuses, and `setup-node.sh` and `edit-config.sh`'s `--reseal` and passphrase change print it again as the error) | Run the `apt-get` command it names, then run the script again. The script tried that install itself unless `TN_TPM_LIBS_INSTALL=0` was set, it did not run as root or the host has no `apt-get`, and hid the install's output, so running the command by hand shows why it failed. |
+| `TPM2 present but the libtss2 libraries are missing: sudo apt-get install --no-install-recommends <packages>` (`setup-node.sh --audit` and `check-node.sh --audit`, warning, exit 1) | Run the command it names. |
 
 - A chain-config tag with a published file these scripts do not pin: `<tag> carries
   chain-configs/<network>/<file>, but these scripts pin no sha256 for it; nothing was installed.`
