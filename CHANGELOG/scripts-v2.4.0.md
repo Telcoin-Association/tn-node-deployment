@@ -31,7 +31,7 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 
 ## What changed
 
-### setup-backup 1.0.2, lib/backup 1.1.0 and lib/tn-key-backup 1.2.0
+### setup-backup 1.0.2, lib/backup 1.1.1 and lib/tn-key-backup 1.2.0
 
 - `setup-backup.sh enable --role validator|observer|gateway --node-name NAME --destination REMOTE --recipients-file FILE`
   turns backups on. It downloads age v1.4.0 and rclone v1.76.0 from their GitHub releases into
@@ -59,7 +59,16 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
   `:local:/mnt/backups/<node>`) is made by `enable` (root, 0700) when it is missing, and the
   backup service may write there and nowhere else. `enable` refuses such a path under `/tmp`,
   `/var/tmp`, `/home`, `/root` or `/run/user`, which the service cannot use, and a remote in
-  `rclone.conf` of `type = local` or an alias of a local path: give the path itself.
+  `rclone.conf` of `type = local` or an alias of a local path: give the path itself. It also
+  refuses a path in a directory that belongs to the node scripts, which `remove-node.sh` or
+  `disable` removes or removes files from: the backup's own `/var/lib/telcoin-key-backup` and
+  `/usr/local/lib/telcoin/backup`, the node's data dir (`/var/lib/telcoin` and the one given
+  with `--data-dir`), `/etc/telcoin`, `/usr/local/libexec/telcoin`, `/opt/telcoin`,
+  `/opt/telcoin-source`, `/var/log/telcoin`, `/var/backups/telcoin` and the other directories
+  `docs/key-backup.md` section 4 lists. It checks the path as written and as the file system
+  resolves it, so a symlink cannot lead around a check (a symlink to `/` included), also for a
+  path that does not exist yet, and refuses a path it cannot resolve, or any path while a
+  directory of that list cannot be resolved, naming that directory.
 - There are no default recipients. `enable` refuses fewer than `--min-recipients` (default 2),
   and a recipient that age refuses (a key with a typo), by its line number, before it writes the
   settings.
@@ -82,7 +91,14 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
   in with. The destination is always given, never guessed. `status` and `run` check and back up
   now; `status` names the version of the runner that made the last run and, when this checkout
   holds another one, says to run `enable` again with the same options. `disable` removes the
-  backups from the host, and the uploaded archives stay.
+  backups from the host, and the uploaded archives stay. It never deletes archives: in
+  `/var/lib/telcoin-key-backup` and `/usr/local/lib/telcoin/backup` it removes only the files the
+  backup put there, follows no symlink, and removes each directory only when nothing else is
+  left in it. A directory that still holds something, such as the archives of a destination
+  inside it on a host set up before `enable` refused that, stays: `disable` warns, names the
+  destination (when it is there) or up to three of the files, and exits 0, and its last line
+  names what went and which directory stays. Move the files out, then remove the directory
+  yourself. A second `disable` is safe: it removes nothing more and warns again.
 - [docs/key-backup.md](../docs/key-backup.md) is the operator guide: storage for each cloud and
   on premises, restore, changing recipients, exit codes, and what a compromised host can and
   cannot do.
@@ -98,7 +114,7 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
   (they are in `/etc/telcoin/backup/backup.env`); until then the host runs the old runner and
   tools. It never runs the command itself.
 
-### remove-node 2.3.0
+### remove-node 2.3.1
 
 - `remove-node.sh` turns the encrypted key backup off when it removes the keys the backup reads
   (`DELETE` typed in the menu, `--json --scope keys`, the leftover removal), before they go, or
@@ -117,6 +133,8 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
   lists the key backup when it reads what is left or when its `backup.env` is missing or does not
   say what it reads, and turns it off. When the removal of the backup ends early (a signal, an
   error in the library), the run warns and prints `sudo bash setup-backup.sh disable --yes`.
+- A directory of the backup that holds anything besides its own files, archives included,
+  stays, as with `disable`, and with `--json` the warning is a `warn` event.
 
 ### check-node 2.4.1
 
@@ -267,8 +285,12 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
   mainnet one with no trusted node gets setup's warning, naming `--set trusted_nodes=default`.
 - The menu and the config display show the operator's map beside the installed one.
 
-### lib/common 2.2.14
+### lib/common 2.2.15
 
+- The explorer links are `https://adiri.telscan.xyz` on testnet and `https://telscan.xyz` on
+  mainnet; both were `https://telscan.io`. The documents name both addresses of each network:
+  `https://adiri.telscan.io` and `https://adiri.telscan.xyz` for the testnet,
+  `https://telscan.io` and `https://telscan.xyz` for mainnet.
 - `trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files
   of a network's pinned chain configs. A pinned file is fetched from the chain-config tag, checked
   against its pin and installed in `/etc/telcoin/chain-configs/<network>/`; a tag that carries
@@ -287,6 +309,15 @@ runner. Nothing a host installs changes with them, and `update-scripts.sh` does 
 - Fix for `tn_docker_local_digest` and `tn_docker_holds_digest` missing a digest the image
   holds: under `set -o pipefail` a pipeline whose reader exited before the producer's last write
   failed (SIGPIPE, status 141); the reader now gets a here-string of the captured output.
+
+### Node Manager UI 2.1.6
+
+- `NETWORK_PUBLIC_RPC` lists `https://rpc.telcoin.network` for mainnet (chain 731); the list was
+  empty. On a mainnet node the UI reads the node's `getValidator` record from that endpoint once
+  its `eth_chainId` answers chain 731, the same check as on every network. The "Network Block"
+  and "Consensus Lag" cards show that endpoint's block and the node's lag against it. Before, a
+  mainnet node's role came from the node itself or the saved answer, and both cards showed a
+  dash. Run `sudo bash ui/install-ui.sh --update` when update-scripts prints it.
 
 ### tools/pin-p2p-allow.sh
 
@@ -411,6 +442,8 @@ through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
 | `DESTINATION carries a credential or an account detail (<option>); keep it in /etc/telcoin/backup/rclone.conf (root 0600) and name its remote instead` (`setup-backup.sh enable`, exit 1; the backup run, refused) | Move the option into a remote in `/etc/telcoin/backup/rclone.conf` and run `enable` again with that remote's name in `--destination`. |
 | `S3_OBJECT_LOCK_MODE works only with an S3 destination: ...` (`setup-backup.sh enable`, exit 1; the backup run, refused) | Run `enable` again without `--s3-object-lock-mode` and `--s3-object-lock-retain-days`, and turn on the storage's own retention. |
 | `DESTINATION <dir> is under /tmp or /var/tmp, ...`, `DESTINATION <dir> is under /home, /root or /run/user, ...`, `DESTINATION / would let the backup service write to the whole file system; ...` or `a local DESTINATION must be an absolute path without . or .. parts: <dir>` (`setup-backup.sh enable`, exit 1) | Give a directory such as `/mnt/backups/<node>`. |
+| `DESTINATION <dir> would put the archives in <tree>, which belongs to the node scripts: remove-node.sh or setup-backup.sh disable removes it or files in it; ...`, `DESTINATION <dir> resolves to <path> and would put the archives in <tree>, ...`, `DESTINATION <dir> resolves to <path>, under /tmp or /var/tmp, ...` (or `under /home, /root or /run/user, ...`), `DESTINATION <dir> resolves to /, ...`, `DESTINATION <dir> cannot be resolved: a part of it is a file or a broken symlink, or cannot be entered; ...` or `DESTINATION <dir> cannot be checked against <tree>, which belongs to the node scripts, because <tree> cannot be resolved: ...` (`setup-backup.sh enable`, exit 1) | Give a directory such as `/mnt/backups/<node>`, outside the directories `docs/key-backup.md` section 4 lists and not reached through a symlink into one. When the refusal names a directory that cannot be resolved, fix or remove the broken symlink or file there. |
+| `<dir> stays: it holds the backup destination <destination>, and removing it would delete the archives there. Move the archives out of it, then remove <dir> yourself.`, or `<dir> stays: it holds files setup-backup.sh did not install there (<up to three files>). Move them out of it, then remove <dir> yourself.` (`setup-backup.sh disable`, exit 0, and `remove-node.sh`, warning; a `warn` event with `--json`) | Move the files out, then remove the directory yourself. Running `disable` again is safe. |
 | `DESTINATION <dest> names a remote in /etc/telcoin/backup/rclone.conf that writes to a local path, ...` (`setup-backup.sh enable`, exit 1) | Give the path itself as `--destination`, such as `/mnt/backups/<node>`. |
 | `the destination directory <dir> could not be made; nothing else was changed` (`setup-backup.sh enable`, exit 2) | The line above says why, for example a parent directory that is not root's alone. Fix it or give another path. |
 | `the pinned age or rclone executable is missing or unusable; run setup-backup.sh enable` (the backup run, failed; `status` and the journal) | Run `enable` again with the same options. |

@@ -1768,6 +1768,48 @@ check_has "key backup json keys: step event" \
 check_has "key backup json keys: log event" \
     '{"event":"log","msg":"Encrypted key backup removed; the uploaded archives are not touched"}' "$(cat "$T/json")"
 check_has "key backup json keys: done" "yes" "$(grep -q '"event":"done","ok":true' "$T/json" && echo yes)"
+# A destination inside the backup's state dir (a host set up before enable
+# refused one): the state dir and the archives in it stay, the rest goes, and
+# a warn event says so; every line on fd 3 is still one JSON event.
+mkfixture; mkkeybackup
+printf 'ROLE=validator\nNODE_NAME=node-1\nDATA_DIR=/var/lib/telcoin\nDESTINATION=/var/lib/telcoin-key-backup/archives\nMIN_RECIPIENTS=2\n' \
+    > "$ETC/backup/backup.env"
+mkdir -p "$R/var/lib/telcoin-key-backup/archives"
+printf 'ciphertext\n' > "$R/var/lib/telcoin-key-backup/archives/node-1-validator-20261201T000000Z-0.tar.gz.age"
+( set -e; RM_JSON=true; json_remove validator keys ) 3> "$T/json" > "$T/out" 2>&1; rc=$?
+check_rc "key backup json, archives in the state dir: rc 0" 0 "$rc"
+check "key backup json, archives in the state dir: the archive is kept" "ciphertext" \
+    "$(cat "$R/var/lib/telcoin-key-backup/archives/node-1-validator-20261201T000000Z-0.tar.gz.age" 2>/dev/null)"
+gone "key backup json, archives in the state dir: the tools" "$R/usr/local/lib/telcoin/backup"
+gone "key backup json, archives in the state dir: the units" "$SD/telcoin-key-backup.timer"
+check_has "key backup json, archives in the state dir: warn event" \
+    '{"event":"warn","msg":"/var/lib/telcoin-key-backup stays: it holds the backup destination /var/lib/telcoin-key-backup/archives, and removing it would delete the archives there. Move the archives out of it, then remove /var/lib/telcoin-key-backup yourself."}' \
+    "$(cat "$T/json")"
+check "key backup json, archives in the state dir: only JSON events on fd 3" 0 \
+    "$(grep -c -v '^{"event":"[a-z_]*".*}$' "$T/json")"
+check_has "key backup json, archives in the state dir: done" "yes" "$(grep -q '"event":"done","ok":true' "$T/json" && echo yes)"
+# backup.env names a remote, and archives sit in both directories anyway: both
+# stay with the archives, only the backup's own files go, and one warn event
+# names what is left in each.
+mkfixture; mkkeybackup
+mkdir -p "$R/var/lib/telcoin-key-backup/archives" "$R/usr/local/lib/telcoin/backup/archives"
+printf 'ciphertext\n' > "$R/var/lib/telcoin-key-backup/archives/node-1-validator-20261201T000000Z-0.tar.gz.age"
+printf 'ciphertext 2\n' > "$R/usr/local/lib/telcoin/backup/archives/node-1-validator-20261202T000000Z-0.tar.gz.age"
+( set -e; RM_JSON=true; json_remove validator keys ) 3> "$T/json" > "$T/out" 2>&1; rc=$?
+check_rc "key backup json, archives in both dirs: rc 0" 0 "$rc"
+check "key backup json, archives in both dirs: the archives are kept" "ciphertext ciphertext 2" \
+    "$(cat "$R/var/lib/telcoin-key-backup/archives/node-1-validator-20261201T000000Z-0.tar.gz.age" \
+        "$R/usr/local/lib/telcoin/backup/archives/node-1-validator-20261202T000000Z-0.tar.gz.age" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+check "key backup json, archives in both dirs: only the archives are left" "./archives ./archives ./archives/node-1-validator-20261201T000000Z-0.tar.gz.age ./archives/node-1-validator-20261202T000000Z-0.tar.gz.age" \
+    "$( { (cd "$R/var/lib/telcoin-key-backup" && find . -print); (cd "$R/usr/local/lib/telcoin/backup" && find . -print); } 2>/dev/null \
+        | grep -v '^\.$' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+gone "key backup json, archives in both dirs: the units" "$SD/telcoin-key-backup.timer"
+check_has "key backup json, archives in both dirs: warn event" \
+    '{"event":"warn","msg":"/usr/local/lib/telcoin/backup stays: it holds files setup-backup.sh did not install there (archives). Move them out of it, then remove /usr/local/lib/telcoin/backup yourself. /var/lib/telcoin-key-backup stays: it holds files setup-backup.sh did not install there (archives). Move them out of it, then remove /var/lib/telcoin-key-backup yourself."}' \
+    "$(cat "$T/json")"
+check "key backup json, archives in both dirs: only JSON events on fd 3" 0 \
+    "$(grep -c -v '^{"event":"[a-z_]*".*}$' "$T/json")"
+check_has "key backup json, archives in both dirs: done" "yes" "$(grep -q '"event":"done","ok":true' "$T/json" && echo yes)"
 # --scope service and data keep the keys: the backup stays whole and on, and a
 # log event says so.
 for scope in service data; do

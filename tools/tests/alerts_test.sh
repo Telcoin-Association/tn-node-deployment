@@ -245,11 +245,17 @@ if [[ $IS_ROOT != 1 ]]; then
     tn_root_dir_ok() { [[ -d "$1" && ! -L "$1" ]]; }
     _tn_root_file_ok() { [[ ! -L "$1" ]]; }
     _alerts_is_root() { return 0; }
-    # The fixture files belong to this user: report them as root's.
+    # The fixture files belong to this user: report them as root's. Match on the uid
+    # alone: a new file takes the user's primary group on Linux but its directory's
+    # group on macOS (wheel, 0 under /tmp), so the gid says nothing here.
     _alerts_owner_mode() {
         local om
         om="$(stat -c '%u:%g %a' -- "$1" 2>/dev/null)" || return 0
-        printf '%s\n' "${om/#"$MYIDS" /0:0 }"
+        if [[ "${om%%:*}" == "${MYIDS%%:*}" ]]; then
+            printf '0:0 %s\n' "${om#* }"
+        else
+            printf '%s\n' "$om"
+        fi
     }
 fi
 

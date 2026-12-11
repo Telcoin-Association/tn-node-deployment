@@ -717,8 +717,8 @@ sha256(observability/config.alloy) = 3fa5266154aec8b0a2713c30f27cc6c6c4ec6994f9a
 The current copy (token file and TLS pin) is vendored from `deploy-networks-common` main
 at 18f8485 (PR #8, merged 2026-11-04); the file's header says so. The other upstream
 consumers of the file (`docker-compose.yml` beside it, and the `start-*-node.sh` heredocs
-in `adiri-genesis`) still pass the token in the environment; that is tracked in
-`followup.md`.
+in `adiri-genesis`) still pass the token in the environment. Moving them to a token file,
+as this copy reads it, is still open.
 
 Verify the functional blocks against upstream (the file headers differ by design; from
 the first River component to EOF must match exactly, so this diff should be empty):

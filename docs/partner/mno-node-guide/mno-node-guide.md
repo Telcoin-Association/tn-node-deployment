@@ -5,8 +5,8 @@
 Telcoin Network is an EVM-compatible layer 1 blockchain.
 Its validators are GSMA-member mobile network operators, and the Telcoin Association governs the network.
 Consensus follows the Narwhal and Bullshark protocols, and the execution layer is reth, so every node serves Ethereum-style JSON-RPC.
-The public testnet is Adiri, chain ID 2017.
-The setup script lists mainnet as coming soon.
+The public testnet is Adiri, chain ID 2017, and mainnet is live as chain ID 731.
+The setup script offers both.
 [Networks and endpoints](#networks-and-endpoints) lists the chain IDs, public RPCs and explorers.
 
 Anyone can run a node.
@@ -222,33 +222,27 @@ If you filter outbound traffic, allow HTTPS to the monitor's host.
 
 | Network | Chain ID | Public RPC | Explorer |
 |---|---|---|---|
-| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://telscan.io` or `https://www.telscan.xyz` |
-| Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network` is planned and set at launch | Not launched yet |
+| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://adiri.telscan.io` and<br>`https://adiri.telscan.xyz` |
+| Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network` | `https://telscan.io` and<br>`https://telscan.xyz` |
 | Devnet | 32285 (`0x7e1d`) | `https://rpc.devnet.telcoin.network` | None |
 
-Mainnet has not launched, and two of its settings are still open in the scripts:
+Mainnet is enabled in the scripts from `scripts-v2.3.0`.
+The scripts pin the mainnet values of telcoin-network `v1.0.0`, the first mainnet release: the SHA-256 of the mainnet `genesis.yaml`, `committee.yaml`, `parameters.yaml` and `bootstrap_servers.yaml`, read from that tag and never from the default branch.
+The release after `scripts-v2.3.0` also pins the mainnet `trusted_nodes.yaml` and `committee_peers.yaml` of that tag.
+The mainnet image package is `ghcr.io/telcoin-association/tn-mainnet`; testnet's is `ghcr.io/telcoin-association/tn-testnet`.
 
-- the SHA-256 pins of the mainnet `genesis.yaml`, `committee.yaml` and `parameters.yaml`;
-- the public RPC, which is set at launch.
+Mainnet can be set up in three places:
 
-Until a scripts release fills them in, a mainnet install stops: the chain-config check refuses files it has no pin for, and without the pins no mainnet release can be verified, so a Docker install is refused before anything on the server changes.
-The mainnet image package is set: `ghcr.io/telcoin-association/tn-mainnet`; testnet's is `ghcr.io/telcoin-association/tn-testnet`.
-The interactive network menu marks mainnet as coming soon.
+- The setup menu's `2) Mainnet` sets up a mainnet node.
+- `setup-node.sh --json --network mainnet` runs.
+- The Node Manager UI offers a mainnet setup.
 
-Mainnet cannot be selected in this scripts release.
-One switch in the scripts' shared library, `TN_MAINNET_ENABLED` in `lib/common.sh`, stays 0 until launch, and while it is 0 every way to a mainnet install refuses before anything on the server changes:
-
-- The setup menu's `2) Mainnet` prints `Mainnet has not launched yet.` and returns you to the menu.
-- `setup-node.sh --json --network mainnet` stops with `Mainnet is not enabled in this script release (lib/common.sh TN_MAINNET_ENABLED); nothing on this host was changed.`
-- The Node Manager UI keeps its Mainnet card disabled, and its helper refuses a mainnet setup.
-
-The scripts release that launches mainnet sets the switch to 1, together with the chain-config pins and the oldest mainnet node release the scripts accept; `update-scripts.sh` brings it (see [Keep the scripts current](#keep-the-scripts-current)).
-Setting the switch by hand gains nothing: without the pins, the chain-config check still refuses a mainnet install.
+An older scripts release (`scripts-v2.2.0` and before) keeps mainnet switched off and refuses it with `Mainnet is not enabled in this script release`; run `update-scripts.sh` to take the current release (see [Keep the scripts current](#keep-the-scripts-current)).
 
 The public RPCs sit behind a load balancer and answer JSON-RPC over HTTPS only; a WebSocket upgrade gets HTTP 405.
 For `wss://`, use a node that serves public RPC (see [Public RPC (https and wss)](#public-rpc-https-and-wss)).
 
-`https://rpc.telcoin.network` is reserved for mainnet, which has not launched, and today it answers for the testnet (chain 2017).
+`https://rpc.telcoin.network` serves mainnet (chain 731) and no longer answers for the testnet; use `https://rpc.adiri.tel` for the testnet.
 Before you treat an endpoint as a given network, check its chain ID:
 
 ```bash
@@ -258,7 +252,7 @@ curl -s -X POST -H 'content-type: application/json' \
 ```
 
 `"result":"0x7e1"` is the testnet, `0x2db` mainnet and `0x7e1d` devnet.
-The scripts run this check themselves: when an RPC serves another chain than the node's, `check-node.sh` warns and skips its network comparison, and `prepare-stake.sh` stops.
+The scripts run this check themselves: when an RPC serves another chain than the node's, `check-node.sh` refuses its network comparison and counts an issue, and `prepare-stake.sh` stops.
 
 Setup records the node's network in `/etc/telcoin/.node-meta` as `NETWORK=testnet`, `mainnet` or `devnet`.
 `check-node.sh`, `prepare-stake.sh` and the chain-config refresh in `edit-config.sh` take the network, and from it the public RPC, from that line.
@@ -285,7 +279,7 @@ Nothing the scripts install is taken from a branch on trust.
 - The scripts come from a signed release tag, `scripts-vX.Y.Z`. Each release carries a `MANIFEST` with the SHA-256 of every file and an OpenPGP signature over it, `MANIFEST.asc`, by the Telcoin release keys. The installer holds those keys and the tag it installs. It checks the signature with `gpgv`, then every file against its manifest hash, and installs nothing if one check fails. `update-scripts.sh` checks each later release the same way against the keys in `lib/release-keys/` of your install. A bad, expired or revoked signature refuses the release.
 - Node releases are checked against the same keys, the GPG keys in `lib/release-keys/*.asc`, which arrive with the signed scripts. A release publishes `SHA256SUMS` and its signature `SHA256SUMS.asc`. The scripts run `gpgv` on them and accept the release only when a key they ship signed it. A bad, expired or revoked signature refuses it; a further signature by a key that has not shipped yet only draws a warning. `SHA256SUMS` lists the binary tarball, the Docker image digest (`IMAGE_DIGEST`) and the release's three chain-config files, and the scripts check what they use against it.
 - The node runs release tags only: `vX.Y.Z-adiri` on testnet, `vX.Y.Z` on mainnet. A branch, a commit id or `latest` is refused at setup and at every update. On testnet a release candidate, `vX.Y.Z-adiri-rcN`, runs only when you name its tag; no default picks one.
-- Setup, `update-node.sh` and the image change in `edit-config.sh` hold every release to the oldest one the scripts support on the network, `v0.13.0-adiri` on testnet; mainnet gets its floor at launch. An older release is refused before the node changes.
+- Setup, `update-node.sh` and the image change in `edit-config.sh` hold every release to the oldest one the scripts support on the network, `v0.13.0-adiri` on testnet and `v1.0.0` on mainnet. An older release is refused before the node changes.
 - Docker installs run the image by digest (`<repository>@sha256:<digest>`), so a tag that moves later cannot change what the node runs.
 - Each network has its own image package, and the release tag picks it: `ghcr.io/telcoin-association/tn-mainnet` for `vX.Y.Z`, `ghcr.io/telcoin-association/tn-testnet` for `vX.Y.Z-adiri`. A release whose `IMAGE_DIGEST` names another repository is refused.
 - On mainnet a Docker image is named by its release tag, and the digest comes from the signed release: only the release says which image of the mainnet package is a release image. Setup, `update-node.sh` and `edit-config.sh` take a digest given alone on mainnet only when `.node-meta` records it as the image of a mainnet release the node has installed.
@@ -304,7 +298,7 @@ Yes/no prompts default to No.
 
 1. Welcome. Answer `y` to `Ready to begin node setup?`.
 2. Preflight ("Step 1 of 8"). Setup checks that it runs as root, detects the distribution, stops package updates from restarting the node or rebooting the host, and runs the CVE-2026-31431 gate. It lists your mounted filesystems and physical disks, then asks `Data directory [/var/lib/telcoin]`. Enter a path on your data drive if you have one. It then runs a port check (in-use ports only warn) and installs `curl` and `git` if missing.
-3. Network. Choose `1) Adiri Testnet`. `2) Mainnet` is marked coming soon and returns you to the menu. Devnet is not offered interactively. Setup then runs an internet check, the hardware check against the network's table (see [Hardware per role](#hardware-per-role)), and a check of the systemd version against the network's floor (see [Operating system](#operating-system)).
+3. Network. Choose `1) Adiri Testnet` or `2) Mainnet` (see [Networks and endpoints](#networks-and-endpoints)); the steps below show the testnet values. Devnet is not offered interactively. Setup then runs an internet check, the hardware check against the network's table (see [Hardware per role](#hardware-per-role)), and a check of the systemd version against the network's floor (see [Operating system](#operating-system)).
 4. Testnet add-ons (testnet only). Each is off by default: the health-monitor endpoint on TCP 43174, log shipping, metrics shipping, a region label if you turned either shipping option on, and VPN admin SSH. Read the [testnet add-ons guide](https://github.com/Telcoin-Association/tn-node-deployment/blob/main/docs/testnet-addons.md) before you opt in. On every network, setup then asks `Set up private alerts once the node is running?` (see [Private alerts](#private-alerts)); a yes only records the choice, and the monitor URLs are asked for at step 13.
 5. Install method (see [Install methods](#install-methods)). A source build first asks `Install missing packages now?` if build dependencies are missing (answer y; No exits), then asks for a release tag, defaulting to the newest `-adiri` release; a branch or a commit is refused and asked again. A signed release asks `Release tag to install`. Docker asks for the image as a release tag or a digest, defaulting to the newest release resolved to its digest. "I already have it" first offers a binary it finds (`Use this binary?`) and asks `Full path to telcoin binary:` only if it finds none or you decline. The build, download or pull happens here, so a source build holds this step for 20 to 40 minutes; stay attached to the session.
 6. Passphrase storage. Setup does not ask: it prints how it will keep the BLS passphrase, for example `BLS passphrase: encrypted systemd credential (host+tpm2)` (see [How setup stores the passphrase](#how-setup-stores-the-passphrase)). On mainnet, a server with no usable TPM stops here unless you passed `--allow-no-tpm`.
@@ -373,7 +367,7 @@ On a node release whose keytool has a `verify` command, `edit-config.sh` checks 
 | `/etc/telcoin/node.env` | root, 0644 | The listener multiaddrs (`PRIMARY_LISTENER_MULTIADDR`, `WORKER_LISTENER_MULTIADDR`) and `TN_RPC_ADDR`. No secrets. |
 | `/etc/telcoin/.node-meta` | root, 0600 | Install settings the other scripts read, one `KEY=value` per line, among them `NETWORK`, `INSTALL_METHOD`, `RELEASE_TAG`, `DOCKER_IMAGE` or `BINARY_PATH`, `DATA_DIR`, `RPC_PORT`, `VALIDATOR_ADDRESS`, `PASSPHRASE_METHOD`, `CREDENTIAL_KEY`, `LOG_TARGET`, `BOOTSTRAP_PEERS_FILE`, `STATE_EXPORT`, and `PUBLIC_RPC_DOMAIN`, `PUBLIC_RPC_URL` and `PUBLIC_WS_URL` while public RPC is on. Root-only, so run the scripts with `sudo`. |
 | `/etc/telcoin/bootstrap-peers.yaml` | world-readable | The peers map, when the node runs with `--bootstrap-peers` (see [Optional node flags](#optional-node-flags)). |
-| `/etc/telcoin/chain-configs/<network>/` | root, 0755; files 0644 | `genesis.yaml`, `committee.yaml` and `parameters.yaml` at the pinned tag, which setup and `13) Refresh chain configs` copy into the data directory. |
+| `/etc/telcoin/chain-configs/<network>/` | root, 0755; files 0644 | `genesis.yaml`, `committee.yaml` and `parameters.yaml` at the pinned tag, which setup and `13) Refresh chain configs` copy into the data directory. On mainnet it also holds the pinned `bootstrap_servers.yaml` and, from the release after `scripts-v2.3.0`, `trusted_nodes.yaml` and `committee_peers.yaml`. |
 | `/var/lib/telcoin/` | service user, 0700 | The data directory. |
 | `/var/lib/telcoin/node-keys/` | service user | BLS and P2P keys. Back these up. |
 | `/var/lib/telcoin/node-info.yaml` | service user | Public identity and advertised URLs. |
@@ -597,6 +591,7 @@ Setup records the choice as `LOG_TARGET` in `.node-meta`.
 ### AWS one-click
 
 On AWS, a CloudFormation stack in your own account builds a ready node host for the Adiri testnet: the network, the instance, the data volume, the host preparation and the scripts.
+The stack is for the Adiri testnet only and is not for a mainnet node: its presets and data volume sizes follow the testnet table in [Hardware per role](#hardware-per-role), not the mainnet one.
 It does not run setup.
 You run setup yourself from a Session Manager shell, so the BLS passphrase never enters AWS.
 The template is [`aws/node.yaml`](https://github.com/Telcoin-Association/tn-node-deployment/blob/main/aws/node.yaml) in the deployment repository.
@@ -639,7 +634,7 @@ sudo bash /home/ubuntu/telcoin-node-scripts/firewall-setup.sh --enable \
   --ssh-from 10.0.0.0/16
 ```
 
-Setup runs as in [Run setup](#run-setup).
+Setup runs as in [Run setup](#run-setup); at the network step, choose `1) Adiri Testnet`.
 Press Enter at the data directory prompt: `/var/lib/telcoin` is the data volume, and setup hands it to the node's service user.
 The second command, the `FirewallCommand` output, turns the host firewall on and allows SSH from inside the VPC only (see [Firewall](#firewall)).
 Session Manager needs no inbound port.
@@ -700,7 +695,7 @@ Then run the health check:
 sudo bash ~/telcoin-node-scripts/check-node.sh
 ```
 
-It compares your node with the public RPC of the network in `.node-meta` (`https://rpc.adiri.tel` on testnet; see [Networks and endpoints](#networks-and-endpoints)), or with the RPC you pass as `--network-rpc <URL>`, and ends with one verdict:
+It compares your node with the public RPC of the network in `.node-meta` (`https://rpc.adiri.tel` on testnet, `https://rpc.telcoin.network` on mainnet; see [Networks and endpoints](#networks-and-endpoints)), or with the RPC you pass as `--network-rpc <URL>`, and ends with one verdict:
 
 - `CATCHING UP: <N> execution blocks behind` while the node is more than 50 blocks behind the network.
 - `All checks passed -- node is healthy and caught up (EVM lag <N>)` once it has caught up.
@@ -713,8 +708,8 @@ The first section lists what the node runs: the Docker image or binary, the boot
 When the node binary supports `tn_nodeMode`, the report also prints a `Consensus role:` line.
 The script always exits 0, so anything that consumes it should read the verdict line, not the exit code.
 
-If the comparison RPC serves another chain than the node's, the report says so and skips the comparison instead of blaming the node, for example `https://rpc.telcoin.network serves chain 2017 (testnet), not chain 731 (mainnet) -- skipping the network comparison`.
-It does not count as an issue; `--network-rpc <URL>` with an RPC for the node's chain brings the comparison back.
+If the comparison RPC serves another chain than the node's, the report refuses the comparison instead of measuring the node against the wrong network: `<rpc> serves chain <X> (...), not chain <Y> (...) -- the network comparison is refused`.
+The comparison that did not run counts as an issue; `--network-rpc <URL>` with an RPC for the node's chain brings it back, and `--no-network` makes the run a local-only check.
 
 ### The epoch section
 
@@ -844,7 +839,7 @@ What else to expect:
 - On testnet, when the node runs a release older than `v0.16.0-adiri` and the target is `v0.16.0-adiri` or newer, the update is one-way; mainnet has no such step. The new release migrates the consensus store on its first start, and older releases cannot open the data directory afterwards. Snapshot the data directory before you apply (see [One-way updates](#one-way-updates)). The script says the update is one-way, warns when the free space under `consensus-db/epochs` is less than twice its largest `epoch-N` directory, asks whether you have a snapshot, and waits up to 600 seconds. If the check fails it does not roll back and does not stop the node, which may still be migrating, and it leaves the unit, start script and `node.env` on the new release. When the script cannot read which release the node runs, it treats the update as one-way.
 - An update from `v0.16.0-adiri` to the next release or a later one is one-way too: from the next release the node keeps its consensus database in a new format, and its first start moves the database over (see [One-way updates](#one-way-updates)). Snapshot the data directory before you apply, whether or not the script asks about a snapshot. On a committee node, apply this update from a terminal, without `TN_ASSUME_YES`, not from the Node Manager UI: the UI's apply rolls back on its own after a failed check, which would start `v0.16.0-adiri` with empty epoch tables. If a check fails after this update and the script asks `Roll back to previous binary?` or `Roll back to previous image (<image>)?`, answer no, and email devs@telcoin.org before you go back.
 - Downgrades are refused: `<new> is older than the running <current>: downgrades are refused.` On testnet, an interactive run with `--allow-downgrade` goes ahead anyway.
-- A target older than the oldest release the scripts support on the network (`v0.13.0-adiri` on testnet) is refused on every install method, before anything is fetched: `<ref> is older than v0.13.0, the oldest testnet release these scripts support (...). Pick v0.13.0 or a newer release. Nothing was changed.`
+- A target older than the oldest release the scripts support on the network (`v0.13.0-adiri` on testnet, `v1.0.0` on mainnet) is refused on every install method, before anything is fetched: `<ref> is older than v0.13.0, the oldest testnet release these scripts support (...). Pick v0.13.0 or a newer release. Nothing was changed.`
 - On mainnet, a Docker update takes the release tag; a digest alone is taken only when `.node-meta` records it as the image of a mainnet release the node has installed (see [How the scripts and releases are checked](#how-the-scripts-and-releases-are-checked)).
 - Only one update runs at a time. A second run stops with `Another update is already running (PID N).`
 - It never touches the keys, `node-info.yaml`, the BLS passphrase, the chain configuration, or the listener addresses.
@@ -1004,7 +999,7 @@ When the value is already in place, nothing is written and the node is not resta
 | `primary_listener`, `worker_listener` | A multiaddr: `/ip4/<addr>/udp/<port>/quic-v1` or `/ip6/...`. The UDP port must match the external address the node advertises. |
 | `metrics` | `<IPv4>:<port>` adds or changes `--metrics`; `off` removes it. The address is `127.0.0.1` unless you pass `--allow-public-metrics`, which `--json` runs do not take. |
 | `verbosity` | `-v`, `-vv`, `-vvv`, `-vvvv` or `-vvvvv`; `--json` runs stop at `-vvv`. |
-| `docker_image` | A release tag of the node's network, resolved to its digest, or `<repository>@sha256:<digest>` from the network's package. `latest` and other repositories are refused, and so is a release older than the network's oldest supported one (`v0.13.0-adiri` on testnet). On mainnet a digest alone is taken only for a mainnet release the node has installed, so give the release tag. Docker installs only. The image is pulled first, and its build features are checked against the network. |
+| `docker_image` | A release tag of the node's network, resolved to its digest, or `<repository>@sha256:<digest>` from the network's package. `latest` and other repositories are refused, and so is a release older than the network's oldest supported one (`v0.13.0-adiri` on testnet, `v1.0.0` on mainnet). On mainnet a digest alone is taken only for a mainnet release the node has installed, so give the release tag. Docker installs only. The image is pulled first, and its build features are checked against the network. |
 | `bootstrap_peers` | An absolute path to a peers map, checked as at setup and installed as `/etc/telcoin/bootstrap-peers.yaml`, or `none` to remove the flag and the file. Needs `v0.15.0-adiri` or later. |
 | `state_export` | `off`, `unlimited` (every export kept; `v0.13.0-adiri` or later) or a number of epochs to keep, 1 to 999999 (`v0.15.0-adiri` or later). |
 | `allow_private_forward_targets` | `true` or `false`. `true` lets the node forward transactions to committee RPC endpoints on private addresses. `edit-config.sh` refuses `true` on testnet and mainnet, so it is for private networks such as a devnet. |
@@ -1101,7 +1096,7 @@ What to expect from the UI:
 
 - The setup wizard can make the node public at install time. In the Configure step, choose the `Public` card under RPC access and give the node's hostname; the field suggests the node's own name, and `Check DNS` tests it. A DNS mismatch is only a warning, because setup checks DNS again and keeps RPC private until the name resolves (see [New install](#new-install)). The review step reads `Public at <hostname>` or `Private`, and the completion card then shows whether public RPC is on and what `node-info.yaml` advertises.
 - The validator view follows the chain. The UI asks the network's public RPC for the node's `getValidator` record, then the synced node, then its last saved answer, so a newly staked validator gets the validator view while it is still syncing. A banner says when the view comes from a cached answer, or when the role is unknown and the view defaults to observer.
-- The setup wizard installs a signed release, a source build of a release tag, or Docker. The tag field starts at the latest release tag; the Docker field takes a release tag or an image digest and refuses `latest`. The Mainnet card stays disabled until the mainnet release.
+- The setup wizard installs a signed release, a source build of a release tag, or Docker. The tag field starts at the latest release tag; the Docker field takes a release tag or an image digest and refuses `latest`. The Mainnet card sets up a mainnet node.
 - The Config tab has no fields for bootstrap peers, state export or private forward targets yet; set those with `edit-config.sh` (see [Change the configuration](#change-the-configuration)).
 - The Config tab can re-seal the passphrase credential (`Re-seal the passphrase credential`, the same as `edit-config.sh --reseal`), for example after a firmware update changed the TPM state. It runs the quorum check and the epoch wait before it restarts the node.
 - The System tab shows the Host Security Audit (`check-node.sh --audit`). When the firewall is off, its card asks for the SSH sources (addresses or CIDRs, /8 or narrower, at most 16) and enables the firewall with them as `--ssh-from`; on mainnet an empty list is refused.
@@ -1764,10 +1759,10 @@ sudo bash ~/telcoin-node-scripts/setup-node.sh \
 - Either phase refuses to run once a `telcoin` unit exists; change an installed node with `edit-config.sh`, or remove it first.
 - Each phase prints one JSON object per line on stdout, with `event` set to `step`, `log`, `error` or `done`. Every run ends with exactly one `{"event":"done","ok":true|false,...}`, and a failed run's `done` carries the reason in `msg`. Human-readable output goes to stderr.
 - Finalize's `done` adds `operator_guide` (the URL of the operator runbook) and `public_rpc` (`enabled`, `domain`, `http`, `ws`).
-- The inputs are checked before anything runs as root. A flag with no value, an unknown phase, network or install method, a malformed URL, a `--docker-image` that is not `<repository>@sha256:<digest>`, a relative `--binary-path`, and a `--release-tag` that is not a release tag of the network or is older than `v0.13.0-adiri` each stop the run with an `error` event. A keygen run also stops there when `--address`, one of the four multiaddr flags or the passphrase is missing, or when a source or release install has no `--release-tag`.
+- The inputs are checked before anything runs as root. A flag with no value, an unknown phase, network or install method, a malformed URL, a `--docker-image` that is not `<repository>@sha256:<digest>`, a relative `--binary-path`, and a `--release-tag` that is not a release tag of the network or is older than the network's oldest supported release (`v0.13.0-adiri` on testnet, `v1.0.0` on mainnet) each stop the run with an `error` event. A keygen run also stops there when `--address`, one of the four multiaddr flags or the passphrase is missing, or when a source or release install has no `--release-tag`.
 - Finalize stops when a flag differs from what keygen recorded (install method, data directory or binary path); give the keygen value or leave the flag out.
 - On a Docker install, finalize checks the image keygen recorded again (the network's package, by digest, built for the network) before it writes or starts anything. `--release-tag <tag>` at finalize, or on testnet also `--docker-image <repository>@sha256:<digest>`, replaces that image (on mainnet give the release tag): finalize checks and pulls the new one the way keygen does, and records it in `.node-meta` only when every check passes.
-- `--network` takes `testnet` (or `adiri`), `mainnet` or `devnet`. `--network mainnet` stops with `Mainnet is not enabled in this script release ...` until the scripts release that launches mainnet (see [Networks and endpoints](#networks-and-endpoints)).
+- `--network` takes `testnet` (or `adiri`), `mainnet` or `devnet`. On `scripts-v2.2.0` and before, `--network mainnet` stops with `Mainnet is not enabled in this script release ...`; run `update-scripts.sh` (see [Networks and endpoints](#networks-and-endpoints)).
 - `--install-method` takes `source` or `release`, each with `--release-tag <tag>` (`--build-ref` is the older name), `docker` or `existing`. For Docker, `--release-tag` picks that release's image by digest and `--docker-image` takes a digest; give one or the other, not both. With neither, keygen picks the newest release image and records its digest.
 - For `existing`, `--binary-path <path>` (absolute) names the binary and, in `--json` mode, implies `existing`. Without it, keygen searches PATH, `/usr/local/bin`, `/opt` and `/home`, and stops when it finds none.
 - Node flags: `--bootstrap-peers <file>`, `--enable-state-export` and `--state-export-keep <n>` (see [Optional node flags](#optional-node-flags)).
@@ -1830,7 +1825,7 @@ The tables below group the common symptoms by area.
 | `check-node.sh` reports `Workers: the network requires <N> per node (...) but node-info.yaml lists <M>` | The node has fewer workers than `WorkerConfigs.numWorkers()` requires. | The scripts cannot add a worker. Email devs@telcoin.org with the `check-node.sh` output. |
 | `eth_sendRawTransaction` or `eth_sendRawTransactionSync` returns error `-32000` `worker is inactive` or `worker is no longer active in this epoch; submit to an active worker` | From the next release, when the network's worker count per node goes down while the node runs, the node keeps the dropped worker's RPC port open for reads but refuses transactions there. | Send transactions to the first worker's RPC, port 8545 on a default install (see [Ports](#ports)). |
 | `eth_sendRawTransaction` or `eth_sendRawTransactionSync` returns error `-32603` `validator is inactive; retry another endpoint` | From the next release, a committee member that is catching up (`tn_nodeMode` reports `CvvInactive`) refuses new transactions until it votes again, and `/health/workers` reports it as not accepting them. | Send transactions to another node until `tn_nodeMode` reports `CvvActive`. If it stays `CvvInactive`, see the `CvvInactive` row. |
-| `check-node.sh` warns `<rpc> serves chain <X> (...), not chain <Y> (...) -- skipping the network comparison` | The comparison RPC serves another chain than the node's. Today `https://rpc.telcoin.network` serves the testnet, because mainnet has not launched. | Not a node problem. Pass `--network-rpc <URL>` with an RPC for the node's chain (see [Networks and endpoints](#networks-and-endpoints)). |
+| `check-node.sh` reports `<rpc> serves chain <X> (...), not chain <Y> (...) -- the network comparison is refused` | The comparison RPC serves another chain than the node's, for example the mainnet RPC given to a testnet node. | Not a node problem. Pass `--network-rpc <URL>` with an RPC for the node's chain (see [Networks and endpoints](#networks-and-endpoints)), or `--no-network` for a local-only check. |
 
 ### Setup and preflight
 
@@ -1843,8 +1838,8 @@ The tables below group the common symptoms by area.
 | `No usable TPM2 on this host: on mainnet pass --allow-no-tpm ...` | A mainnet server with no TPM the credential can use. | Give the server a TPM or vTPM, or accept the host key alone with `--allow-no-tpm` (see [How setup stores the passphrase](#how-setup-stores-the-passphrase)). |
 | `<tag> is not a testnet release tag ...` | A branch, a commit, `latest` or a mistyped tag. | Give a release tag such as `v0.16.0-adiri`. |
 | `No release signing key in <dir> (*.asc) ...`, or `Release <tag> did not verify (see above); nothing was installed.` | The scripts carry no key for the release (one added or renewed after your scripts release), or the release's `SHA256SUMS` signature or a hash did not check out. | Run `update-scripts.sh` for the current keys and try again; if it stops with `The release manifest is not signed by a Telcoin release key ...`, see [Scripts and updates](#scripts-and-updates). If it still fails, email devs@telcoin.org with the output and do not install that release. |
-| `mainnet has no pinned sha256 for genesis.yaml yet ...` | Mainnet has not launched, so the scripts have no pins for its chain configs. | Install on testnet (see [Networks and endpoints](#networks-and-endpoints)). |
-| `Mainnet is not enabled in this script release (lib/common.sh TN_MAINNET_ENABLED); nothing on this host was changed.` | Mainnet has not launched, and this scripts release does not offer it. | Install on testnet, and take the release that launches mainnet with `update-scripts.sh` when it comes (see [Networks and endpoints](#networks-and-endpoints)). |
+| `mainnet has no pinned sha256 for genesis.yaml yet ...` | An older scripts release (`scripts-v2.2.0` and before), which pins no mainnet chain configs. | Run `update-scripts.sh` for the current release, then run setup again (see [Networks and endpoints](#networks-and-endpoints)). |
+| `Mainnet is not enabled in this script release (lib/common.sh TN_MAINNET_ENABLED); nothing on this host was changed.` | An older scripts release (`scripts-v2.2.0` and before), which does not offer mainnet. | Run `update-scripts.sh` for the current release (see [Networks and endpoints](#networks-and-endpoints)). |
 | `The host baseline was not made (see above); the node runs without it. ...` | A step of `--host-baseline` failed: no apt, the unit still holds the passphrase, or a package, write or AIDE step failed. The lines above it say which. | Fix that cause, then run `sudo bash ~/telcoin-node-scripts/setup-node.sh --host-baseline` (see [Host baseline (optional)](#host-baseline-optional)). |
 | `CVE-2026-31431 (Copy Fail) -- setup cannot continue` | The `algif_aead` module is not blocked, or is still loaded. | Apply the mitigation from <https://copy.fail>, unload the module or reboot, then re-run setup. |
 | `Port <port>/<proto> (...) is already in use.` | Another process holds the port. | Find it with `sudo ss -lunp` (UDP) or `sudo ss -ltnp` (TCP), then stop it or choose another port. |

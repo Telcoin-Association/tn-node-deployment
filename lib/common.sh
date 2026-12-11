@@ -19,16 +19,16 @@ source "${BASH_SOURCE[0]%/*}/fallback.sh"
 readonly TESTNET_CHAIN_ID="2017"
 readonly TESTNET_CHAIN_NAME="adiri"  # network-gated: testnet constant, selected by NETWORK
 readonly TESTNET_RPC_URL="https://rpc.adiri.tel"  # network-gated: testnet constant, selected by NETWORK
-readonly TESTNET_EXPLORER="https://telscan.io"
+readonly TESTNET_EXPLORER="https://adiri.telscan.xyz"  # network-gated: testnet constant, selected by NETWORK
 
-# Mainnet has not launched. The chain id matches chain-configs/mainnet/genesis.yaml
-# on telcoin-network main and MAINNET_CHAIN_ID in crates/types/src/genesis.rs
-# since #1716 (it was 487 before; upstream devnet genesis files use 487 now). The
-# RPC URL is the planned public endpoint.
+# Mainnet is live. The chain id matches chain-configs/mainnet/genesis.yaml at
+# MAINNET_CHAIN_CONFIGS_TAG and MAINNET_CHAIN_ID in telcoin-network's
+# crates/types/src/genesis.rs since #1716 (it was 487 before; upstream devnet
+# genesis files use 487 now). The RPC URL is the public endpoint.
 readonly MAINNET_CHAIN_ID="731"
 readonly MAINNET_CHAIN_NAME="telcoin"
 readonly MAINNET_RPC_URL="https://rpc.telcoin.network"
-readonly MAINNET_EXPLORER="https://telscan.io"
+readonly MAINNET_EXPLORER="https://telscan.xyz"
 
 # Mainnet is offered only when this is 1: option 2 of the interactive network
 # menu (select_network), --network mainnet in a setup-node --json run, and a
@@ -131,7 +131,7 @@ readonly DEFAULT_WORKER_PORT="49594"
 readonly DEFAULT_RPC_PORT="8545"
 # network-gated: the comment names the testnet fleet; 9101 is the default on every network
 readonly DEFAULT_METRICS_PORT="9101"   # node loopback Prometheus endpoint (matches the adiri fleet)
-readonly COMMON_VERSION="2.2.14"
+readonly COMMON_VERSION="2.2.15"
 
 # The operator runbook, for any message that should point operators at it.
 readonly TN_OPERATOR_GUIDE_URL="https://github.com/Telcoin-Association/tn-node-deployment/blob/main/OPERATOR.md"

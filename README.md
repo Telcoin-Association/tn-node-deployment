@@ -630,7 +630,7 @@ Setting up a validator involves both off-chain (node setup) and on-chain (contra
 
 The Telcoin Network documentation at https://docs.telcoin.network/ also covers staking, but its `stake` and `unstake` signatures are out of date; use the commands below. The runbook walks through the same steps with shell variables and a calldata check: [OPERATOR.md, Validators: stake and activate](OPERATOR.md#6-validators-stake-and-activate). Once the node has keys, `prepare-stake.sh` does the checks of Steps 2 and 3 on the node (whitelist, stake amount, balance, calldata), simulates the stake, and prints the exact `cast send` commands for Steps 3 and 5; see [Prepare to stake](#prepare-to-stake).
 
-The commands below use the testnet RPC, `https://rpc.adiri.tel`. `https://rpc.telcoin.network` is the mainnet endpoint; mainnet has not launched, and until it does that hostname answers for testnet (chain 2017) as well.
+The commands below use the testnet RPC, `https://rpc.adiri.tel`. On mainnet, use the mainnet RPC, `https://rpc.telcoin.network` (chain 731), in its place.
 
 ### Full Process
 
@@ -816,16 +816,16 @@ sudo bash ~/telcoin-node-scripts/check-node.sh --audit
 
 Run it with `sudo`. `/etc/telcoin/.node-meta` is root-only (mode 600), and without root the script can't read the recorded network, execution address, data directory, RPC port or public RPC domain. There is no `--validator` or `--observer` switch any more: the script still accepts both, prints a note and ignores them. A value flag given without its value (`--rpc` as the last argument, say) prints a usage error.
 
-The full check exits 0 when it found no issue and 1 when it found one or more, so a cron job or a runbook can key on it. `--audit` keeps its own exit status. On mainnet, pass `--network-rpc <URL>` with a mainnet RPC, or `--no-network`: until mainnet launches, the default reference RPC `https://rpc.telcoin.network` serves chain 2017, and a reference RPC on another chain is refused and counts as an issue.
+The full check exits 0 when it found no issue and 1 when it found one or more, so a cron job or a runbook can key on it. `--audit` keeps its own exit status. The reference RPC is the public RPC of the node's network (`https://rpc.telcoin.network` on mainnet) unless `--network-rpc <URL>` names another, and a reference RPC that serves another chain than the node's is refused and counts as an issue.
 
 `--json` sends the report to stderr and prints one JSON object on stdout at the end: `event`, `ok`, `exit`, `verdict` (`healthy`, `catching-up`, `issues`, or `aborted` when the run ends before the verdict), `health_issues`, `script_version`, `network`, `expected_chain_id`, `network_queried`, `network_rpc`, `network_chain_id`, `network_wrong_chain`, `network_probe_failed`, `service`, `service_active`, `restarts`, `local_rpc`, `local_rpc_mode`, `local_chain_id`, `consensus_block`, `consensus_tip_age`, `consensus_tip_stale`, `evm_lag`, `catching_up`, `gateway_only`, `address` and `skipped_checks` (a list). Every field is present; block numbers and lags are strings, and a value the run did not reach is `null`. `--json` does not apply to `--audit`.
 
 The health check verifies:
-- **Network**, a `Network:` header line names the network from `.node-meta` (testnet, devnet or mainnet), its chain ID and where that came from. The local chain ID must match that network's; with no network recorded, any Telcoin chain ID (2017, 731, 32285) passes with a note. When the network RPC itself serves another chain (today `https://rpc.telcoin.network` answers for testnet, 2017), the report refuses the comparison with an error that names chain X, instead of blaming the node. A comparison that did not run (another chain, or a failed probe) counts as an issue; `--no-network` is the way to a local-only check.
+- **Network**, a `Network:` header line names the network from `.node-meta` (testnet, devnet or mainnet), its chain ID and where that came from. The local chain ID must match that network's; with no network recorded, any Telcoin chain ID (2017, 731, 32285) passes with a note. When the network RPC itself serves another chain than the node's, the report refuses the comparison with an error that names chain X, instead of blaming the node. A comparison that did not run (another chain, or a failed probe) counts as an issue; `--no-network` is the way to a local-only check.
 - **Execution address** — compares `VALIDATOR_ADDRESS` in `.node-meta` with the address the node runs with (its `tn_info` answer, else `node-info.yaml` on disk) and warns near the top of the report when they differ, also with `--no-network` or the local RPC down. The warning says what to do: restart the node when `node-info.yaml` already holds the `.node-meta` address (as after `prepare-stake.sh --rotate-address --no-restart`); otherwise restart it if you rotated with `--no-restart`, or set `VALIDATOR_ADDRESS` in `.node-meta` to the node's address.
 - **Systemd service status**, running, with restart-loop detection (more than 5 restarts is a health issue). The section also lists what the node runs (Docker image or binary), its bootstrap peers and state export when set, its P2P ports and the RPC URLs it advertises.
 - **Local RPC mode**, classified as `HEALTHY`, `SLOW` (responding but >6s), `DISABLED` (HTTP 200 but `-32601 method not found`), or `DOWN` (connection refused). Previously all four looked the same. `DOWN` and `DISABLED` count as health issues: the execution checks cannot run.
-- **Network consensus state** — queries the network RPC (the public RPC of the network in `.node-meta`, testnet `https://rpc.adiri.tel`, unless `--network-rpc` says otherwise) for ground truth: current block, epoch, how many authors the latest commit has ("N authors in the latest commit"), and how fresh that commit is. The header's `Network RPC:` line says whose endpoint it is (`https://rpc.telcoin.network (mainnet public RPC)`, `<url> (--network-rpc, for testnet)`). When the network is unknown (no `NETWORK` in `.node-meta` and no Telcoin chain ID from the local RPC) and no `--network-rpc` is given, nothing is compared: `Network RPC:  none (network unknown; give --network-rpc URL to compare)`, then `Network query skipped (network unknown; give --network-rpc URL to compare)`, and the sections that fall back to the local view give that reason. It does not count as an issue.
+- **Network consensus state** — queries the network RPC (the public RPC of the network in `.node-meta`, `https://rpc.adiri.tel` on testnet and `https://rpc.telcoin.network` on mainnet, unless `--network-rpc` says otherwise) for ground truth: current block, epoch, how many authors the latest commit has ("N authors in the latest commit"), and how fresh that commit is. The header's `Network RPC:` line says whose endpoint it is (`https://rpc.telcoin.network (mainnet public RPC)`, `<url> (--network-rpc, for testnet)`). When the network is unknown (no `NETWORK` in `.node-meta` and no Telcoin chain ID from the local RPC) and no `--network-rpc` is given, nothing is compared: `Network RPC:  none (network unknown; give --network-rpc URL to compare)`, then `Network query skipped (network unknown; give --network-rpc URL to compare)`, and the sections that fall back to the local view give that reason. It does not count as an issue.
 - **Local consensus state**, calls `tn_latestConsensusHeader` on the local node and applies the freshness contract: `block == 0` → ERROR (fully stalled), commit-timestamp age > 60s → WARN (stale, a health issue), else OK. Also reports lag vs network in blocks.
 - **Author presence** — checks whether your authority ID appears in the latest commit's consensus headers. Catches the failure mode where a validator is running (systemd green, RPC up) but silent (not authoring headers). The authority ID comes from the node's own `tn_info` answer; `--authority-id <BASE58>` is the fallback when the local node does not answer, and the report says which one it used, or why it has none (for example the local RPC is DOWN, or `tn_info` has no `authority_id`). What absence means depends on on-chain committee membership for the current epoch: an error for a member, expected for anyone else. When membership cannot be read, absence is an error only for an Active or PendingExit validator whose node does not report `Observer`, judged by the stake status of the node's own address (from `tn_info` or `node-info.yaml`, never `.node-meta` or `--address`). With the network RPC down, the check uses the latest commit the local node has seen.
 - **Epoch and committee** — the epoch ID, the time to the next boundary and its UTC time, the committee size from the chain ("Committee of epoch E: N members (on-chain)", which can be more than the authors in the latest commit), committee membership for this epoch and the next two, and for a staked validator the activation epoch and the earliest committee seat (activation + 2). It warns when a committee member reports `Observer`, and says to let the node catch up when its epoch is behind, or else to look in the node log (`journalctl -u <svc> -n 200`). It compares the node's worker count with the required count (`WorkerConfigs.numWorkers()`, 1 on testnet today); fewer workers than required is a health issue, and because workers are fixed when the keys are generated and no script adds one, the report says to email support@telcoin.org before the node is due for a committee seat. When the node runs more than one worker, each extra worker's RPC and WebSocket ports are probed. On mainnet, a node whose stake status is Staked, PendingActivation, Active or PendingExit gets a warning when its admission mode (`ADMISSION_MODE` in `.node-meta`, else `admission.mode` in `network-config`) is not closed, with the `edit-config.sh --set admission=closed` command; it never counts as an issue ([OPERATOR.md section 2.9](OPERATOR.md#29-node-admission)).
@@ -1699,7 +1699,7 @@ Enable it from the UI under **Settings → External Dashboard Access**, or on th
 sudo bash ~/telcoin-node-scripts/install-caddy.sh
 ```
 
-Choose **Dashboard** from the menu, then pick the domain, a login username (not forced to `admin`), and a password of at least 16 characters (the menu offers to generate one). A script passes the password on standard input with `--password-stdin`, never on the command line. The dashboard and public RPC are refused on a staked mainnet validator, and on a mainnet node whose stake cannot be read. When the local node cannot give the stake, it is read from `https://rpc.telcoin.network` only if that endpoint answers with chain 731; until launch it answers for testnet, so the refusal says the stake was not read there. A node with no `NETWORK` in `.node-meta` and a genesis on neither 731 nor 2017 is refused too, and the message names the chain id it found.
+Choose **Dashboard** from the menu, then pick the domain, a login username (not forced to `admin`), and a password of at least 16 characters (the menu offers to generate one). A script passes the password on standard input with `--password-stdin`, never on the command line. The dashboard and public RPC are refused on a staked mainnet validator, and on a mainnet node whose stake cannot be read. When the local node cannot give the stake, it is read from `https://rpc.telcoin.network` only if that endpoint answers with chain 731; otherwise the refusal says the stake was not read there. A node with no `NETWORK` in `.node-meta` and a genesis on neither 731 nor 2017 is refused too, and the message names the chain id it found.
 
 - **Set the DNS A record first.** Point your domain at the server's public IP (the router's public IP if it's behind NAT) **before** enabling — Caddy requests the certificate on first start, so the record must already resolve or issuance fails and Let's Encrypt rate-limits retries. The wizard checks propagation before continuing.
 - **Give it its own hostname.** The dashboard can't share a name with the [public RPC endpoint](#public-rpc-endpoint-https--wss). If your node has a public name like `node7.adiri.telcoin.network`, keep that for RPC and put the dashboard on `dashboard.node7.adiri.telcoin.network`.
@@ -1747,7 +1747,7 @@ When the server could count only logical CPUs, the detected line reads `Detected
 
 ### Validator view
 
-The server decides the view from the network, so a newly staked validator opens in the validator view during its initial sync. It asks the network's public RPC for the node's `getValidator` record first (testnet `https://rpc.adiri.tel`; at most two endpoints, three seconds each, and only one whose `eth_chainId` matches the node's chain), then the node itself once it is synced, then the last answer saved in `/opt/telcoin-ui/node-role.json` for the same execution address. With none of these the node shows as a full node, and a banner says the role is not known; a banner also says when the view comes from a saved answer. `NODE_TYPE` in `.node-meta`, the legacy unit names and an external container's `node-info.yaml` no longer decide the view.
+The server decides the view from the network, so a newly staked validator opens in the validator view during its initial sync. It asks the network's public RPC for the node's `getValidator` record first (testnet `https://rpc.adiri.tel`, mainnet `https://rpc.telcoin.network`; at most two endpoints, three seconds each, and only one whose `eth_chainId` matches the node's chain), then the node itself once it is synced, then the last answer saved in `/opt/telcoin-ui/node-role.json` for the same execution address. With none of these the node shows as a full node, and a banner says the role is not known; a banner also says when the view comes from a saved answer. `NODE_TYPE` in `.node-meta`, the legacy unit names and an external container's `node-info.yaml` no longer decide the view.
 
 On a synced node, the Current Epoch tile counts down to the epoch boundary, corrected for a browser clock that differs from the server's, and shows the activation epoch, the earliest committee seat and the epoch the validator is seated in, if it holds a seat in this epoch or the next two.
 
@@ -1987,17 +1987,13 @@ sudo bash ~/telcoin-node-scripts/edit-config.sh
 
 | Network | Chain ID | Public RPC | Explorer | Release tags |
 |---|---|---|---|---|
-| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://telscan.io` or `https://www.telscan.xyz` | `vX.Y.Z-adiri`; `vX.Y.Z-adiri-rcN` when named |
-| Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network`, not launched yet | Not launched yet | `vX.Y.Z` |
+| Adiri testnet | 2017 (`0x7e1`) | `https://rpc.adiri.tel` | `https://adiri.telscan.io`, `https://adiri.telscan.xyz` | `vX.Y.Z-adiri`; `vX.Y.Z-adiri-rcN` when named |
+| Mainnet | 731 (`0x2db`) | `https://rpc.telcoin.network` | `https://telscan.io`, `https://telscan.xyz` | `vX.Y.Z` |
 | Devnet | 32285 (`0x7e1d`) | `https://rpc.devnet.telcoin.network` | None | none |
 
-Mainnet has not launched. Until it does, `https://rpc.telcoin.network` answers for testnet (chain 2017), so check `eth_chainId` before you trust an answer from it: mainnet will answer `0x2db` (731). The scripts use the testnet RPC for testnet nodes, and `check-node.sh` refuses its chain comparison, and counts an issue, when the network RPC serves a different chain; on mainnet give it `--network-rpc <URL>` or `--no-network`. The public RPCs answer JSON-RPC over HTTPS only; for `wss://`, use a node that serves [public RPC](#public-rpc-endpoint-https--wss).
+The scripts use the public RPC of the node's network, and `check-node.sh` refuses its chain comparison, and counts an issue, when the network RPC serves another chain than the node's; `eth_chainId` tells the networks apart (`0x7e1` on testnet, `0x2db` on mainnet). Setup's summary prints the `.xyz` explorer address of the network. The public RPCs answer JSON-RPC over HTTPS only; for `wss://`, use a node that serves [public RPC](#public-rpc-endpoint-https--wss).
 
-The mainnet chain configs are pinned from `chain-configs/mainnet` at `v1.0.0`, the first mainnet release, with its `bootstrap_servers.yaml` and worker-gateway image; the older `scripts-v2.2.0` pins none of them and refuses mainnet installs. This mainnet value is still open in this script release:
-
-| Still open | Effect today |
-|---|---|
-| The mainnet public RPC set | Fixed at launch |
+The mainnet chain configs are pinned from `chain-configs/mainnet` at `v1.0.0`, the first mainnet release, with its `bootstrap_servers.yaml` and worker-gateway image; the older `scripts-v2.2.0` pins none of them and refuses mainnet installs.
 
 The testnet values are pinned: chain configs from `chain-configs/testnet` at `v0.16.0-adiri`, read from that tag and never from the default branch. The image packages are set, one per network, where the release pipeline publishes: testnet `ghcr.io/telcoin-association/tn-testnet`, mainnet `ghcr.io/telcoin-association/tn-mainnet`; testnet also takes the legacy `us-docker.pkg.dev/telcoin-network/tn-public/adiri` (see [Docker Install Notes](#docker-install-notes)). Devnet pulls images by digest only, from the legacy repository or `ghcr.io/telcoin-association/tn-dev` (`TN_DEVNET_IMAGE_REPOS`); its tags end in `-devnet` and have no signed release.
 
@@ -2028,7 +2024,7 @@ curl -s -X POST -H 'Content-Type: application/json' \
   http://127.0.0.1:8545
 ```
 
-There is no `eth_syncing` example because it always returns `false` on Telcoin Network, even while the node is catching up. Compare `eth_blockNumber` on the node with the same call against the network's public RPC instead (testnet `https://rpc.adiri.tel`).
+There is no `eth_syncing` example because it always returns `false` on Telcoin Network, even while the node is catching up. Compare `eth_blockNumber` on the node with the same call against the network's public RPC instead (testnet `https://rpc.adiri.tel`, mainnet `https://rpc.telcoin.network`).
 
 ### Scripts
 
@@ -2222,8 +2218,6 @@ sudo bash setup-vpn.sh --disable        # tear everything down
 
 - **[WGVPN.md](WGVPN.md)** — full operator + maintainer guide (enrol, verify, re-key, rename,
   the firewall model).
-- **[DEBUG.md](DEBUG.md)** — connectivity runbook: if `tn_ssh` times out, work both ends with
-  a symptom → cause → fix table.
 
 Run `--status` first whenever a maintainer can't reach the node — it pinpoints which of the
 five things (tunnel, reboot persistence, keys, sshd drop-in, firewall) needs attention and
@@ -2242,6 +2236,20 @@ prints the exact fix command.
 > `main` only, and come with the next script release
 > ([CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md)).
 > `scripts-v2.3.0` ends at `lib/common.sh v2.2.12` below.
+
+### telcoin-ui v2.1.6 -- a mainnet node asks https://rpc.telcoin.network
+`NETWORK_PUBLIC_RPC` lists `https://rpc.telcoin.network` for mainnet (chain 731); the list was empty.
+On a mainnet node the Node Manager UI reads the node's `getValidator` record from that endpoint once its `eth_chainId` answers chain 731, the same check as on every network.
+The "Network Block" and "Consensus Lag" cards show that endpoint's block and the node's lag against it.
+Before, a mainnet node's role came from the node itself or the saved answer, and both cards showed a dash.
+See [Validator view](#validator-view).
+
+### lib/backup.sh v1.1.1 and remove-node v2.3.1 -- enable refuses a local destination in a directory of the node scripts, and disable and remove-node never delete archives
+Fix for a local destination inside the backup's own state dir (`/var/lib/telcoin-key-backup`): `enable` accepted it, and `disable` and `remove-node.sh` then removed that directory with the archives in it.
+- `enable` refuses a local destination in a directory that belongs to the node scripts, which `remove-node.sh` or `disable` removes or removes files from (the backup's own two directories, the data dir, `/etc/telcoin`, `/opt/telcoin`, `/var/backups/telcoin` and the rest of the list in [docs/key-backup.md section 4](docs/key-backup.md#4-choose-and-set-up-the-storage)). It checks the path as written and as the file system resolves it, so a symlink cannot lead around a check (a symlink to `/` included), and refuses a path it cannot resolve, or any path while a directory of that list cannot be resolved, naming that directory.
+- `disable` never deletes archives. In `/var/lib/telcoin-key-backup` and `/usr/local/lib/telcoin/backup` it removes only the files the backup put there, follows no symlink, and removes each directory only when nothing else is left in it. A directory that still holds something stays, with a warning: `<dir> stays: it holds the backup destination <destination>, ...` when `backup.env` records a local destination inside it and the destination is there (a host set up before `enable` refused that), otherwise `<dir> stays: it holds files setup-backup.sh did not install there (...)`. Its last line names what went and which directory stays, and a second `disable` is safe.
+- `remove-node.sh` does the same: a directory of the backup that holds anything besides its own files, archives included, stays, as with `disable`, and with `--json` the warning is a `warn` event.
+See [docs/key-backup.md](docs/key-backup.md) and [OPERATOR.md section 4.7](OPERATOR.md#47-remove-a-node).
 
 ### check-node v2.4.1 -- the admission warning names trusted_nodes=default or menu 13, never a hubs file
 The warning to a staked mainnet validator whose admission mode is not closed names `edit-config.sh --set admission=closed`, which alone trusts the published trusted nodes and bootstrap servers, with the operator's own map when one is recorded. v2.4.0 also named `--set trusted_nodes=<hubs file>` when no trusted nodes map was recorded, which such a node does not need.
@@ -2338,6 +2346,10 @@ After each merge a closed node prints the number of privileged peers as setup do
 Menu 12 takes a path, `default` or `none`, and the menu and the config display show the operator's map beside the installed one.
 See [Node admission settings](#node-admission-settings).
 It needs lib/common.sh 2.2.14 or later.
+
+### lib/common.sh v2.2.15 — the explorers are telscan.xyz
+`TESTNET_EXPLORER` is now `https://adiri.telscan.xyz` and `MAINNET_EXPLORER` `https://telscan.xyz`; both were `https://telscan.io`. Setup shows them.
+The documents name both addresses of each network: `https://adiri.telscan.io` and `https://adiri.telscan.xyz` for the testnet, `https://telscan.io` and `https://telscan.xyz` for mainnet.
 
 ### lib/common.sh v2.2.14 — trusted_nodes.yaml and committee_peers.yaml pinned with the chain configs, the trusted nodes merge, and the privileged peers count
 `trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files of a network's pinned chain configs, under the new `TESTNET_TRUSTED_NODES_SHA256` and `TESTNET_COMMITTEE_PEERS_SHA256`, empty, and `MAINNET_TRUSTED_NODES_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256`, the sha256 of the two files at `v1.0.0`, so the mainnet set is six files; a tag that carries one of the three with no pin for it is refused with nothing installed, and `ui/test_mainnet_flag.py` requires both mainnet pins while mainnet is on.
@@ -4552,7 +4564,7 @@ local-only, so it works before connectivity is fixed), and `--apply-firewall` (i
 re-add the overlay→:22 ufw rule for operators who enable/tighten ufw after enrolling).
 Completes the vendored maintainer key set (`lib/wgvpn/peers/ssh/grant2.pub`), and
 `update-scripts.sh v1.1.55` now ships every maintainer key in `TESTNET_ADDONS_BUNDLE` (it
-previously delivered only two of them). New docs: [WGVPN.md](WGVPN.md) and [DEBUG.md](DEBUG.md).
+previously delivered only two of them). New docs: [WGVPN.md](WGVPN.md) and `DEBUG.md` (since folded into WGVPN.md section 8).
 
 ### Health endpoint — operator-chosen source IPs
 `firewall-setup.sh v1.4.0` lets operators expose the health port (`43174/tcp`) to the
