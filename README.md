@@ -4750,13 +4750,15 @@ in `protocol:` in its `metadata.yaml`, and rebuild it with
 a change to any fact the node requirements one-pagers repeat into both of them in the same
 change (see "Partner documents" in [`AGENTS.md`](AGENTS.md)). Link one partner document from
 another by its short link on `run.telcoin.network`, such as `https://run.telcoin.network/guide`,
-never by a GitHub URL. After a change under `docs/partner` merges, publish it with the Publish
-workflow of [tn-partner-site](https://github.com/Telcoin-Association/tn-partner-site):
-`gh workflow run publish.yml --repo Telcoin-Association/tn-partner-site --ref main`. The
-published copy is current when `source_tree` in <https://run.telcoin.network/source.txt> equals
-`git rev-parse origin/main:docs/partner` after `git fetch origin`. Keep the README anchors that
-`OPERATOR.md` links to stable. In all three files, refer to scripts, functions and flags by
-name, never by line number or `file:line`; line numbers go stale with the next edit.
+never by a GitHub URL. A merge to `main` that changes `docs/partner` publishes it:
+`.github/workflows/publish-partner-site.yml` starts the Publish workflow of
+[tn-partner-site](https://github.com/Telcoin-Association/tn-partner-site) and waits until
+`https://run.telcoin.network` serves the merged documents; a red run means it does not.
+`gh workflow run publish.yml --repo Telcoin-Association/tn-partner-site --ref main` publishes by
+hand, and `git fetch origin && bash tools/check-partner-site.sh --rev origin/main` tells whether
+the published copy is current. Keep the README anchors that `OPERATOR.md` links to stable. In all
+three files, refer to scripts, functions and flags by name, never by line number or `file:line`;
+line numbers go stale with the next edit.
 
 ---
 

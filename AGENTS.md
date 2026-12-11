@@ -986,7 +986,26 @@ backgrounds) and `covers/`. Record the provenance of every vendored file in
   ```
 
 - Bump `version` and `date` in the document's `metadata.yaml` with every content change. The
-  build warns when the Markdown changed and the metadata did not.
+  build still only warns when the Markdown changed and the metadata did not; CI fails it.
+  `tools/check-partner-docs.sh [--base REV] [ROOT]`, run by the "partner documents" job (see
+  "CI"), checks every document (a `docs/partner/<name>/` that holds `<name>.md` and
+  `metadata.yaml`) against three rules. First, `version` looks like `1.2` or `1.2.3` and `date`
+  is an English month name and a four-digit year: the two patterns are `VERSION_RE` and
+  `DATE_RE` of `build-site.sh` in tn-partner-site (its gate 3) and change only together with
+  that file. Second, page 1 of `<name>.pdf` prints the line `Version <version> · <date>` (the
+  site's gate 4), which catches a PDF not rebuilt after a metadata bump. Third, only with a
+  usable base (`--base` names a commit that is an ancestor of `HEAD`), each document whose
+  Markdown differs from the base raises `version` above the base's (a document new in the
+  change passes) and sets `date` to the month of the newest commit of the change that touched
+  its Markdown, not of a later commit that only rebuilt the PDF or bumped the metadata. The
+  author month or the committer month of that commit passes, each read in the commit's own
+  time zone, so a rebase alone forces no rebuild; merge commits never count, because the merge
+  commit GitHub makes for a pull request run is dated when CI runs. CI gives a base on pull
+  requests only: on `main` a squash merge is dated when it merges, so the third rule there
+  would fail a document written on the last day of a month. Each failure prints one
+  `error: <name>: ...` line that names the fix (exit 1); exit 2 means the check could not run
+  (a usage error, or awk or `pdftotext` missing). The tool needs awk and `pdftotext`, and git
+  only for the third rule.
 - The document title is the single `#` heading in the Markdown. Do not add a `title:` key
   to `metadata.yaml`, and keep no prose between the `#` heading and the first `##`.
 - A one-pager is a single A4 page with no cover and no contents: its `metadata.yaml` sets
@@ -1046,18 +1065,30 @@ backgrounds) and `covers/`. Record the provenance of every vendored file in
   `/mainnet-node-requirements.pdf`, `/mno-node-guide.pdf` and `/technical-specification.pdf`,
   and the short links `/testnet`, `/mainnet`, `/guide` and `/spec` forward to them. File names
   carry no version, so each link serves the revision published last. That repo stores no copy:
-  its Publish workflow reads `docs/partner` from `main` of this repo each time it runs, so a
-  merge here publishes nothing. After a change under `docs/partner` merges, run Publish on
-  `main` from the Actions tab of tn-partner-site, or with:
+  its Publish workflow reads `docs/partner` from `main` of this repo each time it runs. A merge
+  to `main` that changes `docs/partner` publishes it: `.github/workflows/publish-partner-site.yml`
+  starts Publish with the token of a GitHub App installed on tn-partner-site alone, then waits
+  until the site serves the merged tree (see "CI"). A red run means the site does not serve
+  the merged documents: the site's build refused a document (read the Publish run in
+  tn-partner-site, and see the next item), the credential is broken (the token step fails), or
+  the deploy took longer than the wait (run the workflow again by hand on `main`). The manual
+  command stays as the fallback:
 
   ```
   gh workflow run publish.yml --repo Telcoin-Association/tn-partner-site --ref main
   ```
 
-  The site is current when `source_tree` in `https://run.telcoin.network/source.txt` equals
-  `git rev-parse origin/main:docs/partner` after `git fetch origin`. Compare the tree, not
-  the commit: a merge that changes nothing under `docs/partner` moves `main` and leaves the
-  served files as they are.
+  `bash tools/check-partner-site.sh [--wait] [--rev REV] [ROOT]` tells whether the site is
+  current: it fetches `source.txt` from the site (`TN_SITE_URL`, default
+  `https://run.telcoin.network`) and compares its `source_tree` with
+  `git rev-parse <REV>:docs/partner` (REV defaults to `HEAD`; `--rev origin/main` after
+  `git fetch origin` asks about `main`). Compare the tree, not the commit: a merge that changes
+  nothing under `docs/partner` moves `main` and leaves the served files as they are. It prints
+  one line, `current: tree <t>, built <built_at> from <commit>` or
+  `not current: the site serves <t>, <REV> has <t>`, and nothing of the answer raw; exit 0 is
+  current, 1 not current, and 2 means the check could not run: a usage error, git or curl
+  missing, a REV without `docs/partner`, or (without `--wait`) a failed fetch or a
+  `source.txt` that names no `source_tree`.
 - Among its checks, the site's build refuses to publish when a document's `version` does not
   look like `1.2` or `1.2.3`, when its `date` is not an English month name and a four-digit
   year (such as `November 2026`), when page 1 of its PDF does not print the line
@@ -1065,8 +1096,10 @@ backgrounds) and `covers/`. Record the provenance of every vendored file in
   a metadata bump), or when the text of any PDF contains "Confidential and Proprietary",
   matched in any case and across line breaks. Every partner template must print that version
   line on page 1. `tools/build-partner-pdf.sh` only checks that `version` and `date` exist, so
-  `date: 20 November 2026` builds here and is refused there. A refused run leaves the live
-  site as it was: fix the document here and publish again.
+  `date: 20 November 2026` still builds here, but `tools/check-partner-docs.sh` refuses it in
+  CI before the merge, as it refuses a PDF whose page 1 lacks the version line. A refused run
+  leaves the live site as it was: fix the document here and merge the fix, which publishes
+  again.
 - Every file the site reads must be a regular file committed as it is; a symbolic link, or a
   file that differs from its blob in `HEAD`, is refused. It reads the three files of each
   document (`<name>.md`, `metadata.yaml` and `<name>.pdf`) and five shared assets: four under
@@ -1530,11 +1563,20 @@ Linux jobs (shellcheck and the three Linux fixture jobs) check out with `fetch-d
 job of `ci.yml` sets `timeout-minutes`; the release manifest job runs
 `tools/pin-p2p-allow.sh --check` and `publish-installer.yml` runs it too; the workflow cancels
 superseded pull request runs only; the checksum job runs
-`tools/gen-checksums.sh`, checks out the submodule and runs `tools/check-release-keys.sh`; the UI job installs the test requirements by hash and runs pytest;
+`tools/gen-checksums.sh`, checks out the submodule and runs `tools/check-release-keys.sh`;
+the partner documents job checks out with `fetch-depth: 0` too and runs
+`tools/check-partner-docs.sh` against the first parent of a pull request's merge commit; the UI job installs the test requirements by hash and runs pytest;
 the UI and macOS jobs run the three UI shell tests; the hardening lints and UI jobs have no
 `if [ -f` fallback and the UI job no unittest fallback; no required job, and no step of one,
 carries an `if:` or a `continue-on-error` (other than `false`); no run line in a required job ends with
-`|| true`, `|| :` or `|| exit 0`; and `publish-installer.yml` writes no `.nojekyll`. A
+`|| true`, `|| :` or `|| exit 0`; `publish-installer.yml` writes no `.nojekyll`; and, for
+`publish-partner-site.yml`, one line of one workflow names the app's private key and one the
+`partner-site` environment, the `publish` job carries the `refs/heads/main` guard and no other
+`if:` or `continue-on-error` than the `if: failure()` of its last step, its one app-token step
+has exactly the five inputs of the paragraph below, and the job makes one `gh api` call, the
+dispatch with `ref=main`, and runs `tools/check-partner-site.sh --wait` (those two `run:`
+lines and the lines of the `partner-docs` job that choose the base and run the tool are
+matched whole, so a comment or a longer command cannot stand in). A
 skipped required check counts as passed on GitHub, and `continue-on-error` turns a failure
 into a pass. The jobs:
 
@@ -1600,6 +1642,16 @@ into a pass. The jobs:
 - `checksums` ("checksum freshness"): checks out the submodule `vendor/tn-release-signing`,
   runs `tools/check-release-keys.sh` (the release keys are its `keys/*.asc`), then runs
   `tools/gen-checksums.sh` and fails on a stale, missing or uncommitted sidecar.
+- `partner-docs` ("partner documents"): checks out with the full history (`fetch-depth: 0`),
+  runs "Install pdftotext if missing", then `bash tools/check-partner-docs.sh --base "$base"`.
+  On a pull request the base is `HEAD^1`: `HEAD` there is GitHub's merge of the base branch's
+  tip and the pull request's head, so its first parent is the commit the change is judged
+  against, and the step fails when `HEAD` is not such a merge. It does not take
+  `github.event.pull_request.base.sha`, which can be older than that parent: a document `main`
+  gained in between would be judged as part of the change. The base is empty on a push, a tag,
+  the nightly run and a manual run, so only the first two rules run there (see "Partner
+  documents"). It runs on every event and takes seconds, so it is not scoped through
+  `tools/ci-scope.sh`, and it carries no `if:`, no `continue-on-error` and no `|| true`.
 
 `.github/workflows/integration.yml` has two jobs with the same steps: `vm-assertions` ("Ubuntu
 24.04 VM assertions") on an Ubuntu 24.04 runner and `vm-assertions-2604` ("Ubuntu 26.04 VM
@@ -1619,13 +1671,48 @@ serial against the live site (release step 4) and assembles the Pages site (`ind
 `upload-pages-artifact` v4 and later drop dotfiles and artifact deploys never run Jekyll);
 `deploy` publishes it to GitHub Pages.
 
+`.github/workflows/publish-partner-site.yml` ("Publish partner site") starts the Publish
+workflow of tn-partner-site (see "Partner documents"). It runs on a push to `main` that changes
+`docs/partner/**` and by hand. Its one job, `publish` ("publish run.telcoin.network"), runs in
+the GitHub environment `partner-site`, whose deployments are limited to `main` and which holds
+the variable `PARTNER_SITE_APP_CLIENT_ID` and the secret `PARTNER_SITE_APP_PRIVATE_KEY`, and
+carries `if: github.ref == 'refs/heads/main'`, so a manual run on another branch does nothing.
+They are the client ID and private key of a GitHub App installed on tn-partner-site only, with
+the single repository permission Actions: Read and write. `actions/create-github-app-token`
+makes a token from them with `owner: Telcoin-Association`, `repositories: tn-partner-site` and
+`permission-actions: write`, and the job makes one API call with it:
+`gh api --method POST repos/Telcoin-Association/tn-partner-site/actions/workflows/publish.yml/dispatches -f ref=main`.
+No commit is passed: Publish keeps reading `main` of this repo, so the token can never choose
+what is published. `bash tools/check-partner-site.sh --wait` then polls every
+`TN_SITE_POLL_SECONDS` (20) seconds, at most `TN_SITE_POLL_TRIES` (60) times: 20 minutes, the
+CDN's 10-minute cache lifetime plus a deploy, and up to 40 when every fetch takes its full
+20 s. The job's `timeout-minutes` (45) stays above that, because a job cut off by its limit
+counts as cancelled and skips the last step. That step, `if: failure()`, needs no app token
+and prints the manual command, the Actions URL of tn-partner-site's Publish and its latest
+runs; `ci_pins_test.sh` knows it by its name. The concurrency group is per ref with
+`cancel-in-progress: true`, so a newer docs merge replaces a run still waiting, and a manual
+run on another branch, which does nothing, cancels no run of `main`. Publish is started with
+`workflow_dispatch`, not `repository_dispatch`: a repository dispatch needs Contents: write, a
+permission that can also push to tn-partner-site and so change what run.telcoin.network
+serves, while Actions: write manages workflows and their runs (start, cancel, re-run, disable,
+delete runs and caches) and cannot change a file. Future agents must not widen the token or
+switch the event. The environment and its branch rule must exist before the workflow first
+runs: a job that names an environment that does not exist creates it, without the rule. To
+rotate the key, generate a new private key in the
+app's settings, run
+`gh secret set PARTNER_SITE_APP_PRIVATE_KEY --env partner-site --repo Telcoin-Association/tn-node-deployment < key.pem`,
+run the workflow by hand on `main` and see it green, then delete the old key in the app's
+settings and the `.pem` file.
+
 Required status checks match the jobs' display names (their `name:` lines, such as "bash -n
 (Linux)"), not the job ids. The main-branch ruleset in issue #30 lists eight: "bash -n
 (Linux)", "bash -n and bash-3.2 lint (macOS bash 3.2)", "shellcheck", "fixture tests (Linux
 bash 5)", "hardening lints", "release manifest", "Node Manager UI tests" and "checksum
-freshness". `tools/tests/ci_pins_test.sh` guards those and three more, "fixture tests (Linux
-bash 3.2)", "fixture tests (Ubuntu 24.04 root)" and "Ubuntu 24.04 VM assertions", so any of
-them can be made required without a rename: each of the eleven must be the display name of exactly one job in its workflow. "fixture
+freshness". `tools/tests/ci_pins_test.sh` guards those and four more, "fixture tests (Linux
+bash 3.2)", "fixture tests (Ubuntu 24.04 root)", "partner documents" and "Ubuntu 24.04 VM
+assertions", so any of them can be made required without a rename: each of the twelve must be
+the display name of exactly one job in its workflow. "partner documents" is not in the ruleset
+yet. "fixture
 tests (macOS bash 3.2)" does not run on pull requests, so it must not be required. Do not
 rename a job without changing the ruleset and `tools/tests/ci_pins_test.sh` in the same
 change; a renamed job leaves a required check that never reports.
@@ -1737,6 +1824,21 @@ line.
   where git or the submodule is missing, and the "checksum freshness" job runs the tool itself.
   `release_scripts_test.sh` and `cut_release_test.sh` copy the tracked files without the
   submodule and keep one throwaway key in the `SCRIPTS` row of `grantkee.asc`.
+- `partner_docs_check_test.sh` drives `tools/check-partner-docs.sh` on fixture trees, where a
+  text file stands in for each PDF and a stand-in `pdftotext` prints its page 1: the form of
+  `version` and `date`, the version line on page 1, the note when no base is given, usage
+  errors and a missing `pdftotext` or awk. Then, on throwaway git repositories whose commits
+  carry fixed dates, under a `TZ` that differs from every commit's offset, it covers the third
+  rule (a raised `version`, and the month of the newest non-merge commit by committer or
+  author date in the commit's own time zone) and an empty, missing or unusable base. Its git
+  cases skip where git is missing (the `bash:3.2` image), and its last case, the tool over the
+  tree with no base, skips where `pdftotext` is missing. `partner_site_check_test.sh` drives
+  `tools/check-partner-site.sh` on a throwaway repository with a stand-in `curl` and `sleep`,
+  never the network: current and not current, the tree compared and not the commit, `--rev`,
+  `--wait` (turning current, running out, over failed fetches), a failed fetch and a
+  `source.txt` with no or a malformed `source_tree`, no raw line of the answer printed, and
+  usage errors and an unknown REV refused before any fetch. Its git cases skip where git is
+  missing; the usage errors run everywhere.
 - `tools/tests/gateway-pin.d/` holds a release from a local dry run of telcoin-network's release script (`RELEASE_DRY_RUN=1`), signed by a throwaway key that is never a release key: `release/<tag>/` with its `SHA256SUMS-edge`, `SHA256SUMS-edge.asc` and `IMAGE_DIGEST-*` files, `node/` with the same run's `SHA256SUMS` and its signature, and the key's public half in `keys/rehearsal.asc`.
   Its digest lines name the dry run's local registry, so `gateway_pin_test.sh` passes a `--gateway-lib` file that sets `GW_RELEASE_IMAGE_REPO` to that repository.
   The test trusts the throwaway key through `TN_RELEASE_KEYS_DIR` with `--release-dir`, so `lib/release-keys` is never touched.
