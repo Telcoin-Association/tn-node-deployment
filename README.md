@@ -502,7 +502,7 @@ When the node starts, systemd decrypts the credential (or copies the file) into 
 
 The credential's key is recorded as `CREDENTIAL_KEY`:
 
-- `host+tpm2` when `systemd-creds has-tpm2` finds a usable TPM2 (a TPM 2.0 chip, or a vTPM such as a GCP Shielded VM's). Decrypting needs both this host's key (`/var/lib/systemd/credential.secret`) and the TPM, so a copy of the disk or of a backup cannot be decrypted elsewhere.
+- `host+tpm2` when `systemd-creds has-tpm2` finds a usable TPM2 (a TPM 2.0 chip, or a vTPM such as a GCP Shielded VM's). `systemd-creds` needs the libraries `libtss2-esys-3.0.2-0t64`, `libtss2-rc0t64` and `libtss2-mu-4.0.1-0t64` for that; when only they are missing, setup and `edit-config.sh` install them with `apt-get` (as root) and ask again, and a refusal names them with the install command. `--allow-no-tpm` is for a host with no TPM2. Decrypting needs both this host's key (`/var/lib/systemd/credential.secret`) and the TPM, so a copy of the disk or of a backup cannot be decrypted elsewhere.
 - `host` when there is no usable TPM2. The host key alone encrypts it, so anyone who can read the whole disk can decrypt it. Mainnet refuses this unless setup (or the migration) gets `--allow-no-tpm`.
 
 `--bind-pcrs <list>` (TPM PCR indexes joined by `+`, such as `7`) also binds a `host+tpm2` credential to those PCRs. A firmware or Secure Boot change that alters them stops the node from starting until `sudo bash edit-config.sh --reseal` encrypts it again. The encryption protects copies of the disk; it does not hide the passphrase from root on the running host, which can decrypt the credential the same way systemd does. Keep your offline copy of the passphrase: it is the only way back if the host is rebuilt or the TPM is reset.
@@ -2236,6 +2236,10 @@ prints the exact fix command.
 > `main` only, and come with the next script release
 > ([CHANGELOG/scripts-v2.4.0.md](CHANGELOG/scripts-v2.4.0.md)).
 > `scripts-v2.3.0` ends at `lib/common.sh v2.2.12` below.
+
+### lib/common.sh v2.2.16, setup-node.sh v2.1.10, edit-config.sh v2.2.6 -- missing libtss2 libraries are installed, and named when they cannot be (#102)
+When `systemd-creds has-tpm2` reports a TPM2 whose only gap is the three libtss2 libraries (`libtss2-esys-3.0.2-0t64`, `libtss2-rc0t64`, `libtss2-mu-4.0.1-0t64`), `tn_credential_key` installs them with `apt-get` (no recommended packages, waiting for the apt and dpkg locks, one retry after `apt-get update`) and asks again, so a mainnet keygen, `edit-config.sh --reseal`, the passphrase change and the credential migrations get `host+tpm2` with no flag.
+When it cannot install them (not root, no `apt-get`, a failed install, `TN_TPM_LIBS_INSTALL=0`), the refusal names the three packages and the `apt-get` command, and says `--allow-no-tpm` is only for a host with no TPM2. `--allow-no-tpm` stays as the last resort. The host audit reports the missing libraries as a warning.
 
 ### telcoin-ui v2.1.6 -- a mainnet node asks https://rpc.telcoin.network
 `NETWORK_PUBLIC_RPC` lists `https://rpc.telcoin.network` for mainnet (chain 731); the list was empty.
