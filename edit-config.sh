@@ -193,7 +193,7 @@ if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/d
         tn_launch_runner tn_keytool_has tn_keytool _tn_cred_plain_ok _tn_passfile_trim_safe \
         tn_docker_resolve_ref tn_docker_network_ok _tn_guard_network tn_docker_image_network_ok \
         tn_network_config_render tn_node_supports_admission tn_committee_peers_check tn_gateway_from_rules_ok \
-        tn_trusted_nodes_shape_ok tn_map_addr_check tn_trusted_nodes_node_check tn_local_worker_count \
+        tn_tpm2_libs_missing tn_tpm_libs_text tn_trusted_nodes_shape_ok tn_map_addr_check tn_trusted_nodes_node_check tn_local_worker_count \
         tn_trusted_nodes_merge tn_genesis_authority tn_privileged_peers_check tn_committee_peers_pin \
         tn_chain_config_extra_pin tn_chain_config_extra_check tn_chain_config_extras_check \
         tn_chain_configs_tag tn_chain_configs_dir tn_chain_configs_from_tag \
@@ -208,7 +208,7 @@ if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/d
 fi
 unset _tn_old
 
-readonly SCRIPT_VERSION="2.2.5"
+readonly SCRIPT_VERSION="2.2.6"
 
 # The largest bootstrap peers file accepted. A map of a few dozen peers is a
 # few KiB, and the whole map travels as one command-line argument.
@@ -3443,7 +3443,8 @@ edit_reseal() {
     fi
     if ! key="$(tn_credential_key "$net")"; then
         TN_CRED_PASS=""
-        edit_error "no usable TPM2 here; pass --allow-no-tpm to seal it with the host key alone"
+        if tn_tpm2_libs_missing; then edit_error "$(tn_tpm_libs_text)"
+        else edit_error "no usable TPM2 here; pass --allow-no-tpm to seal it with the host key alone"; fi
         return 1
     fi
     pcrs="$(edit_cred_pcrs "$key")"
@@ -3557,7 +3558,8 @@ edit_change_passphrase() {
         [[ "$EDIT_ALLOW_NO_TPM" == "true" ]] && TN_ALLOW_NO_TPM=1
         if ! key="$(tn_credential_key "$network")"; then
             TN_CRED_PASS=""
-            print_error "No usable TPM2 here: pass --allow-no-tpm to keep the passphrase encrypted with the host key alone. Passphrase unchanged."
+            if tn_tpm2_libs_missing; then print_error "$(tn_tpm_libs_text) Passphrase unchanged."
+            else print_error "No usable TPM2 here: pass --allow-no-tpm to keep the passphrase encrypted with the host key alone. Passphrase unchanged."; fi
             edit_pause
             return 0
         fi

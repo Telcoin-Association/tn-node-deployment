@@ -396,10 +396,12 @@ class NetworkStakeTest(ChainTestCase):
         mismatch = [m for m in self.logs if "serves chain 2017, not 32285" in m]
         self.assertEqual(len(mismatch), 1, "the mismatch is logged once, not on every check")
 
-    def test_mainnet_hostname_serving_testnet_is_not_a_mainnet_answer(self):
-        # rpc.telcoin.network answers eth_chainId 0x7e1 until mainnet launches.
-        self.patch(server, "NETWORK_PUBLIC_RPC", {731: ["https://rpc.telcoin.network"]})
-        self.network(ok(record(3)), chain="0x7e1", url="https://rpc.telcoin.network")
+    def test_an_endpoint_serving_testnet_is_not_a_mainnet_answer(self):
+        # A mainnet endpoint that answers eth_chainId 0x7e1 (the testnet) is never
+        # asked for its registry.
+        url = "https://chain-2017.invalid"
+        self.patch(server, "NETWORK_PUBLIC_RPC", {731: [url]})
+        self.network(ok(record(3)), chain="0x7e1", url=url)
         self.assertIsNone(server.network_stake_status(ADDR, 731))
         self.assertEqual(self.chain.methods(), ["eth_chainId"])
 
@@ -440,8 +442,10 @@ class NetworkStakeTest(ChainTestCase):
         self.assertEqual(server._endpoints[devnet[1]]["backoff"], 300.0)
 
     def test_nothing_to_ask(self):
+        self.patch(server, "NETWORK_PUBLIC_RPC", {731: [], 2017: [TESTNET_RPC]})
         self.assertIsNone(server.network_stake_status(ADDR, None))
-        self.assertIsNone(server.network_stake_status(ADDR, 731))      # no endpoint listed
+        self.assertIsNone(server.network_stake_status(ADDR, 731))      # an empty list
+        self.assertIsNone(server.network_stake_status(ADDR, 487))      # no entry
         self.assertIsNone(server.network_stake_status("0x123", 2017))  # not an address
         self.assertEqual(self.chain.calls, [])
 

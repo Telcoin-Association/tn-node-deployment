@@ -8,9 +8,9 @@ may still change.
 
 So far it holds automatic encrypted backups of a node's keys, and the nodes a closed install
 trusts by default. A validator, observer or worker gateway encrypts its keys on the host to public
-recipients the operator chooses and uploads only the ciphertext to storage the operator chooses,
-when the keys change and once a day. Nobody else, the Telcoin Association included, can decrypt
-the archives.
+recipients the operator chooses (post-quantum `age1pq1` or X25519 keys) and uploads only the
+ciphertext to storage the operator chooses, when the keys change and at least every 30 days.
+Nobody else, the Telcoin Association included, can decrypt the archives.
 
 A closed install trusts the nodes and bootstrap servers its network publishes, after the
 operator's own, and a genesis validator dials the other genesis validators at start. Mainnet
@@ -24,46 +24,123 @@ mainnet worker gateway's query URL answers chain 731; checks of a gateway host's
 a mainnet validator behind a worker gateway in `check-node.sh`; and three fixes to
 `firewall-setup.sh --p2p-committee auto`.
 
+It also holds a fix. A mainnet host with a TPM2 whose libtss2 libraries are missing gets them
+installed (or a refusal that names them) instead of a refusal that offers only `--allow-no-tpm`
+(#102).
+
 It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pin in
-`lib/common.sh` to a release it has verified first. Nothing a host installs changes with it, and
-`update-scripts.sh` does not track `tools/`.
+`lib/common.sh` to a release it has verified first, and changes to CI and the fixture-test
+runner. Nothing a host installs changes with them, and `update-scripts.sh` does not track
+`tools/`.
 
 ## What changed
 
-### setup-backup 1.0.1, lib/backup 1.0.1 and lib/tn-key-backup 1.1.0
+### setup-backup 1.0.2, lib/backup 1.1.1 and lib/tn-key-backup 1.2.0
 
 - `setup-backup.sh enable --role validator|observer|gateway --node-name NAME --destination REMOTE --recipients-file FILE`
-  turns backups on. It installs age v1.4.0 and rclone v1.76.0 from their GitHub releases, only
-  when each archive's sha256 matches the pin in `lib/backup.sh`, writes the settings and starts
-  `telcoin-key-backup.path`, `.timer` and `.service`, then runs the first backup.
+  turns backups on. It downloads age v1.4.0 and rclone v1.76.0 from their GitHub releases into
+  `/usr/local/lib/telcoin/backup`, never `/tmp`, installs each only when its archive's sha256
+  matches the pin in `lib/backup.sh`, checks every recipient with that age, writes the settings
+  and starts `telcoin-key-backup.path`, `.timer` and `.service`, then runs the first backup.
+  That first run always uploads a new archive, also when nothing changed: after you move the
+  store, or when it lost the archive, `enable` with the same options puts one there now.
 - A validator or observer backs up `node-keys/` and `node-info.yaml`; a gateway backs up
   `/etc/telcoin/gateway/` and, behind Caddy, Caddy's data dir. The BLS passphrase is never in an
   archive.
 - The destination is any rclone remote: Amazon S3, Google Cloud Storage, Azure Blob Storage, or
   storage in your own server room. The upload uses the host's own identity and skips every read,
   list and head request, so an identity that may only add objects is enough. S3 Object Lock is
-  optional (`--s3-object-lock-mode`, `--s3-object-lock-retain-days`).
-- There are no default recipients. `enable` refuses fewer than `--min-recipients` (default 2).
+  optional (`--s3-object-lock-mode`, `--s3-object-lock-retain-days`) and works only with an `:s3`
+  path or a remote of `type = s3` in `/etc/telcoin/backup/rclone.conf`: other storage ignores
+  it, so `enable` and the run refuse it there.
+- The destination holds no credential: `enable` and the run refuse every option that rclone
+  1.76.0 marks as a password or as sensitive, such as `pass`, `bearer_token`, `api_key`,
+  `sse_customer_key`, `client_id` and `tenant_id`, which `backup.env`, the journal and `status`
+  would show to every user of the host. `account`, `sse_kms_key_id`, `host`, `user` and `url`
+  stay allowed. A stored credential goes in a remote in `/etc/telcoin/backup/rclone.conf` (root
+  0600).
+- A local path or mounted share as the destination (`/mnt/backups/<node>` or
+  `:local:/mnt/backups/<node>`) is made by `enable` (root, 0700) when it is missing, and the
+  backup service may write there and nowhere else. `enable` refuses such a path under `/tmp`,
+  `/var/tmp`, `/home`, `/root` or `/run/user`, which the service cannot use, and a remote in
+  `rclone.conf` of `type = local` or an alias of a local path: give the path itself. It also
+  refuses a path in a directory that belongs to the node scripts, which `remove-node.sh` or
+  `disable` removes or removes files from: the backup's own `/var/lib/telcoin-key-backup` and
+  `/usr/local/lib/telcoin/backup`, the node's data dir (`/var/lib/telcoin` and the one given
+  with `--data-dir`), `/etc/telcoin`, `/usr/local/libexec/telcoin`, `/opt/telcoin`,
+  `/opt/telcoin-source`, `/var/log/telcoin`, `/var/backups/telcoin` and the other directories
+  `docs/key-backup.md` section 4 lists. It checks the path as written and as the file system
+  resolves it, so a symlink cannot lead around a check (a symlink to `/` included), also for a
+  path that does not exist yet, and refuses a path it cannot resolve, or any path while a
+  directory of that list cannot be resolved, naming that directory.
+- There are no default recipients. `enable` refuses fewer than `--min-recipients` (default 2),
+  and a recipient that age refuses (a key with a typo), by its line number, before it writes the
+  settings.
 - The recipients are age public keys, all post-quantum (`age1pq1...`, hybrid ML-KEM-768 +
   X25519, what `age-keygen` makes in age 1.4) or all X25519 (`age1...`): age refuses to mix
   them, and so does the backup. Post-quantum keys are built to resist a future quantum computer
   opening an archive someone kept. Before an upload the run checks one stanza of that kind per
   recipient in the archive's header.
-- A run that finds nothing changed since the last upload uploads nothing (`unchanged`). A run
-  refuses a cleartext `node-keys/bls.key`, a missing `bls.kw`, and anything in `node-keys/` that
-  is not a regular file or directory.
+- A run that finds the role's files, the recipients, the destination, the Object Lock settings
+  and `rclone.conf` unchanged since the last upload uploads nothing (`unchanged`), until that
+  upload is 30 days old (half the Object Lock days when that is shorter, at least one day): then
+  it uploads a new archive, so a store that lost its archive gets one again and, with an Object
+  Lock of 3 days or more, a locked archive exists as long as the host is up and the runs succeed.
+  With 1 or 2 days, for up to about a day and an hour (1 day) or an hour (2 days) no archive is
+  locked. A run refuses a cleartext `node-keys/bls.key`, a missing `bls.kw`, and anything in
+  `node-keys/` that is not a regular file or directory.
+- The scheduled run uses only the age and rclone that `enable` installed: when either is missing
+  or unusable, every run fails and says to run `enable`.
 - `setup-backup.sh detect` reports the cloud the host runs in and the identity rclone would sign
   in with. The destination is always given, never guessed. `status` and `run` check and back up
-  now; `disable` removes the backups from the host, and the uploaded archives stay.
+  now; `status` names the version of the runner that made the last run and, when this checkout
+  holds another one, says to run `enable` again with the same options. `disable` removes the
+  backups from the host, and the uploaded archives stay. It never deletes archives: in
+  `/var/lib/telcoin-key-backup` and `/usr/local/lib/telcoin/backup` it removes only the files the
+  backup put there, follows no symlink, and removes each directory only when nothing else is
+  left in it. A directory that still holds something, such as the archives of a destination
+  inside it on a host set up before `enable` refused that, stays: `disable` warns, names the
+  destination (when it is there) or up to three of the files, and exits 0, and its last line
+  names what went and which directory stays. Move the files out, then remove the directory
+  yourself. A second `disable` is safe: it removes nothing more and warns again.
 - [docs/key-backup.md](../docs/key-backup.md) is the operator guide: storage for each cloud and
   on premises, restore, changing recipients, exit codes, and what a compromised host can and
   cannot do.
+- A host that turned backups on from `main` before this release runs `enable` again with the
+  same options once it has these scripts (`update-scripts.sh` prints the command): until then it
+  runs the old runner, and with a local path as the destination every run fails.
 
-### update-scripts 2.2.3
+### update-scripts 2.2.4
 
 - `update-scripts.sh` updates `setup-backup.sh`, `lib/backup.sh` and `lib/tn-key-backup.sh`.
+- After an update that changes `lib/tn-key-backup.sh` or `lib/backup.sh` on a host with key
+  backups on, it prints the `setup-backup.sh enable` command to run again with the same options
+  (they are in `/etc/telcoin/backup/backup.env`); until then the host runs the old runner and
+  tools. It never runs the command itself.
 
-### check-node 2.4.0
+### remove-node 2.3.1
+
+- `remove-node.sh` turns the encrypted key backup off when it removes the keys the backup reads
+  (`DELETE` typed in the menu, `--json --scope keys`, the leftover removal), before they go, or
+  the worker gateway a gateway-role backup reads, before the gateway goes, the way
+  `setup-backup.sh disable` does; uploaded archives are not touched.
+  Left on, the backup would fail on every run once the keys are gone.
+  While the keys stay (Enter at the `DELETE` prompt, `--scope service` or `--scope data`) the
+  backup stays on and keeps backing them up, and the run says so and prints
+  `sudo bash setup-backup.sh disable --yes`.
+  On a host with a second node unit, the backup is turned off too when it reads the keys being
+  removed; a backup of another data dir stays and the run says so. When the key deletion takes
+  `/etc/telcoin` and with it the settings of a backup that stays, the run says so and prints the
+  `setup-backup.sh enable` command that sets it up again.
+- The `DELETE` warning names `/etc/telcoin/backup/rclone.conf` when it is there, since the key
+  deletion removes it with `/etc/telcoin`. A run that finishes a removal that stopped part way
+  lists the key backup when it reads what is left or when its `backup.env` is missing or does not
+  say what it reads, and turns it off. When the removal of the backup ends early (a signal, an
+  error in the library), the run warns and prints `sudo bash setup-backup.sh disable --yes`.
+- A directory of the backup that holds anything besides its own files, archives included,
+  stays, as with `disable`, and with `--json` the warning is a `warn` event.
+
+### check-node 2.4.1
 
 - A host where Caddy fronts a worker gateway gets a section `Checking the worker gateway's public edge (Caddy)...` after the gateway section (OPERATOR.md section 4.15).
   `/ready` not 200 while the gateway runs is a warning on a node host, and an issue on a host with no node, whose one job is to take transactions to the validator.
@@ -77,9 +154,11 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
 - On a mainnet validator with `GATEWAY_UPSTREAM`, a `node-info.yaml` that advertises anything but an `https` URL with no WebSocket URL is now an error that counts as an issue, because transactions forwarded to the validator fail; elsewhere it stays information.
 - On mainnet, a node whose stake status is Staked, Pending Activation, Active or Pending Exit gets a section `Checking admission (mainnet validator)...` after the epoch and committee report (OPERATOR.md section 2.9).
   Its admission mode is `ADMISSION_MODE` in `.node-meta`, else `admission.mode` in `network-config`, else unset, which the node runs as Open.
-  Any mode but closed is a warning that names `edit-config.sh --set admission=closed`, and `--set trusted_nodes=<hubs file>` too when no trusted nodes map is recorded; it never counts as an issue.
+  Any mode but closed is a warning that names `edit-config.sh --set admission=closed`, which alone trusts the published trusted nodes and bootstrap servers, with the operator's own map when one is recorded; it never counts as an issue.
+  The warning adds `--set trusted_nodes=default` when trusted nodes are set to none, and asks for menu 13 (Refresh chain configs) first when `/etc/telcoin/chain-configs/mainnet` lacks the pinned `trusted_nodes.yaml` or `bootstrap_servers.yaml` or holds another file, as on a host set up by `scripts-v2.3.0`, where `edit-config.sh` refuses the admission edit until menu 13 installs them.
+- Fix for a sandbox directive reported missing from a unit that has it: under `set -o pipefail` a pipeline into `grep -q`, or into an `awk` that exits on its first match, failed when the reader exited before the producer's last write (SIGPIPE, status 141); the reader now gets a here-string of the captured output.
 
-### firewall-setup 2.4.0
+### firewall-setup 2.4.1
 
 - Fix for `--p2p-committee auto` ending with exit 0 while the installed `tn-p2p-allow-sync` is not the pinned version.
   At its end `auto` now checks the installed tool against the pin: another version (an older tool left by a failed download, for example) is one error line that names both versions and the rerun, and the exit status is 1 where it would have been 0, because the timer's runs will not turn the mode on or resync it until the tool is the pin; an exit 2 or 3 stays.
@@ -89,6 +168,9 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
   The engine copy takes the record only from a one-line regular file in a directory that is root-owned up to `/`, and uses it only in the commands it prints.
 - Fix for an operator's `--p2p-committee off` with the mode off already: it removed the timer, the service, the runner, the engine copy and `/var/lib/telcoin-p2p-committee` without making the host baseline again, so the next AIDE check reported that change.
   It now makes the host baseline again when the runner or the copy went.
+- Fix for the repair named when `/etc/telcoin/trusted-nodes.yaml` is a symbolic link, a directory or a FIFO, which the allowlist floor refuses: it named `edit-config.sh --set trusted_nodes=FILE` (or `none`), which `edit-config.sh` refuses for a map that is not a regular file.
+  The error now says to remove it (`sudo rm -r -- /etc/telcoin/trusted-nodes.yaml`) and then run `edit-config.sh --set trusted_nodes=default` (the published nodes alone), `trusted_nodes=FILE` (a map of your own) or `trusted_nodes=none`.
+- The warning for an allowlist floor with no address also names `--set trusted_nodes=default` for a closed mainnet node, which installs the published trusted nodes and bootstrap servers.
 
 ### lib/gateway 2.5.0
 
@@ -120,6 +202,9 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
 - The deployment was converted from Terraform to OpenTofu plus Terragrunt.
   `opentofu/terragrunt/` is the only place OpenTofu-only features, such as client-side state encryption, are generated; the roots and `opentofu/modules/host-plan` use no OpenTofu-only syntax.
   Terraform >= 1.9 still runs the roots but loses the state encryption, the lock files' pinning (they hold OpenTofu registry hashes, so Terraform regenerates them with `terraform init -upgrade`) and support, because CI and the tests run OpenTofu only.
+  Without a `state.hcl`, the Terragrunt layer keeps a validator's state as `terraform.tfstate` in the validator's own directory, beside its `terragrunt.hcl`, not inside `.terragrunt-cache`, where `--source-update`, a cleared cache or a moved checkout would lose it.
+  A validator directory applied with the earlier `root.hcl` on `main` carries its state over with `terragrunt init -migrate-state` (`opentofu/terragrunt/README.md`, "State kept in the cache by an earlier root.hcl").
+  Terragrunt copies no state file, variable file (`*.tfvars`, `*.tfvars.json`) or `backend.tf` from `opentofu/` into a validator's cache, so a validator added beside a root applied directly plans against its own state, without the root's state or variable files.
 - New opt-in `node_keys_backup` (`enabled`, `writers`, `readers`, `retention_days`) on all three roots, with an output of the same name, backs up the node keys.
   See `opentofu/README.md`.
 - New opt-in `data_disk_snapshots` (`enabled`, `daily_retention`, `monthly_retention`) on all three roots, with an output of the same name, takes daily snapshots of the validator's data disk, and monthly ones on AWS (Google Cloud and Azure refuse `monthly_retention` other than 0).
@@ -130,8 +215,13 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
 - `opentofu/` is not shipped to hosts: `update-scripts.sh` does not track it and it has no `.sha256` sidecars.
   `tools/check-opentofu.sh` and the CI job `opentofu static checks` (pull requests and pushes to `main`, not a required check) run its static checks (`tofu fmt`, `tofu validate`, `tofu test` and `terragrunt hcl fmt --check`, with tflint and checkov), and `opentofu/REHEARSAL.md` lists what a rehearsal on each cloud must confirm.
 
-### setup-node 2.1.9
+### setup-node 2.1.10
 
+- On a mainnet host whose TPM2 lacks only its libtss2 libraries, and where they cannot be
+  installed (see lib/common 2.2.16), setup without `--allow-no-tpm` stops in the pre-flight with a
+  message that names the three packages and the `apt-get` command that installs them, and says
+  `--allow-no-tpm` is only for a host with no TPM2. Before, the message offered only
+  `--allow-no-tpm`.
 - On a closed install whose network pins `trusted_nodes.yaml` or `bootstrap_servers.yaml`, setup
   writes as `trusted_nodes` the operator's entries, then the entries of the pinned
   `trusted_nodes.yaml` they do not name, then those of the pinned `bootstrap_servers.yaml`, each
@@ -176,8 +266,12 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
   copy, so its entries come first, and a genesis validator there is told how to take
   `committee_peers.yaml`.
 
-### edit-config 2.2.5
+### edit-config 2.2.6
 
+- On a mainnet host whose TPM2 lacks only its libtss2 libraries, and where they cannot be
+  installed, `--reseal` and the BLS passphrase menu's "Seal the credential again" and "Change the
+  stored passphrase" refuse without `--allow-no-tpm` with the message setup prints, in place of
+  one that offered only `--allow-no-tpm`. The passphrase change adds `Passphrase unchanged.`
 - `--set trusted_nodes=` and menu 12 take a path, `default` or `none`, as setup's
   `--trusted-nodes` does: a path is kept as the operator's copy,
   `/etc/telcoin/trusted-nodes.local.yaml`, `default` removes that copy, and `none` removes both
@@ -204,8 +298,28 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
   mainnet one with no trusted node gets setup's warning, naming `--set trusted_nodes=default`.
 - The menu and the config display show the operator's map beside the installed one.
 
-### lib/common 2.2.14
+### lib/common 2.2.16
 
+- When `systemd-creds has-tpm2` fails on a host whose TPM2 is there but whose libtss2 libraries
+  are missing (a `-libraries` line and no `-firmware` or `-driver` line, or with no output its
+  exit status; `tn_tpm2_libs_missing`), `tn_credential_key` prints `TPM2 found but its libtss2
+  libraries are missing: installing <packages>.` and installs `libtss2-esys-3.0.2-0t64`,
+  `libtss2-rc0t64` and `libtss2-mu-4.0.1-0t64` with `DEBIAN_FRONTEND=noninteractive apt-get
+  install -y -q -o DPkg::Lock::Timeout=120 --no-install-recommends`, its output discarded. After a
+  failed install it runs `apt-get update` and the install once more. It then asks `has-tpm2` again
+  and returns `host+tpm2` when that passes. It installs nothing when `TN_TPM_LIBS_INSTALL=0`,
+  when it does not run as root or when `apt-get` is missing. When the TPM2 stays unusable it
+  warns with the message of `tn_tpm_libs_text`, which names the packages and the `sudo apt-get
+  install --no-install-recommends` command and says `--allow-no-tpm` is only for a host with no
+  TPM2. Then, as before, it refuses on mainnet without `--allow-no-tpm`, and goes on with `host`
+  on testnet, on devnet and with `--allow-no-tpm`. The host audit (`setup-node.sh --audit`,
+  `check-node.sh --audit`) reports such a host as the warning `TPM2 present but the libtss2
+  libraries are missing: sudo apt-get install --no-install-recommends <packages>`, where it
+  printed `no usable TPM2 (credentials rest on the host key)` as information.
+- The explorer links are `https://adiri.telscan.xyz` on testnet and `https://telscan.xyz` on
+  mainnet; both were `https://telscan.io`. The documents name both addresses of each network:
+  `https://adiri.telscan.io` and `https://adiri.telscan.xyz` for the testnet,
+  `https://telscan.io` and `https://telscan.xyz` for mainnet.
 - `trusted_nodes.yaml` and `committee_peers.yaml` join `bootstrap_servers.yaml` as optional files
   of a network's pinned chain configs. A pinned file is fetched from the chain-config tag, checked
   against its pin and installed in `/etc/telcoin/chain-configs/<network>/`; a tag that carries
@@ -221,6 +335,18 @@ It also holds maintainer tooling: a helper that moves the `tn-p2p-allow-sync` pi
   `tn_chain_config_extra_check` and `tn_chain_config_extras_check`; `tn_bootstrap_servers_check`
   keeps its arguments, messages and return codes.
 - `_tn_node_info_flat` reads past a byte order mark on the first line of `node-info.yaml`.
+- Fix for `tn_docker_local_digest` and `tn_docker_holds_digest` missing a digest the image
+  holds: under `set -o pipefail` a pipeline whose reader exited before the producer's last write
+  failed (SIGPIPE, status 141); the reader now gets a here-string of the captured output.
+
+### Node Manager UI 2.1.6
+
+- `NETWORK_PUBLIC_RPC` lists `https://rpc.telcoin.network` for mainnet (chain 731); the list was
+  empty. On a mainnet node the UI reads the node's `getValidator` record from that endpoint once
+  its `eth_chainId` answers chain 731, the same check as on every network. The "Network Block"
+  and "Consensus Lag" cards show that endpoint's block and the node's lag against it. Before, a
+  mainnet node's role came from the node itself or the saved answer, and both cards showed a
+  dash. Run `sudo bash ui/install-ui.sh --update` when update-scripts prints it.
 
 ### tools/pin-p2p-allow.sh
 
@@ -232,38 +358,77 @@ by hand (#110):
    conclusion `success` and a green `verify-release` job. A release published with
    `GITHUB_TOKEN` starts no such run; the helper then prints the
    `gh workflow run release.yaml ... -f mode=verify` dispatch and takes the green run's URL as
-   `--run-url URL`. `--no-run-check` skips `gh`, and the commit message then says the run was
-   not checked.
+   `--run-url URL` (the run, or one of its attempts or jobs). The run must have verified `TAG`:
+   the release-event run of `TAG`, or a `verify` dispatch from `main` whose `verify-release` log
+   shows `RELEASE_TAG: TAG`; a run of another tag, of another workflow or of another repository
+   is refused. `--no-run-check` skips `gh`, and the commit message then says the run was not
+   checked.
 2. Downloads `SHA256SUMS` and `SHA256SUMS.asc` from the release over https and verifies the
    signature against `lib/release-keys` with the functions a host runs (`_tn_release_keyring`,
    `_tn_release_sig_ok`), so a key that is not in the repository cannot pin.
 3. Checks that `SHA256SUMS` has the shape the installer takes, one tarball line and nothing
    else, and that it names the `x86_64-unknown-linux-musl` tarball.
-4. Rewrites the two `readonly` lines `TN_P2P_ALLOW_VERSION` and `TN_P2P_ALLOW_TARBALL_SHA256`
+4. Downloads that tarball the same way, within the limits a host sets (64 MiB, 600 s), and
+   checks that its sha256 is the one of its line and that it holds exactly `tn-p2p-allow-sync`,
+   `LICENSE-APACHE`, `LICENSE-MIT` and `NOTICE` (`tn_release_extract_binary`, the host's member
+   check). A release without the tarball cannot be checked (exit 2); other bytes or other files
+   are refused. The binary is not run; each host still checks its `--version`.
+5. Rewrites the two `readonly` lines `TN_P2P_ALLOW_VERSION` and `TN_P2P_ALLOW_TARBALL_SHA256`
    of `lib/common.sh` and nothing else. A pin that already holds both values is left alone;
-   `TAG` pinned with another hash is refused.
-5. Lists the lines of `README.md`, `OPERATOR.md` and `CHANGELOG.md` that name the old tag,
+   `TAG` pinned with another hash is refused. The new content goes into a file beside
+   `lib/common.sh` that is renamed over it, so a full disk or an interrupt leaves the file as it
+   was.
+6. Lists the lines of `README.md`, `OPERATOR.md` and `CHANGELOG.md` that name the old tag,
    reminds about the `COMMON_VERSION` bump, and prints the
    `chore(lib): pin tn-p2p-allow-sync TAG` commit message with the release URL and the run URL.
 
 `--check` verifies the pin `lib/common.sh` holds (steps 2 and 3) and writes nothing, the first
-step of a review. `--release-dir DIR` reads `DIR/TAG/SHA256SUMS` and its `.asc` offline,
-`--base-url URL` names another https host, and `--common FILE` edits the pin lines of another
-file. The helper leaves `lib/common.sh.sha256` alone: the `chore(release)` commit refreshes the
+step of a review. `--release-dir DIR` reads `DIR/TAG/SHA256SUMS`, its `.asc` and the tarball
+offline, `--base-url URL` names another https host, and `--common FILE` edits the pin lines of
+another file. With `TN_RELEASE_KEYS_DIR` set (the test hook) and no `--release-dir`, every URL on
+the published release's host is refused, whatever its path and however the host is spelled, and
+the commit message names the keys directory used. The helper
+leaves `lib/common.sh.sha256` alone: the `chore(release)` commit refreshes the
 sidecars with `tools/gen-checksums.sh`. bash 3.2 safe; nothing under `tools/` is
 updater-tracked.
+
+CI's release manifest job and the publish workflow run `tools/pin-p2p-allow.sh --check`, so a
+pin whose hash is not the signed release tarball's fails the pull request and the release
+instead of every host's install.
 
 `tools/tests/pin_p2p_allow_test.sh` runs the helper under `tools/tests/run.sh` against a
 synthetic release and keys under `TN_TEST_TMP`: the usage refusals, an offline move and its
 re-run, `--check`, a bad signature, a key that is not in the keyring, an extra `SHA256SUMS`
-line, a release with no x86_64 tarball, a missing release, a `gh` stand-in for the draft, the
-missing run, the unfinished run, the failed run and the missing `verify-release` job, and the
-https path through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
+line, a release with no x86_64 tarball, a tarball with other bytes or another file, a missing
+release, a `gh` stand-in for the draft, the missing run, the unfinished run, the failed run, the
+missing `verify-release` job and a run of another tag, workflow or repository, URLs on the
+published host under `TN_RELEASE_KEYS_DIR`, a write that stops part way, and the https path
+through a `curl` stand-in. Every case leaves the real `lib/common.sh` unchanged.
+
+### CI and the fixture runner
+
+- A new job, `fixture tests (Ubuntu 24.04 root)`, runs the suite as root in the digest-pinned
+  `ubuntu:24.04` image, so the updater's rollback, edit-config's restore, the storage
+  migration's backups and the naming migration are tested in CI; they skipped in the other
+  jobs.
+- A failing fixture job names each failing file and its FAIL lines on the run's summary page
+  (`::error::` annotations, ten at most), readable without a login.
+- Every job of `ci.yml` times out, after 10 to 60 minutes, instead of holding the runner for six
+  hours.
+- `tools/tests/run.sh` fails a test file that exits 0 without its summary line, and prints the
+  sums of checks, failures and skipped checks over all files.
+- `tools/tests/run.sh` runs a test file marked `# run.sh: alone` after the others, one at a
+  time. The tests that, as root, work on the real `/opt/telcoin`, `/etc/telcoin`,
+  `/run/telcoin`, `/var/log` or accounts carry the mark, so in the root job they no longer
+  collide or skip a case when the runner starts them side by side.
+- A change to `.gitattributes` no longer counts as documentation only: the tag archive the
+  installer takes applies it.
 
 ## New keys, flags and exit codes
 
-- `setup-backup.sh`: 0 done, 1 refused (nothing changed), 2 a step failed, 3 installed but the
-  first backup failed (see `status`). `status` exits 0 when backups are on and healthy, 1 when
+- `setup-backup.sh`: 0 done, 1 refused (nothing changed; for a recipient that age refuses, age
+  and rclone may be installed and nothing else), 2 a step failed, 3 installed but the first backup
+  failed (see `status`). `status` exits 0 when backups are on and healthy, 1 when
   they are off or unhealthy.
 - The backup run (`/usr/local/libexec/telcoin/tn-key-backup run`, logged to the journal): 0
   uploaded or unchanged, 1 refused (nothing uploaded), 2 failed.
@@ -279,7 +444,12 @@ https path through a `curl` stand-in. Every case leaves the real `lib/common.sh`
 - `lib/common.sh`: `TESTNET_TRUSTED_NODES_SHA256`, `MAINNET_TRUSTED_NODES_SHA256`,
   `TESTNET_COMMITTEE_PEERS_SHA256` and `MAINNET_COMMITTEE_PEERS_SHA256`, and
   `TN_PRIVILEGED_PEERS_SIZED` (25) and `TN_PRIVILEGED_PEERS_MAX` (64).
+- `TN_TPM_LIBS_INSTALL=0` in the environment: `tn_credential_key` does not install missing
+  libtss2 libraries, and warns, refuses or goes on as it does when the install fails.
 - `tools/pin-p2p-allow.sh` (maintainer tooling): 0 ok, 1 refused, 2 the check could not run.
+- `tools/tests/run.sh` (maintainer tooling) exits 1 also when a file exits 0 without its summary
+  line (`exit 0, no summary line`), and under `GITHUB_ACTIONS=true` ends with an `::error::`
+  line per failing file.
 
 ## Refusals and warnings you may now see
 
@@ -293,10 +463,29 @@ https path through a `curl` stand-in. Every case leaves the real `lib/common.sh`
 | `The certificate for <name> expires <date>, within 14 days. ...` (`check-node.sh` on a gateway host, warning) | Caddy's renewal is failing: see `journalctl -u caddy`. |
 | `ufw is not active, ...` or `ufw does not allow 80/tcp ... from anywhere; ...` (`check-node.sh` on a gateway host, issue) | `sudo bash <dir>/firewall-setup.sh --enable`. |
 | `node-info.yaml advertises RPC ..., ws ...; a mainnet validator behind a worker gateway must advertise the gateway's https URL and no ws URL, ...` (`check-node.sh`, issue) | `install-caddy.sh --phase=rpc-advertise --rpc-domain <name>`. |
-| `This node is <status> on mainnet, but its admission mode is <mode> (from <source>); ...` or `... no admission mode is set, so it runs Open; ...` (`check-node.sh`, warning) | Move the validator to Closed admission with its trusted hubs, through Grace on a running node (OPERATOR.md section 2.9). |
+| `This node is <status> on mainnet, but its admission mode is <mode> (from <source>); ...` or `... no admission mode is set, so it runs Open; ...` (`check-node.sh`, warning) | Run the commands the warning names, through Grace on a running node (OPERATOR.md section 2.9): `edit-config.sh --set admission=closed` alone trusts the published trusted nodes and bootstrap servers, with your own map if you set one; the warning adds `--set trusted_nodes=default` or menu 13 only where that edit alone would not. |
+| `/etc/telcoin/trusted-nodes.yaml is <a symbolic link, a directory, a named pipe (FIFO), ...>, where the P2P committee allowlist floor reads only a regular file, so the floor was not captured. To repair it, remove it (sudo rm -r -- /etc/telcoin/trusted-nodes.yaml) and install the map again, or drop it: ...` (`firewall-setup.sh --p2p-committee`, error; the repair is new) | Remove it as the line says, then run `edit-config.sh --set trusted_nodes=default` for the published nodes alone, `trusted_nodes=FILE` for a map of your own, or `trusted_nodes=none`, and then `firewall-setup.sh --p2p-committee sync`. |
+| `The P2P committee allowlist floor holds no address: ... or a trusted nodes map (--set trusted_nodes=FILE, or on a closed mainnet node --set trusted_nodes=default for the published trusted nodes and bootstrap servers).` (`firewall-setup.sh --p2p-committee`, warning; the last command is new) | Give the node one of the maps the line names; on a closed mainnet node, `--set trusted_nodes=default` is enough. |
 | `--redirect-queries must answer eth_chainId with chain 731; give a reachable read RPC for mainnet. Nothing was changed.` (`setup-gateway.sh --enable` and `--refresh` on mainnet) | Once the URL answers `eth_chainId` with chain 731 from the gateway host, run it again. To give another URL, run `setup-gateway.sh --enable` with the full set of options: `--refresh` keeps the stored URL and refuses `--redirect-queries`. |
 | `The installer put the node scripts <release> on this host; this deployment needs scripts-v2.3.0 or newer. ...` (OpenTofu first boot) | Once the installer serves `scripts-v2.3.0` or newer, run the command the line names on each host. |
 | `First boot stopped at step data-disk: The data disk was left untouched: <what was seen>. If it is a disk you kept, do not format it: opentofu/README.md (First boot) says how to check it. If you are certain it holds nothing to keep, format it by hand (sudo mkfs.ext4 -E nodiscard <device>).` (OpenTofu first boot of the validator) | Check a disk you kept as `opentofu/README.md` ("First boot") says. Only for a disk you are certain holds nothing, run the `mkfs.ext4` command the line names, then first boot again: `sudo bash /usr/local/libexec/telcoin-first-boot/first-boot-validator.sh`. |
+| `line <N> of <file> is a recipient that age refuses (<first 20 characters>...): check it for a typo; the recipients, backup.env and the units were not changed` (`setup-backup.sh enable`, exit 1) | The key has a typo (its checksum does not match). Copy it again from the key holder's `age-keygen -y` output and run `enable` again. |
+| `DESTINATION carries a credential or an account detail (<option>); keep it in /etc/telcoin/backup/rclone.conf (root 0600) and name its remote instead` (`setup-backup.sh enable`, exit 1; the backup run, refused) | Move the option into a remote in `/etc/telcoin/backup/rclone.conf` and run `enable` again with that remote's name in `--destination`. |
+| `S3_OBJECT_LOCK_MODE works only with an S3 destination: ...` (`setup-backup.sh enable`, exit 1; the backup run, refused) | Run `enable` again without `--s3-object-lock-mode` and `--s3-object-lock-retain-days`, and turn on the storage's own retention. |
+| `DESTINATION <dir> is under /tmp or /var/tmp, ...`, `DESTINATION <dir> is under /home, /root or /run/user, ...`, `DESTINATION / would let the backup service write to the whole file system; ...` or `a local DESTINATION must be an absolute path without . or .. parts: <dir>` (`setup-backup.sh enable`, exit 1) | Give a directory such as `/mnt/backups/<node>`. |
+| `DESTINATION <dir> would put the archives in <tree>, which belongs to the node scripts: remove-node.sh or setup-backup.sh disable removes it or files in it; ...`, `DESTINATION <dir> resolves to <path> and would put the archives in <tree>, ...`, `DESTINATION <dir> resolves to <path>, under /tmp or /var/tmp, ...` (or `under /home, /root or /run/user, ...`), `DESTINATION <dir> resolves to /, ...`, `DESTINATION <dir> cannot be resolved: a part of it is a file or a broken symlink, or cannot be entered; ...` or `DESTINATION <dir> cannot be checked against <tree>, which belongs to the node scripts, because <tree> cannot be resolved: ...` (`setup-backup.sh enable`, exit 1) | Give a directory such as `/mnt/backups/<node>`, outside the directories `docs/key-backup.md` section 4 lists and not reached through a symlink into one. When the refusal names a directory that cannot be resolved, fix or remove the broken symlink or file there. |
+| `<dir> stays: it holds the backup destination <destination>, and removing it would delete the archives there. Move the archives out of it, then remove <dir> yourself.`, or `<dir> stays: it holds files setup-backup.sh did not install there (<up to three files>). Move them out of it, then remove <dir> yourself.` (`setup-backup.sh disable`, exit 0, and `remove-node.sh`, warning; a `warn` event with `--json`) | Move the files out, then remove the directory yourself. Running `disable` again is safe. |
+| `DESTINATION <dest> names a remote in /etc/telcoin/backup/rclone.conf that writes to a local path, ...` (`setup-backup.sh enable`, exit 1) | Give the path itself as `--destination`, such as `/mnt/backups/<node>`. |
+| `the destination directory <dir> could not be made; nothing else was changed` (`setup-backup.sh enable`, exit 2) | The line above says why, for example a parent directory that is not root's alone. Fix it or give another path. |
+| `the pinned age or rclone executable is missing or unusable; run setup-backup.sh enable` (the backup run, failed; `status` and the journal) | Run `enable` again with the same options. |
+| `runner: <version> (this checkout has <version>)` and `run setup-backup.sh enable again with the same options to install it` (`setup-backup.sh status`) | Run `enable` again with the same options. |
+| `The key backup runner or its library changed, and this host still runs the old runner and tools. Run enable again with the same options (they are in /etc/telcoin/backup/backup.env):` (`update-scripts.sh`, information) | Run the `setup-backup.sh enable` command it prints, with the options the backup was enabled with in place of `...`. |
+| `setup-backup.sh or its library is not beside this script, so the encrypted key backup stays on ...; run update-scripts.sh, then: sudo bash setup-backup.sh disable --yes` (`remove-node.sh`, warning) | Run `update-scripts.sh`, then the `disable` command. |
+| `The encrypted key backup was not removed completely (<reason>); finish with: sudo bash setup-backup.sh disable --yes`, or `(exit <status>)` when the removal ended early (`remove-node.sh`, warning) | Run the command. |
+| `Encrypted key backup kept: the node keys stay and it goes on backing them up; turn it off with: sudo bash setup-backup.sh disable --yes` (`remove-node.sh`, information; a `log` event with `--json`) | Nothing, while you keep the keys for a reinstall; run the command when they need no backup any more. |
+| `The encrypted key backup stays on, but its settings in /etc/telcoin/backup (backup.env, recipients, rclone.conf) went with /etc/telcoin, so each run fails; ...` (`remove-node.sh`, warning) | Run `setup-backup.sh enable` with the options the backup had, or `setup-backup.sh disable --yes` when you no longer want it. |
+| `systemd-creds cannot use this host's TPM2 because the libtss2 libraries are missing: install them with "sudo apt-get install --no-install-recommends <packages>" and run this again. --allow-no-tpm is only for a host with no TPM2.` (every script that makes the passphrase credential, warning; on mainnet without `--allow-no-tpm` the script refuses, and `setup-node.sh` and `edit-config.sh`'s `--reseal` and passphrase change print it again as the error) | Run the `apt-get` command it names, then run the script again. The script tried that install itself unless `TN_TPM_LIBS_INSTALL=0` was set, it did not run as root or the host has no `apt-get`, and hid the install's output, so running the command by hand shows why it failed. |
+| `TPM2 present but the libtss2 libraries are missing: sudo apt-get install --no-install-recommends <packages>` (`setup-node.sh --audit` and `check-node.sh --audit`, warning, exit 1) | Run the command it names. |
 
 - A chain-config tag with a published file these scripts do not pin: `<tag> carries
   chain-configs/<network>/<file>, but these scripts pin no sha256 for it; nothing was installed.`
@@ -356,8 +545,5 @@ https path through a `curl` stand-in. Every case leaves the real `lib/common.sh`
   and its two pins are empty, so a closed testnet install trusts the operator's map alone. A
   testnet tag that publishes either file is refused until these scripts pin it.
 - An account that can write the chain-config directory setup reads (a `--genesis-dir`, say) can
-  hold setup: a file it replaces there, between setup's test that it is a regular file and its
-  read, with a named pipe makes setup wait on the pipe, and with a link to an endless device such
-  as `/dev/zero` makes setup run without end, since the pin and size checks read the whole file
-  (CPU only; nothing is written). The older checks of the other chain configs read their files
-  the same way.
+  make setup wait or run without end (CPU only; nothing is written). The older checks of the
+  other chain configs have the same limit. Keep that directory root-owned.

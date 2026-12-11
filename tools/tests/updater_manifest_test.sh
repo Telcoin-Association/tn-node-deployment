@@ -1089,6 +1089,53 @@ check_rc "gateway hint, library changed, no unit: exits 0" 0 "$RC"
 check "gateway hint, library changed, no unit: not printed" "0 0" "$(gw_hint_count)"
 unset TN_ROOT_PREFIX
 
+# KEY BACKUP
+# --- the encrypted key backup: the enable hint ------------------------------------------------
+# The hint: printed (never run) when lib/tn-key-backup.sh (the runner the units
+# run a root-owned copy of) or lib/backup.sh (the units and the tool pins)
+# changed and the backup's service unit exists under TN_ROOT_PREFIX; otherwise
+# not printed.
+KB="$SRC/kb"; cp -R "$R2" "$KB"
+printf '#!/bin/bash\nKEY_BACKUP_VERSION="1.0.0"\n' > "$KB/lib/tn-key-backup.sh"
+write_manifest "$KB" scripts-v1.12.0 114 1.0.0; sign "$KB" key1; sidecars "$KB"
+KB2="$SRC/kb2"; cp -R "$R2" "$KB2"
+printf '#!/usr/bin/env bash\nBACKUP_VERSION="1.0.0"\n' > "$KB2/lib/backup.sh"
+write_manifest "$KB2" scripts-v1.13.0 115 1.0.0; sign "$KB2" key1; sidecars "$KB2"
+KBHINT1="  ->  The key backup runner or its library changed, and this host still runs the old runner and tools. Run enable again with the same options (they are in /etc/telcoin/backup/backup.env):"
+# kb_hint_count -- how often the last run printed the two key backup hint lines.
+kb_hint_count() {
+    printf '%s %s\n' "$(plain "$OUT" | grep -cxF -- "$KBHINT1")" \
+        "$(plain "$OUT" | grep -cE '^  ->    sudo bash .*/setup-backup\.sh enable \.\.\. --yes$')"
+}
+export TN_ROOT_PREFIX="$HBROOT"
+: > "$HBROOT/etc/systemd/system/telcoin-key-backup.service"
+rm -f "$T/sudo.log"
+install_release "$R2"
+publish "$KB" scripts-v1.12.0
+run_updater y
+check_rc "key backup hint, runner changed, unit present: exits 0" 0 "$RC"
+check "key backup hint, runner changed, unit present: printed once" "1 1" "$(kb_hint_count)"
+check_has "key backup hint: names this tree" "  ->    sudo bash $(cd "$INST" && pwd)/setup-backup.sh enable ... --yes" "$(plain "$OUT")"
+check "key backup hint: sudo never run" "" "$(cat "$T/sudo.log" 2>/dev/null)"
+check "key backup hint, runner changed: no alerts or gateway hint" "0 0 0 0" "$(hint_count) $(gw_hint_count)"
+install_release "$R2"
+publish "$KB2" scripts-v1.13.0
+run_updater y
+check_rc "key backup hint, library changed, unit present: exits 0" 0 "$RC"
+check "key backup hint, library changed, unit present: printed once" "1 1" "$(kb_hint_count)"
+install_release "$R1"
+publish "$R2" scripts-v1.1.0
+run_updater y
+check_rc "key backup hint, neither changed, unit present: exits 0" 0 "$RC"
+check "key backup hint, neither changed, unit present: not printed" "0 0" "$(kb_hint_count)"
+rm -f "$HBROOT/etc/systemd/system/telcoin-key-backup.service"
+install_release "$R2"
+publish "$KB" scripts-v1.12.0
+run_updater y
+check_rc "key backup hint, runner changed, no unit: exits 0" 0 "$RC"
+check "key backup hint, runner changed, no unit: not printed" "0 0" "$(kb_hint_count)"
+unset TN_ROOT_PREFIX
+
 # --- no release published yet ---------------------------------------------------------------
 rm -f "$RAW/main/RELEASE"
 install_release "$R1"

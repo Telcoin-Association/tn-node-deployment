@@ -7,6 +7,7 @@
 # them back. A copy of setup-node.sh without its last line is
 # sourced at the top level with the host-touching steps replaced. Maintainer
 # tooling (not updater-tracked). bash 3.2 safe.
+# run.sh: alone (as root step_create_service creates the real /etc/telcoin)
 # shellcheck source=tools/tests/lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 T="$TN_TEST_TMP"

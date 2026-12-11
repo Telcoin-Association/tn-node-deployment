@@ -433,7 +433,8 @@ class MainnetAndImagesTest(ServerTestCase):
 
     def test_chain_731(self):
         self.assertEqual(server.resolve_network(731), ("mainnet", "Telcoin Mainnet", True))
-        self.assertEqual(server.NETWORK_PUBLIC_RPC[731], [], "set at launch, no invented URL")
+        self.assertEqual(server.NETWORK_PUBLIC_RPC[731], ["https://rpc.telcoin.network"],
+                         "mainnet's public RPC, and no other endpoint")
         self.assertIn("mainnet", server.KNOWN_SLUGS)
         self.assertEqual([cid for cid, m in server.NETWORKS.items() if m["slug"] == "mainnet"],
                          [731], "one chain id is mainnet")

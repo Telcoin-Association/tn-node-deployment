@@ -83,7 +83,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+      # configure-aws-credentials with an empty role-to-assume falls through to "Could not
+      # load credentials from any providers" after 12 retries. Say what is missing instead.
+      - name: The environment variables are set
+        env:
+          ROLE_ARN: ${{ vars.AWS_TEMPLATES_ROLE_ARN }}
+          BUCKET: ${{ vars.AWS_TEMPLATES_BUCKET }}
+        run: |
+          missing=""
+          [ -n "$ROLE_ARN" ] || missing="$missing AWS_TEMPLATES_ROLE_ARN"
+          [ -n "$BUCKET" ] || missing="$missing AWS_TEMPLATES_BUCKET"
+          if [ -n "$missing" ]; then
+            echo "::error::Variable(s) not set in the aws-templates environment:${missing}. Set them in Settings > Environments > aws-templates (values come from ta-aws-infra)." >&2
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_TEMPLATES_ROLE_ARN }}
           aws-region: us-east-1

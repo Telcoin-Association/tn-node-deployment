@@ -303,7 +303,19 @@ adm() {  # adm RC LINE -- the cached stake read, then the rule: OUT without colo
 }
 silent() { sed '/^$/d' <<< "$OUT"; }
 FIX="Run: sudo bash edit-config.sh --set admission=closed"
-HUBS=", then sudo bash edit-config.sh --set trusted_nodes=<hubs file>"
+DEFAULT=", then sudo bash edit-config.sh --set trusted_nodes=default"
+REFRESH="Run: sudo bash edit-config.sh and choose 13) Refresh chain configs, then sudo bash edit-config.sh --set admission=closed"
+OPEN="  [WARN] This node is Active on mainnet, but its admission mode is open (from .node-meta); mainnet validators run Closed admission with their trusted hubs."
+UNSET="  [WARN] This node is Active on mainnet, but no admission mode is set, so it runs Open; mainnet validators run Closed admission with their trusted hubs."
+# The pinned directory edit-config.sh merges the published trusted nodes and
+# bootstrap servers from, with the files at the mainnet tag (their sha256 are the pins).
+CCD="$T/fx/etc/telcoin/chain-configs/mainnet"
+pinned() {
+    rm -rf "$CCD"
+    mkdir -p "$CCD"
+    cp "$TN_TEST_DIR/trusted.d/mainnet/trusted_nodes.yaml" "$TN_TEST_DIR/trusted.d/mainnet/bootstrap_servers.yaml" "$CCD/"
+}
+pinned
 
 admeta NETWORK=mainnet ADMISSION_MODE=closed
 adm 0 "3 12 0 0"
@@ -311,25 +323,61 @@ check_has "active, closed in .node-meta: ok" "  [OK]  Admission mode closed (fro
 check_has "active, closed: no issue" "issues=0" "$OUT"
 admeta NETWORK=mainnet ADMISSION_MODE=open
 adm 0 "3 12 0 0"
-check_has "active, open: a warning naming the setter and the hubs" \
-    "  [WARN] This node is Active on mainnet, but its admission mode is open (from .node-meta); mainnet validators run Closed admission with their trusted hubs. ${FIX}${HUBS}" "$OUT"
+check_has "active, open, no trusted nodes recorded: closed admission merges the published nodes, so only the setter" \
+    "${OPEN} ${FIX}" "$OUT"
 check_has "active, open: never an issue" "issues=0" "$OUT"
+admeta NETWORK=mainnet ADMISSION_MODE=open "TRUSTED_NODES_LOCAL_FILE=" "TRUSTED_NODES_FILE="
+adm 0 "3 12 0 0"
+check_has "active, open, the published nodes chosen (no map of the operator's): only the setter" "${OPEN} ${FIX}" "$OUT"
+admeta NETWORK=mainnet "ADMISSION_MODE=" "TRUSTED_NODES_LOCAL_FILE="
+adm 0 "3 12 0 0"
+check_has "active, no mode, the published nodes chosen: only the setter" "${UNSET} ${FIX}" "$OUT"
+admeta NETWORK=mainnet ADMISSION_MODE=open "TRUSTED_NODES_LOCAL_FILE=$T/fx/etc/telcoin/trusted-nodes.local.yaml" \
+    "TRUSTED_NODES_FILE=$T/fx/etc/telcoin/trusted-nodes.yaml"
+adm 0 "3 12 0 0"
+check_has "active, open, a map of the operator's: only the setter" "${OPEN} ${FIX}" "$OUT"
+admeta NETWORK=mainnet ADMISSION_MODE=open "TRUSTED_NODES_FILE="
+adm 0 "3 12 0 0"
+check_has "active, open, a host set up by an older release with no map: only the setter" "${OPEN} ${FIX}" "$OUT"
+admeta NETWORK=mainnet ADMISSION_MODE=grace TRUSTED_NODES_LOCAL_FILE=none "TRUSTED_NODES_FILE="
+adm 0 "4 12 0 4294967295"
+check_has "pending exit, grace, trusted nodes none: the setter, then trusted_nodes=default" \
+    "  [WARN] This node is Pending Exit on mainnet, but its admission mode is grace (from .node-meta); mainnet validators run Closed admission with their trusted hubs. ${FIX}${DEFAULT}" "$OUT"
+admeta NETWORK=mainnet "ADMISSION_MODE=" TRUSTED_NODES_LOCAL_FILE=none
+adm 0 "3 12 0 0"
+check_has "active, no mode, trusted nodes none: the setter, then trusted_nodes=default" "${UNSET} ${FIX}${DEFAULT}" "$OUT"
 admeta NETWORK=mainnet ADMISSION_MODE=grace TRUSTED_NODES_FILE=/etc/telcoin/trusted-nodes.yaml
 adm 0 "4 12 0 4294967295"
 check_has "pending exit, grace with hubs recorded: only the admission setter" \
     "  [WARN] This node is Pending Exit on mainnet, but its admission mode is grace (from .node-meta); mainnet validators run Closed admission with their trusted hubs. ${FIX}" "$OUT"
+# A host set up before trusted_nodes.yaml was pinned has no copy of it: the merge
+# refuses until menu 13 puts the tag's files there.
+admeta NETWORK=mainnet ADMISSION_MODE=open "TRUSTED_NODES_FILE="
+rm -f "$CCD/trusted_nodes.yaml"
+adm 0 "3 12 0 0"
+check_has "active, open, the pinned trusted_nodes.yaml missing: menu 13 first, then the setter" "${OPEN} ${REFRESH}" "$OUT"
+check_lacks "the pinned file missing: the library's own line is not printed" "is missing or not a regular file" "$OUT"
+admeta NETWORK=mainnet ADMISSION_MODE=open TRUSTED_NODES_LOCAL_FILE=none "TRUSTED_NODES_FILE="
+adm 0 "3 12 0 0"
+check_has "active, open, trusted nodes none, the pinned file missing: menu 13, the setter, then default" \
+    "${OPEN} ${REFRESH}${DEFAULT}" "$OUT"
+pinned
+printf '# another tag\n' >> "$CCD/bootstrap_servers.yaml"
+admeta NETWORK=mainnet ADMISSION_MODE=open "TRUSTED_NODES_FILE="
+adm 0 "3 12 0 0"
+check_has "active, open, the pinned bootstrap_servers.yaml changed: menu 13 first, then the setter" "${OPEN} ${REFRESH}" "$OUT"
+pinned
 admeta NETWORK=mainnet
 printf '%s\n' 'hostname: "v1"' 'peers:' '  mode: Closed' 'admission:' '  snapshot_max_age_secs: 300' '  mode: Grace   # by hand' 'trusted_nodes: {}' > "$NC"
 adm 0 "1 0 0 0"
 check_has "staked, no ADMISSION_MODE: network-config's admission.mode" \
-    "  [WARN] This node is Staked on mainnet, but its admission mode is grace (from network-config); mainnet validators run Closed admission with their trusted hubs. ${FIX}${HUBS}" "$OUT"
+    "  [WARN] This node is Staked on mainnet, but its admission mode is grace (from network-config); mainnet validators run Closed admission with their trusted hubs. ${FIX}" "$OUT"
 printf '%s\n' 'hostname: "v1"' 'admission:' '  mode: "Closed"' > "$NC"
 adm 0 "2 13 0 0"
 check_has "pending activation, network-config Closed (quoted): ok" "  [OK]  Admission mode closed (from network-config), as mainnet validators run" "$OUT"
 rm -f "$NC"
 adm 0 "3 12 0 0"
-check_has "active, no mode anywhere: runs Open" \
-    "  [WARN] This node is Active on mainnet, but no admission mode is set, so it runs Open; mainnet validators run Closed admission with their trusted hubs. ${FIX}${HUBS}" "$OUT"
+check_has "active, no mode anywhere: runs Open" "${UNSET} ${FIX}" "$OUT"
 check_has "active, no mode: never an issue" "issues=0" "$OUT"
 adm 0 "5 12 0 20"
 check "exited: silent" "issues=0" "$(silent)"

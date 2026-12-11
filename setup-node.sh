@@ -260,6 +260,7 @@ if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/d
         tn_docker_release_tag_for tn_release_stage tn_source_build tn_install_logrotate \
         tn_os_floor_check tn_docker_network_ok tn_release_tag_grammar tn_mainnet_enabled \
         tn_mainnet_keygen_enabled tn_release_version_ok tn_keys_network_ok \
+        tn_tpm2_libs_missing tn_tpm_libs_text \
         tn_docker_pull_repo_ok tn_docker_pull_repos_for tn_docker_image_network_ok \
         tn_network_config_render tn_node_supports_admission tn_committee_peers_check \
         tn_trusted_nodes_shape_ok tn_map_addr_check tn_trusted_nodes_node_check tn_local_worker_count \
@@ -277,7 +278,7 @@ if ! version_gte "${COMMON_VERSION:-0}" 2.0.0 || ! declare -F tn_require_fns >/d
 fi
 unset _tn_old
 
-readonly SCRIPT_VERSION="2.1.9"
+readonly SCRIPT_VERSION="2.1.10"
 readonly SERVICE_NAME="telcoin"
 # The node's role is decided on-chain from committee membership, and the dashboard's
 # validator view follows the on-chain stake status (ConsensusRegistry getValidator).
@@ -656,7 +657,8 @@ setup_passphrase_method() {
         TN_ALLOW_NO_TPM=1
     fi
     CREDENTIAL_KEY="$(tn_credential_key "$NETWORK")" \
-        || setup_fail "No usable TPM2 on this host: on ${NETWORK} pass --allow-no-tpm to keep the passphrase encrypted with the host key alone."
+        || { if tn_tpm2_libs_missing; then setup_fail "$(tn_tpm_libs_text)"; fi
+             setup_fail "No usable TPM2 on this host: on ${NETWORK} pass --allow-no-tpm to keep the passphrase encrypted with the host key alone."; }
     if [[ -n "$BIND_PCRS" && "$CREDENTIAL_KEY" != "host+tpm2" ]]; then
         setup_fail "--bind-pcrs needs a usable TPM2, and this host has none."
     fi

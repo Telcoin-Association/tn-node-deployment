@@ -19,16 +19,16 @@ source "${BASH_SOURCE[0]%/*}/fallback.sh"
 readonly TESTNET_CHAIN_ID="2017"
 readonly TESTNET_CHAIN_NAME="adiri"  # network-gated: testnet constant, selected by NETWORK
 readonly TESTNET_RPC_URL="https://rpc.adiri.tel"  # network-gated: testnet constant, selected by NETWORK
-readonly TESTNET_EXPLORER="https://telscan.io"
+readonly TESTNET_EXPLORER="https://adiri.telscan.xyz"  # network-gated: testnet constant, selected by NETWORK
 
-# Mainnet has not launched. The chain id matches chain-configs/mainnet/genesis.yaml
-# on telcoin-network main and MAINNET_CHAIN_ID in crates/types/src/genesis.rs
-# since #1716 (it was 487 before; upstream devnet genesis files use 487 now). The
-# RPC URL is the planned public endpoint.
+# Mainnet is live. The chain id matches chain-configs/mainnet/genesis.yaml at
+# MAINNET_CHAIN_CONFIGS_TAG and MAINNET_CHAIN_ID in telcoin-network's
+# crates/types/src/genesis.rs since #1716 (it was 487 before; upstream devnet
+# genesis files use 487 now). The RPC URL is the public endpoint.
 readonly MAINNET_CHAIN_ID="731"
 readonly MAINNET_CHAIN_NAME="telcoin"
 readonly MAINNET_RPC_URL="https://rpc.telcoin.network"
-readonly MAINNET_EXPLORER="https://telscan.io"
+readonly MAINNET_EXPLORER="https://telscan.xyz"
 
 # Mainnet is offered only when this is 1: option 2 of the interactive network
 # menu (select_network), --network mainnet in a setup-node --json run, and a
@@ -131,7 +131,7 @@ readonly DEFAULT_WORKER_PORT="49594"
 readonly DEFAULT_RPC_PORT="8545"
 # network-gated: the comment names the testnet fleet; 9101 is the default on every network
 readonly DEFAULT_METRICS_PORT="9101"   # node loopback Prometheus endpoint (matches the adiri fleet)
-readonly COMMON_VERSION="2.2.14"
+readonly COMMON_VERSION="2.2.16"
 
 # The operator runbook, for any message that should point operators at it.
 readonly TN_OPERATOR_GUIDE_URL="https://github.com/Telcoin-Association/tn-node-deployment/blob/main/OPERATOR.md"
@@ -7195,17 +7195,72 @@ tn_os_floor_check() {
     return 0
 }
 
+# The three libraries systemd-creds loads to use a TPM2 (Ubuntu 24.04 and 26.04 package names).
+# Without them `systemd-creds has-tpm2` answers partial and lists "-libraries".
+TN_TPM_LIBS_PKGS="libtss2-esys-3.0.2-0t64 libtss2-rc0t64 libtss2-mu-4.0.1-0t64"
+
+# tn_tpm2_libs_missing -- rc 0 when the TPM2 itself is there (no "-firmware" or "-driver")
+# and only the libtss2 libraries are missing: has-tpm2's "-libraries" line, or, with no
+# output, its exit status. That status is the bit mask of the missing parts (1 firmware,
+# 2 driver, 4 system, 8 subsystem, 16 libraries), so it counts only with 16 set and 1 and 2
+# clear. 126 (cannot execute), 127 (not found) and 128 or more (a signal) come from the
+# shell, not from has-tpm2, and are not masks.
+tn_tpm2_libs_missing() {
+    local out="" rc=0
+    command -v systemd-creds >/dev/null 2>&1 || return 1
+    out="$(systemd-creds has-tpm2 2>/dev/null)" || rc=$?
+    [[ $rc -ne 0 ]] || return 1
+    case "$out" in
+        *-firmware*|*-driver*) return 1 ;;
+        *-libraries*) return 0 ;;
+    esac
+    [[ -z "$out" ]] && (( rc >= 16 && rc < 126 && (rc & 16) == 16 && (rc & 3) == 0 ))
+}
+
+# tn_tpm_libs_install -- install the three libraries with apt-get, quiet (the caller may sit
+# inside $(...), so nothing goes to stdout), waiting for the apt and dpkg locks and retrying
+# once after apt-get update. rc 1 when it cannot: not root, no apt-get, or a failed install.
+# TN_TPM_LIBS_INSTALL=0 turns it off.
+tn_tpm_libs_install() {
+    [[ "${TN_TPM_LIBS_INSTALL:-1}" != "0" ]] || return 1
+    command -v apt-get >/dev/null 2>&1 || return 1
+    [[ "$(id -u 2>/dev/null)" == "0" ]] || return 1
+    # shellcheck disable=SC2086
+    if DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=120 --no-install-recommends $TN_TPM_LIBS_PKGS >/dev/null 2>&1; then
+        return 0
+    fi
+    apt-get update -q -o DPkg::Lock::Timeout=120 >/dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=120 --no-install-recommends $TN_TPM_LIBS_PKGS >/dev/null 2>&1
+}
+
+# tn_tpm_libs_text -- the fix for a host with a TPM2 and no libraries.
+tn_tpm_libs_text() {
+    printf '%s' "systemd-creds cannot use this host's TPM2 because the libtss2 libraries are missing: install them with \"sudo apt-get install --no-install-recommends ${TN_TPM_LIBS_PKGS}\" and run this again. --allow-no-tpm is only for a host with no TPM2."
+}
+
 # tn_credential_key NETWORK -- the systemd-creds key for this host: host+tpm2 when
-# `systemd-creds has-tpm2` reports a usable TPM, else host. A host key alone is
-# refused (rc 1) off testnet and devnet unless TN_ALLOW_NO_TPM=1 (--allow-no-tpm).
+# `systemd-creds has-tpm2` reports a usable TPM, else host. When only the libtss2 libraries
+# are missing it installs them first (tn_tpm_libs_install) and asks again. A host key alone
+# is refused (rc 1) off testnet and devnet unless TN_ALLOW_NO_TPM=1 (--allow-no-tpm), and
+# the refusal names the packages when they are the cause.
 tn_credential_key() {
-    local net="${1:-}"
+    local net="${1:-}" missing=0
     if systemd-creds has-tpm2 >/dev/null 2>&1; then
         printf 'host+tpm2\n'
         return 0
     fi
+    if tn_tpm2_libs_missing; then
+        missing=1
+        print_info "TPM2 found but its libtss2 libraries are missing: installing ${TN_TPM_LIBS_PKGS}." >&2
+        if tn_tpm_libs_install && systemd-creds has-tpm2 >/dev/null 2>&1; then
+            printf 'host+tpm2\n'
+            return 0
+        fi
+        print_warn "$(tn_tpm_libs_text)" >&2
+    fi
     if [[ "$net" != "testnet" && "$net" != "devnet" && "${TN_ALLOW_NO_TPM:-0}" != "1" ]]; then
-        print_warn "No usable TPM2 on this host: on mainnet the credential would rest on the host key alone. Pass --allow-no-tpm to accept that." >&2
+        [[ $missing -eq 1 ]] || print_warn "No usable TPM2 on this host: on mainnet the credential would rest on the host key alone. Pass --allow-no-tpm to accept that." >&2
         return 1
     fi
     printf 'host\n'
@@ -7918,7 +7973,11 @@ tn_host_audit() {
     if command -v systemd-creds >/dev/null 2>&1 && systemd-creds has-tpm2 >/dev/null 2>&1; then
         _tn_audit_say ok "TPM2 usable by systemd-creds"
     else
-        _tn_audit_say info "no usable TPM2 (credentials rest on the host key)"
+        if tn_tpm2_libs_missing; then
+            _tn_audit_say warn "TPM2 present but the libtss2 libraries are missing: sudo apt-get install --no-install-recommends ${TN_TPM_LIBS_PKGS}"
+        else
+            _tn_audit_say info "no usable TPM2 (credentials rest on the host key)"
+        fi
     fi
     data="$(meta_get DATA_DIR "$meta" 2>/dev/null)" || data=""
     data="${data:-$DEFAULT_DATA_DIR}"
